@@ -131,22 +131,54 @@
 
 ---
 
-## v0.5.x Patch Improvements
+## v0.5.x Track — Completing the Full-Stack Basics
 
-Cleanup of placeholders and gaps found after the `v0.5.0` release.
+> **Exit bar for `v0.5`:** `v0.5` is the halfway tipping point. We do not leave `v0.5` until all full-stack basics are genuinely implemented, verified, and at real parity.
+> Patches are ordered by dependency and minimal merge conflict — shipped one at a time.
 
-### Rendering Strategies
-- [ ] Reconcile `RenderStrategy` across `@dex/router`, `@dex/core`, `@dex/dev`, and `@dex/cli` into a single shared type (currently duplicated in 4 places)
-- [ ] Narrow the type to what is actually implemented (`'spa' | 'ssg'`) until the rest ship, and make `dexPrerender` warn on unknown/unimplemented strategies instead of silently skipping
-- [ ] Decide the future of `'dynamic'`: it is a type literal only (just `<ClientOnly>` islands on SSG pages work today) and does **not** cover ISR or PPR
+### v0.5.1 — Core, Build & CLI Foundations
+- [ ] Go CLI split `config/core/*.ts` loading (`LoadDexConfig`) & `--flag=value` parsing (`ParseArgs`)
+- [ ] `@dex/core` `normalizeConfig` hoisting (`subdomains`, `fonts`, `mode`, `renderStrategy`) + consistent normalization across dev/prod/prerender
+- [ ] `@dex/dev` production build fixes: inline `PUBLIC_*` env vars in `dexBuild`, honor `build.outDir`, invoke `DexPlugin.onGenerate`
+- [ ] SSG `hydrateRoot` in `@dex/core/web` `mountApp` (avoid wiping prerendered DOM)
+- [ ] CLI fixes: `dex start --no-watch` + port forwarding, `dex --version -f` walking up via `FindProjectRoot`, accurate `dex tag` output when no `origin` remote exists
+
+### v0.5.2 — Router & App QoL
+Ordered internally by dependency:
+1. [ ] `<Redirect to="..." />` component and active `<Link>` state (`activeClassName`, `data-active`, `aria-current="page"`)
+2. [ ] Scroll restoration on navigation (scroll-to-top, `#hash` anchors, Back/Forward position restore)
+3. [ ] Dynamic `<Head>` component & full client-side metadata updates (`og:*`, `twitter:*`, canonical)
+4. [ ] Built-in UI convention files (`web/loading.tsx`, `web/error.tsx`, `web/not-found.tsx`) auto-wired into `.dex/generated/client.tsx` + smart loading delay (<150ms no-flash) and polished default fallbacks
+5. [ ] Dev-mode error overlay built on `RouterErrorBoundary`
+
+### v0.5.3 — `dex deploy` Honesty & Working Provider Configs
+- [ ] Fix generated `Dockerfile` for `v0.5` `config/core/` layout and pin Dex CLI version
+- [ ] Generate `Dockerfile` alongside `railway.toml` and `render.yaml`; fix `netlify.toml` and `wrangler.toml` routing
+- [ ] Align `dex deploy` behavior and `--prod` handling with provider reality + add `CmdDeploy` tests
+
+### v0.5.4 — CLI Hardening, Release Channels & Performance
+- [ ] Release channels using native GitHub Releases (`latest` vs `prerelease`): keep last verified release (`v0.3.x` until `v0.5.x` stabilizes) as GitHub `latest`, publish `v0.5.x` as `prerelease`, default CLI (`scaffold`, `install`, `sync`, `update`) to `latest` with `--prerelease` / `--tag` opt-in, and persist channel in `.dex/metadata.json`
+- [ ] Remove obsolete `mpa` mode (`dex scaffold`, `dex template list`, Go & TS CLIs)
+- [ ] Fix `dex install` stale `@core/api/generated` import & scaffold missing `web/styles/index.css`
+- [ ] Wire newly added packages into `package.json` during `dex sync`, verify `SHA256SUMS` on template tarballs, and fix atomic symlink swap + Windows error handling in `dex update` / `dex use`
+- [ ] Reuse a single `http.Client`, fetch release metadata once per command, and download packages concurrently
+- [ ] Close CLI test gaps (`CmdSync` upgrade, `CmdTag`, `CmdUse`/`CmdVersions`, `tsc --noEmit` on `dex pie generate` output)
+
+### v0.5.5 — Templates, Deduplication & Rendering Strategy Reconciliation
+- [ ] Migrate the 5 curated templates (`fullstack-typed-api`, `ssg`, `with-auth`, `with-database`, `with-validation`) to `config/core/` + `@dex/core`
+- [ ] Deduplicate `env`, `<head>`, and Google Fonts helpers between `@dex/server` and `@dex/dev`
+- [ ] Reconcile `RenderStrategy` into a single shared type (`'spa' | 'ssg'`), warn on unimplemented strategies in `dexPrerender`, wire or remove `PageModule.render` / `LayoutModule.render`, and clean up `templates/isr/`
+
+### v0.5.6 — Rendering Strategies (Full Implementation)
 - [ ] Per-request `'ssr'` (`renderToReadableStream` + `hydrateRoot`) — prerequisite for PPR
-- [ ] `'isr'` — needs a server-side revalidation cache and background regeneration in `@dex/server` (currently only a placeholder `templates/isr/readme.md`)
+- [ ] `'isr'` — server-side revalidation cache and background regeneration in `@dex/server`
 - [ ] `'ppr'` — static shell plus streamed dynamic holes (depends on `'ssr'`)
-- [ ] Wire up or remove `PageModule.render` / `LayoutModule.render` in `@dex/router` types (ignored today; only `metadata.renderStrategy` is read)
+- [ ] Decide the future of `'dynamic'` (currently `<ClientOnly>` islands on SSG pages)
 
-### CLI Cleanup
-- [ ] Remove the `mpa` mode entirely (it was a hardcoded early CLI test): drop the `spa`/`mpa` prompt in `dex scaffold`, the `dex-template-mpa.tgz` asset name, the `Mode` type, and `mpa` from `dex template list` in both the Go and TS CLIs
-- [ ] Update docs and the `--mode` flag accordingly
+### v0.5.7 — Full-Stack Parity & Adapter Architecture
+- [ ] Decide adapter packaging model: dedicated `@dex/adapters` package vs per-provider `@dex/adapter-*` packages vs template-tied vs internal bundled framework plumbing configured via `config/`
+- [ ] Runtime / deployment adapters beyond static config stubs (real server handlers for Vercel, Netlify Functions, Cloudflare Workers, Bun/Node standalone)
+- [ ] First-class full-stack primitives & adapters configured in `config/`: database, auth/sessions, cache, queues/jobs, email, storage/uploads, middleware & observability
 
 ---
 
