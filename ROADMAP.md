@@ -131,54 +131,20 @@
 
 ---
 
-## v0.5.x Track — Completing the Full-Stack Basics
+## v0.5.x — Full-Stack Foundations
 
-> **Exit bar for `v0.5`:** `v0.5` is the halfway tipping point. We do not leave `v0.5` until all full-stack basics are genuinely implemented, verified, and at real parity.
-> Patches are ordered by dependency and minimal merge conflict — shipped one at a time.
+> **Goal:** Complete the core full-stack feature set before moving to `v0.6`.
 
-### v0.5.1 — Core, Build & CLI Foundations
-- [x] Go CLI split `config/core/*.ts` loading (`LoadDexConfig`) & `--flag=value` parsing (`ParseArgs`)
-- [x] `@dex/core` `normalizeConfig` hoisting (`subdomains`, `fonts`, `mode`, `renderStrategy`) + consistent normalization across dev/prod/prerender
-- [x] `@dex/dev` production build fixes: inline `PUBLIC_*` env vars in `dexBuild`, honor `build.outDir`, invoke `DexPlugin.onGenerate`
-- [x] SSG `hydrateRoot` in `@dex/core/web` `mountApp` (avoid wiping prerendered DOM)
-- [x] CLI fixes: `dex start --no-watch` + port forwarding, `dex --version -f` walking up via `FindProjectRoot`, accurate `dex tag` output when no `origin` remote exists
+### Shipped in v0.5.1 – v0.5.4
+- [x] **Configuration & Build Pipeline (`v0.5.1`)** — Full support for split `config/core/` configuration across the CLI and runtime, custom build output directories, automatic public environment variable injection in production builds, and seamless SSG hydration.
+- [x] **Navigation, UI Conventions & Error Handling (`v0.5.2`)** — Built-in `web/loading.tsx`, `web/error.tsx`, and `web/not-found.tsx` conventions, active link states, declarative `<Redirect />`, dynamic `<Head />` metadata, automatic scroll restoration, and a development error overlay.
+- [x] **Deployment Providers (`v0.5.3`)** — Updated Docker, Railway, Render, Netlify, and Cloudflare deployment configurations for the `v0.5` project layout.
+- [x] **CLI Release Channels & Speed (`v0.5.4`)** — Support for `latest` and `prerelease` GitHub release channels, faster concurrent package downloads, atomic version switching, and streamlined scaffolding.
 
-### v0.5.2 — Router & App QoL
-Ordered internally by dependency:
-1. [x] `<Redirect to="..." />` component and active `<Link>` state (`activeClassName`, `data-active`, `aria-current="page"`)
-2. [x] Scroll restoration on navigation (scroll-to-top, `#hash` anchors, Back/Forward position restore)
-3. [x] Dynamic `<Head>` component & full client-side metadata updates (`og:*`, `twitter:*`, canonical)
-4. [x] Built-in UI convention files (`web/loading.tsx`, `web/error.tsx`, `web/not-found.tsx`) auto-wired into `.dex/generated/client.tsx` + smart loading delay (<150ms no-flash) and polished default fallbacks
-5. [x] Dev-mode error overlay built on `RouterErrorBoundary`
-
-### v0.5.3 — `dex deploy` Honesty & Working Provider Configs
-- [x] Fix generated `Dockerfile` for `v0.5` `config/core/` layout and pin Dex CLI version
-- [x] Generate `Dockerfile` alongside `railway.toml` and `render.yaml`; fix `netlify.toml` and `wrangler.toml` routing
-- [x] Align `dex deploy` behavior and `--prod` handling with provider reality + add `CmdDeploy` tests
-
-### v0.5.4 — CLI Hardening, Release Channels & Performance
-- [x] Release channels using native GitHub Releases (`latest` vs `prerelease`): keep last verified release (`v0.3.x` until `v0.5.x` stabilizes) as GitHub `latest`, publish `v0.5.x` as `prerelease`, default CLI (`scaffold`, `install`, `sync`, `update`) to `latest` with `--prerelease` / `--tag` opt-in, and persist channel in `.dex/metadata.json`
-- [x] Remove obsolete `mpa` mode (`dex scaffold`, `dex template list`, Go & TS CLIs)
-- [x] Fix `dex install` stale `@core/api/generated` import & scaffold missing `web/styles/index.css`
-- [x] Wire newly added packages into `package.json` during `dex sync`, verify `SHA256SUMS` on template tarballs, and fix atomic symlink swap + Windows error handling in `dex update` / `dex use`
-- [x] Reuse a single `http.Client`, fetch release metadata once per command, and download packages concurrently
-- [x] Close CLI test gaps (`CmdSync` upgrade, `CmdTag`, `CmdUse`/`CmdVersions`, `tsc --noEmit` on `dex pie generate` output)
-
-### v0.5.5 — Templates, Deduplication & Rendering Strategy Reconciliation
-- [ ] Migrate the 5 curated templates (`fullstack-typed-api`, `ssg`, `with-auth`, `with-database`, `with-validation`) to `config/core/` + `@dex/core`
-- [ ] Deduplicate `env`, `<head>`, and Google Fonts helpers between `@dex/server` and `@dex/dev`
-- [ ] Reconcile `RenderStrategy` into a single shared type (`'spa' | 'ssg'`), warn on unimplemented strategies in `dexPrerender`, wire or remove `PageModule.render` / `LayoutModule.render`, and clean up `templates/isr/`
-
-### v0.5.6 — Rendering Strategies (Full Implementation)
-- [ ] Per-request `'ssr'` (`renderToReadableStream` + `hydrateRoot`) — prerequisite for PPR
-- [ ] `'isr'` — server-side revalidation cache and background regeneration in `@dex/server`
-- [ ] `'ppr'` — static shell plus streamed dynamic holes (depends on `'ssr'`)
-- [ ] Decide the future of `'dynamic'` (currently `<ClientOnly>` islands on SSG pages)
-
-### v0.5.7 — Full-Stack Parity & Adapter Architecture
-- [ ] Decide adapter packaging model: dedicated `@dex/adapters` package vs per-provider `@dex/adapter-*` packages vs template-tied vs internal bundled framework plumbing configured via `config/`
-- [ ] Runtime / deployment adapters beyond static config stubs (real server handlers for Vercel, Netlify Functions, Cloudflare Workers, Bun/Node standalone)
-- [ ] First-class full-stack primitives & adapters configured in `config/`: database, auth/sessions, cache, queues/jobs, email, storage/uploads, middleware & observability
+### Up Next
+- [ ] **Template Refresh (`v0.5.5`)** — Update all curated starter templates (`fullstack-typed-api`, `ssg`, `with-auth`, `with-database`, `with-validation`) to the `v0.5` `config/core/` layout and align rendering strategy options with supported modes.
+- [ ] **Server Rendering & Caching (`v0.5.6`)** — Full support for Server-Side Rendering (SSR), Incremental Static Regeneration (ISR), and Partial Prerendering (PPR).
+- [ ] **Full-Stack Adapters (`v0.5.7`)** — First-class server runtime adapters (Vercel, Netlify, Cloudflare, Bun/Node) and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 
 ---
 
