@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
-import { dexAssetsRoute, dexPrettyLogger, dexSpaFallback, findAvailablePort } from '@dex/server'
+import { createDexRenderer, dexAssetsRoute, dexPrettyLogger, dexSpaFallback, findAvailablePort } from '@dex/server'
 import { loadProjectConfig, normalizeConfig, type DexCoreConfig } from './config'
 import { runPluginHook } from './plugins'
 
@@ -46,6 +46,9 @@ export type ProdServerOptions = {
 	rootDir?: string
 	config?: DexCoreConfig
 	apiModule?: any
+	routes?: any[]
+	layouts?: Record<string, () => Promise<any>>
+	GlobalLayout?: any
 }
 
 function normalizeProdServerArgs(rootDirOrOpts?: string | ProdServerOptions): ProdServerOptions {
@@ -94,6 +97,59 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 	}
 
 	if (!apiOnly && existsSync(indexHtmlPath)) {
+		let routes = opts.routes
+		let layouts = opts.layouts
+		let GlobalLayout = opts.GlobalLayout
+		if (!routes) {
+			const routesPath = path.join(resolvedRoot, config.outRoutesTs ?? '.dex/generated/routes.ts')
+			if (existsSync(routesPath)) {
+				try {
+					const routesMod: any = await import(pathToFileURL(routesPath).href)
+					routes = routesMod?.routes
+				} catch {
+					// ignore
+				}
+			}
+		}
+		if (!layouts) {
+			const layoutsPath = path.join(resolvedRoot, config.outLayoutsTs ?? '.dex/generated/layouts.ts')
+			if (existsSync(layoutsPath)) {
+				try {
+					const layoutsMod: any = await import(pathToFileURL(layoutsPath).href)
+					layouts = layoutsMod?.layouts
+				} catch {
+					// ignore
+				}
+			}
+		}
+		if (!GlobalLayout) {
+			for (const rel of ['web/layouts/global.tsx', 'web/layouts/global.ts']) {
+				const glPath = path.join(resolvedRoot, rel)
+				if (existsSync(glPath)) {
+					try {
+						const glMod: any = await import(pathToFileURL(glPath).href)
+						GlobalLayout = glMod?.default ?? glMod
+					} catch {
+						// ignore
+					}
+					break
+				}
+			}
+		}
+
+		let renderRoute: any = undefined
+		if (Array.isArray(routes) && routes.length > 0) {
+			const renderer = createDexRenderer({
+				routes,
+				layouts,
+				GlobalLayout,
+				indexHtmlPath,
+				defaultStrategy: config.renderStrategy,
+				fonts: config.fonts,
+			})
+			renderRoute = renderer.renderRoute
+		}
+
 		app = app.use(
 			dexSpaFallback({
 				indexHtmlPath,
@@ -102,6 +158,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				fonts: config.fonts ?? {},
 				trustProxy: config.server?.trustProxy,
 				allowedHosts: config.server?.allowedHosts,
+				renderRoute,
 			})
 		)
 	}

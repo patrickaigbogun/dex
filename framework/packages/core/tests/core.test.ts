@@ -256,4 +256,62 @@ export const apiRoutes = () => new Elysia().get('/health', () => ({ ok: true }))
 		expect(prodMetrics.status).toBe(200)
 		expect(await prodMetrics.json()).toEqual({ mode: 'prod', rootDir: dir })
 	})
+
+	it('streams per-request SSR HTML through createDevServer when routes and renderStrategy=ssr are configured', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		const { symlink } = await import('node:fs/promises')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+
+		await writeFile(
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`export default { build: { renderStrategy: 'ssr' } }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			'<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>',
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`import { useLoaderData } from '@dex/router/client'
+let hits = 0
+export const metadata = { title: 'Live SSR' }
+export async function loader() {
+	hits++
+	return { hits }
+}
+export default function Page() {
+	const data = useLoaderData<{ hits: number }>()
+	return <main>SSR Hit #{data.hits}</main>
+}
+`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, '.dex', 'generated', 'routes.ts'),
+			`export const routes = [{ file: 'index.tsx', path: '/', segments: [], importPage: () => import('../../web/pages/index.tsx') }]\n`,
+			'utf8'
+		)
+
+		const app = await createDevServer(dir)
+		const res1 = await app.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(res1.status).toBe(200)
+		expect(res1.headers.get('x-dex-render')).toBe('ssr')
+		const html1 = await res1.text()
+		expect(html1).toContain('SSR Hit #')
+		expect(html1).toContain('1')
+		expect(html1).toContain('<title>Live SSR</title>')
+
+		const res2 = await app.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(res2.status).toBe(200)
+		const html2 = await res2.text()
+		expect(html2).toContain('2')
+		expect(html2).not.toBe(html1)
+	})
 })

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
 import {
+	createDexRenderer,
 	dexAssetsRoute,
 	dexDevReloadRouter,
 	dexPrettyLogger,
@@ -65,6 +66,43 @@ export async function createDevServer(rootDir = process.cwd()): Promise<any> {
 				: ['web/public/assets']
 		).map((p) => path.resolve(resolvedRoot, p))
 
+		let renderRoute: any = undefined
+		const routesPath = path.join(resolvedRoot, config.outRoutesTs ?? '.dex/generated/routes.ts')
+		if (existsSync(routesPath)) {
+			try {
+				const routesMod: any = await import(`${pathToFileURL(routesPath).href}?t=${Date.now()}`)
+				const routes = routesMod?.routes
+				if (Array.isArray(routes) && routes.length > 0) {
+					let layouts: Record<string, () => Promise<any>> | undefined
+					const layoutsPath = path.join(resolvedRoot, config.outLayoutsTs ?? '.dex/generated/layouts.ts')
+					if (existsSync(layoutsPath)) {
+						const layoutsMod: any = await import(`${pathToFileURL(layoutsPath).href}?t=${Date.now()}`)
+						layouts = layoutsMod?.layouts
+					}
+					let GlobalLayout: any
+					for (const rel of ['web/layouts/global.tsx', 'web/layouts/global.ts']) {
+						const glPath = path.join(resolvedRoot, rel)
+						if (existsSync(glPath)) {
+							const glMod: any = await import(`${pathToFileURL(glPath).href}?t=${Date.now()}`)
+							GlobalLayout = glMod?.default ?? glMod
+							break
+						}
+					}
+					const renderer = createDexRenderer({
+						routes,
+						layouts,
+						GlobalLayout,
+						indexHtmlPath,
+						defaultStrategy: config.renderStrategy,
+						fonts: config.fonts,
+					})
+					renderRoute = renderer.renderRoute
+				}
+			} catch {
+				// Fallback to SPA/SSG when generated routes cannot be imported
+			}
+		}
+
 		app = app
 			.use(dexAssetsRoute({ assetsDir }))
 			.use(dexDevReloadRouter({ watchFiles, watchDirs }))
@@ -75,6 +113,7 @@ export async function createDevServer(rootDir = process.cwd()): Promise<any> {
 					fonts: config.fonts ?? {},
 					trustProxy: config.server?.trustProxy,
 					allowedHosts: config.server?.allowedHosts,
+					renderRoute,
 				})
 			)
 	}

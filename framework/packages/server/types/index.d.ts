@@ -1,5 +1,6 @@
 import { Elysia } from 'elysia';
 import { type DexFontsConfig } from './fonts';
+import { type DexHeadMeta } from './render';
 /**
  * Serve static assets from a directory at `/assets/*`.
  */
@@ -33,7 +34,7 @@ export declare function dexAssetsRoute(opts: {
                 query: unknown;
                 headers: unknown;
                 response: {
-                    200: "Bad asset path" | Bun.BunFile;
+                    200: Bun.BunFile | "Bad asset path";
                     422: {
                         type: "validation";
                         on: string;
@@ -106,21 +107,6 @@ export declare function dexDevReloadRouter(opts?: {
     standaloneSchema: {};
     response: {};
 }>;
-export interface DexHeadMeta {
-    title?: string | null;
-    description?: string | null;
-    ogTitle?: string | null;
-    ogDescription?: string | null;
-    ogImage?: string | null;
-    ogVideo?: string | null;
-    ogType?: string | null;
-    url?: string | null;
-    twitterCard?: 'summary' | 'summary_large_image' | 'player' | null;
-}
-/**
- * Inject head title, description, Open Graph, and Twitter metadata into HTML before </head>.
- */
-export declare function injectHeadMeta(html: string, meta: DexHeadMeta): string;
 /**
  * SPA fallback that serves prerendered SSG pages or the index HTML for non-asset GET requests.
  */
@@ -137,6 +123,12 @@ export declare function dexSpaFallback(opts: {
         hostname: string;
         request: Request;
     }) => Promise<DexHeadMeta | null> | DexHeadMeta | null;
+    renderRoute?: (ctx: {
+        pathname: string;
+        url: URL;
+        hostname: string;
+        request: Request;
+    }) => Promise<Response | null> | Response | null;
 }): Elysia<"", {
     decorator: {};
     store: {};
@@ -225,3 +217,4 @@ export declare function dexPrettyLogger(opts?: {
 export * from './env';
 export * from './port';
 export * from './fonts';
+export * from './render';

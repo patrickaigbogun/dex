@@ -1,7 +1,8 @@
+import type { RenderStrategy } from './types';
 export type DexConfig = {
     mode?: string;
     port?: number;
-    renderStrategy?: 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic';
+    renderStrategy?: RenderStrategy;
     subdomains?: Record<string, string>;
     fonts?: Record<string, any>;
     pagesDir?: string;

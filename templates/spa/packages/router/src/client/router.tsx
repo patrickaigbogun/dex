@@ -111,6 +111,7 @@ export function resolveMainDomainSubdomainRedirect(
 }
 
 export const RouterContext = createContext<RouterState | null>(null)
+export const LoaderDataContext = createContext<any>(undefined)
 const OutletContext = createContext<any>(null)
 
 /**
@@ -547,6 +548,36 @@ export function Outlet<T = any>(props: { context?: T }) {
  */
 export function useOutletContext<T = any>(): T {
 	return useContext(OutletContext) as T
+}
+
+/**
+ * Read hydrated loader JSON from `<script id="__dex-loader-data" type="application/json">` on the client.
+ */
+export function readHydratedLoaderData<T = any>(): T | undefined {
+	if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+		return undefined
+	}
+	const script = document.getElementById('__dex-loader-data')
+	const raw = script?.textContent
+	if (!raw || !raw.trim()) {
+		return undefined
+	}
+	try {
+		return JSON.parse(raw) as T
+	} catch {
+		return undefined
+	}
+}
+
+/**
+ * Access route loader data from `LoaderDataContext` (SSR) or hydrated DOM script (client).
+ */
+export function useLoaderData<T = any>(): T {
+	const ctxData = useContext(LoaderDataContext)
+	if (ctxData !== undefined) {
+		return ctxData as T
+	}
+	return readHydratedLoaderData<T>() as T
 }
 
 export type LinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {

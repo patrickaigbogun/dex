@@ -1,5 +1,5 @@
 import React from 'react';
-import type { LayoutModule, NavigateOptions, Params, PrefetchStrategy, Route, RouteContext, RouteSegment } from '../types';
+import type { LayoutModule, Metadata, NavigateOptions, Params, PrefetchStrategy, Route, RouteContext, RouteSegment } from '../types';
 export type RouterState = RouteContext & {
     navigate: (to: string, options?: NavigateOptions) => void;
     prefetch: (to: string) => Promise<void>;
@@ -11,6 +11,7 @@ export declare function toExternalPathname(pathname: string, mountPrefix: string
 export declare function toExternalHref(to?: string, mountPrefix?: string | null): string;
 export declare function resolveMainDomainSubdomainRedirect(pathname: string, search: string, hash: string, subdomains?: Record<string, string>): string | null;
 export declare const RouterContext: React.Context<RouterState | null>;
+export declare const LoaderDataContext: React.Context<any>;
 /**
  * Create a static RouterState for SSG/SSR prerendering so router hooks and <Link> work without a browser.
  */
@@ -23,6 +24,19 @@ export declare function findMatchingRoute(routes: Route[], pathname: string): {
     route: Route;
     params: Params;
 } | null;
+/**
+ * Apply route or dynamic head metadata to `document.title` and `<meta>` tags.
+ */
+export declare function applyMetadata(meta?: Metadata): void;
+export type HeadProps = Metadata;
+/**
+ * Update document `<title>` and `<meta>` tags from a component effect.
+ */
+export declare function useHead(meta?: Metadata): void;
+/**
+ * Declarative head metadata component that updates `<title>` and `<meta>` tags on mount/update.
+ */
+export declare function Head(props: HeadProps): null;
 /**
  * Access route params from the current match.
  */
@@ -65,12 +79,30 @@ export declare function Outlet<T = any>(props: {
  * Access context passed to an `<Outlet context={...} />`.
  */
 export declare function useOutletContext<T = any>(): T;
+/**
+ * Read hydrated loader JSON from `<script id="__dex-loader-data" type="application/json">` on the client.
+ */
+export declare function readHydratedLoaderData<T = any>(): T | undefined;
+/**
+ * Access route loader data from `LoaderDataContext` (SSR) or hydrated DOM script (client).
+ */
+export declare function useLoaderData<T = any>(): T;
 export type LinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {
     to?: string;
     href?: string;
     replace?: boolean;
     prefetch?: PrefetchStrategy;
+    activeClassName?: string;
+    exact?: boolean;
 };
+export type RedirectProps = {
+    to: string;
+    replace?: boolean;
+};
+/**
+ * Declaratively navigate to another route on mount (defaults to `replace: true`).
+ */
+export declare function Redirect({ to, replace }: RedirectProps): null;
 /**
  * Client-side link that routes via the FileRouter context with automatic prefetching.
  */
@@ -124,8 +156,10 @@ export type FileRouterProps = {
     }>;
     notFound?: React.ReactNode;
     loading?: React.ReactNode;
+    loadingDelayMs?: number;
     error?: React.ComponentType<{
         error: unknown;
+        reset?: () => void;
     }>;
     errorBoundary?: React.ComponentType<{
         error: unknown;

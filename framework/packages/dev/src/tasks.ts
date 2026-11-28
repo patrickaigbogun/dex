@@ -697,13 +697,14 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 	}
 	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(rawCfg))
 	const ssgDir = path.join(buildDir, '__ssg')
+	const VALID_STRATEGIES = new Set<string>(['spa', 'ssg', 'ssr', 'isr', 'ppr'])
 	const appDefaultRaw: string = cfg.renderStrategy ?? 'spa'
 	let appDefault: RenderStrategy = 'spa'
-	if (appDefaultRaw === 'spa' || appDefaultRaw === 'ssg') {
-		appDefault = appDefaultRaw
+	if (VALID_STRATEGIES.has(appDefaultRaw)) {
+		appDefault = appDefaultRaw as RenderStrategy
 	} else {
 		console.warn(
-			`⚠ prerender: renderStrategy='${String(appDefaultRaw)}' is not yet implemented; only 'spa' and 'ssg' are currently implemented. Routes without an 'ssg' override are falling back to 'spa'.`
+			`⚠ prerender: renderStrategy='${String(appDefaultRaw)}' is unknown; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'. Falling back to 'spa'.`
 		)
 	}
 
@@ -802,9 +803,9 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			strategy = pageMeta.renderStrategy
 		}
 
-		if (strategy !== 'spa' && strategy !== 'ssg') {
+		if (!VALID_STRATEGIES.has(strategy)) {
 			console.warn(
-				`⚠ prerender: route '${routePath}' specifies renderStrategy='${String(strategy)}', which is not yet implemented; only 'spa' and 'ssg' are currently implemented. Falling back to 'spa'.`
+				`⚠ prerender: route '${routePath}' specifies unknown renderStrategy='${String(strategy)}'; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'. Falling back to 'spa'.`
 			)
 			strategy = 'spa'
 		}

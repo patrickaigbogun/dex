@@ -11,6 +11,7 @@ export type TemplateDiff = {
     checksums?: Record<string, string>;
 };
 export declare function parseSHA256Sums(content: string): Record<string, string>;
+export declare function scaffoldMissingStarterFiles(root: string, packages: string[]): Promise<void>;
 export declare function validateTag(tag: string): string;
 export declare function cachePathForTemplate(repo: string, tag: string, assetName: string): string;
 export declare function cachePathForTemplateUrl(url: string): string;
@@ -28,4 +29,6 @@ export declare function findProjectRoot(startDir: string): Promise<{
     configPath: string;
 } | null>;
 export declare function resolveEnabledPackages(root: string): string[];
+export declare function cmdScaffold(dirArg: string, flags: Record<string, string | boolean>): Promise<void>;
+export declare function cmdTemplate(positional: string[], flags: Record<string, string | boolean>): Promise<void>;
 export {};

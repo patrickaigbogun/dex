@@ -2,6 +2,18 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.6] - 2026-11-28
+
+### Added
+- Streaming Server-Side Rendering with per-request data loaders, safe JSON hydration serialization, and automatic head metadata and font injection.
+- Incremental Static Regeneration with an in-memory stale-while-revalidate cache, deduplicated background revalidation, and on-demand path invalidation.
+- Partial Prerendering with immediate static shell streaming and out-of-order Suspense dynamic hole resolution.
+- Client `useLoaderData` hook with automatic hydration from server-rendered loader payloads.
+
+### Changed
+- Wired SSR, ISR, and PPR rendering directly into both development and production servers.
+- Expanded `RenderStrategy` to support `spa`, `ssg`, `ssr`, `isr`, and `ppr` across all packages.
+
 ## [v0.5.5] - 2026-11-28
 
 ### Changed

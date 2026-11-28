@@ -68,10 +68,10 @@ afterEach(async () => {
 	}
 })
 
-describe('@dex/dev v0.5.5 dexPrerender unimplemented strategy warnings', () => {
-	it('emits console.warn when app default renderStrategy is unimplemented (e.g. ssr)', async () => {
+describe('@dex/dev dexPrerender strategy validation warnings', () => {
+	it('emits console.warn when app default renderStrategy is unknown', async () => {
 		const dir = await setupProject({
-			appStrategy: 'ssr',
+			appStrategy: 'unknown-mode',
 			pages: [{ file: 'index.tsx', routePath: '/' }],
 		})
 
@@ -88,19 +88,19 @@ describe('@dex/dev v0.5.5 dexPrerender unimplemented strategy warnings', () => {
 
 		expect(warnings.length).toBeGreaterThanOrEqual(1)
 		const combined = warnings.join('\n')
-		expect(combined).toContain('ssr')
+		expect(combined).toContain('unknown-mode')
 		expect(combined).toContain("'spa'")
 		expect(combined).toContain("'ssg'")
 		expect(combined.toLowerCase()).toContain('falling back')
 		expect(existsSync(path.join(dir, 'build', '__ssg', 'index.html'))).toBe(false)
 	})
 
-	it('emits console.warn when a page metadata.renderStrategy is unimplemented (e.g. ppr)', async () => {
+	it('emits console.warn when a page metadata.renderStrategy is unknown', async () => {
 		const dir = await setupProject({
 			appStrategy: 'spa',
 			pages: [
 				{ file: 'index.tsx', routePath: '/', strategy: 'ssg' },
-				{ file: 'about.tsx', routePath: '/about', strategy: 'ppr' },
+				{ file: 'about.tsx', routePath: '/about', strategy: 'bogus' },
 			],
 		})
 
@@ -117,7 +117,7 @@ describe('@dex/dev v0.5.5 dexPrerender unimplemented strategy warnings', () => {
 
 		expect(warnings.length).toBe(1)
 		expect(warnings[0]).toContain('/about')
-		expect(warnings[0]).toContain('ppr')
+		expect(warnings[0]).toContain('bogus')
 		expect(warnings[0]).toContain("'spa'")
 		expect(warnings[0]).toContain("'ssg'")
 		expect(warnings[0]!.toLowerCase()).toContain('falling back')
@@ -125,10 +125,15 @@ describe('@dex/dev v0.5.5 dexPrerender unimplemented strategy warnings', () => {
 		expect(existsSync(path.join(dir, 'build', '__ssg', 'about', 'index.html'))).toBe(false)
 	})
 
-	it('does not emit unimplemented strategy warning for spa or ssg', async () => {
+	it('does not emit warnings for supported strategies (spa, ssg, ssr, isr, ppr)', async () => {
 		const dir = await setupProject({
-			appStrategy: 'spa',
-			pages: [{ file: 'index.tsx', routePath: '/', strategy: 'ssg' }],
+			appStrategy: 'ssr',
+			pages: [
+				{ file: 'index.tsx', routePath: '/', strategy: 'ssg' },
+				{ file: 'live.tsx', routePath: '/live', strategy: 'ssr' },
+				{ file: 'blog.tsx', routePath: '/blog', strategy: 'isr' },
+				{ file: 'dash.tsx', routePath: '/dash', strategy: 'ppr' },
+			],
 		})
 
 		const warnings: string[] = []
@@ -144,5 +149,6 @@ describe('@dex/dev v0.5.5 dexPrerender unimplemented strategy warnings', () => {
 
 		expect(warnings).toEqual([])
 		expect(existsSync(path.join(dir, 'build', '__ssg', 'index.html'))).toBe(true)
+		expect(existsSync(path.join(dir, 'build', '__ssg', 'live', 'index.html'))).toBe(false)
 	})
 })

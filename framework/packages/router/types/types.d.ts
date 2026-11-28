@@ -22,6 +22,8 @@ export type Metadata = {
     title?: string;
     description?: string;
     renderStrategy?: RenderStrategy;
+    /** ISR revalidation window in seconds. */
+    revalidate?: number;
     ogTitle?: string;
     ogDescription?: string;
     ogImage?: string;
@@ -31,15 +33,15 @@ export type Metadata = {
     twitterCard?: 'summary' | 'summary_large_image' | 'player';
 };
 /**
- * Rendering strategy for a route/layout/module.
+ * Rendering strategy for a route/app.
  *
- * - `spa`: client-only (no prerender)
- * - `ssg`: pre-render at build time
- * - `ssr`: render on each request (future)
- * - `ppr`: partial pre-render (future)
- * - `dynamic`: opt-in client rendering (e.g. islands)
+ * - `spa`: Client-only rendering in the browser with no server prerendering.
+ * - `ssg`: Static site generation pre-rendered once at build time.
+ * - `ssr`: Server-side rendering on every incoming request.
+ * - `isr`: Incremental static regeneration with cached HTML revalidated in the background after `revalidate` seconds.
+ * - `ppr`: Partial prerendering combining a static shell with streamed dynamic content.
  */
-export type RenderStrategy = 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic';
+export type RenderStrategy = 'spa' | 'ssg' | 'ssr' | 'isr' | 'ppr';
 /**
  * Layout identifier mapped from file names.
  */
@@ -69,7 +71,6 @@ export type LayoutModule = {
     default: (props: {
         children: any;
     }) => any;
-    render?: RenderStrategy;
 };
 /**
  * Navigation options for programmatic navigation.
@@ -77,6 +78,8 @@ export type LayoutModule = {
 export type NavigateOptions = {
     /** If true, replaces the current history entry instead of pushing a new one. */
     replace?: boolean;
+    /** Scroll to top (or #hash) after navigation completes. Defaults to `true`. */
+    scroll?: boolean;
 };
 /**
  * Prefetch behavior strategy for links.
@@ -97,13 +100,22 @@ export type RouteContext = {
     isNavigating: boolean;
 };
 /**
+ * Server-side data loader execution context passed to `PageModule.loader`.
+ */
+export type LoaderContext = {
+    params: Params;
+    query: URLSearchParams;
+    request: Request;
+    url: URL;
+};
+/**
  * Page module contract used by the file router.
  */
 export type PageModule = {
     default: (props: any) => any;
     metadata?: Metadata;
     layout?: LayoutSelector;
-    render?: RenderStrategy;
+    loader?: (ctx: LoaderContext) => Promise<any> | any;
 };
 /**
  * Generated route record used by the client router.

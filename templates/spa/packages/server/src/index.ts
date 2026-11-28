@@ -2,6 +2,7 @@ import path from 'node:path'
 import { statSync, watch, watchFile, existsSync, readFileSync } from 'node:fs'
 import { Elysia } from 'elysia'
 import { injectGoogleFonts, type DexFontsConfig } from './fonts'
+import { injectHeadMeta, type DexHeadMeta } from './render'
 
 const CONFIG_FILENAMES = [
 	'config/core/index.ts',
@@ -254,92 +255,6 @@ export function dexDevReloadRouter(opts?: {
 	})
 }
 
-export interface DexHeadMeta {
-	title?: string | null
-	description?: string | null
-	ogTitle?: string | null
-	ogDescription?: string | null
-	ogImage?: string | null
-	ogVideo?: string | null
-	ogType?: string | null
-	url?: string | null
-	twitterCard?: 'summary' | 'summary_large_image' | 'player' | null
-}
-
-function escapeHtmlAttr(val: string): string {
-	return val
-		.replace(/&/g, '&amp;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-}
-
-function escapeHtmlText(val: string): string {
-	return val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function isSafeMetaUrl(val: string): boolean {
-	const cleaned = val.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
-	const m = /^([a-z0-9+.-]+):/.exec(cleaned)
-	if (m) {
-		return m[1] !== 'javascript' && m[1] !== 'data' && m[1] !== 'vbscript'
-	}
-	return true
-}
-
-/**
- * Inject head title, description, Open Graph, and Twitter metadata into HTML before </head>.
- */
-export function injectHeadMeta(html: string, meta: DexHeadMeta): string {
-	let out = html
-	const title = meta.title || meta.ogTitle
-	if (title) {
-		const escapedTitle = escapeHtmlText(title)
-		if (/<title>[\s\S]*?<\/title>/i.test(out)) {
-			out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapedTitle}</title>`)
-		} else {
-			out = out.replace(/<\/head>/i, () => `<title>${escapedTitle}</title>\n\t</head>`)
-		}
-	}
-
-	const tags: string[] = []
-	const desc = meta.description || meta.ogDescription
-	if (desc) {
-		tags.push(`<meta name="description" content="${escapeHtmlAttr(desc)}" />`)
-		tags.push(`<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`)
-		tags.push(`<meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />`)
-	}
-	const ogTitle = meta.ogTitle || meta.title
-	if (ogTitle) {
-		tags.push(`<meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`)
-		tags.push(`<meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />`)
-	}
-	if (meta.ogType) {
-		tags.push(`<meta property="og:type" content="${escapeHtmlAttr(meta.ogType)}" />`)
-	}
-	if (meta.url && isSafeMetaUrl(meta.url)) {
-		tags.push(`<meta property="og:url" content="${escapeHtmlAttr(meta.url)}" />`)
-	}
-	const safeOgImage = meta.ogImage && isSafeMetaUrl(meta.ogImage) ? meta.ogImage : null
-	if (safeOgImage) {
-		tags.push(`<meta property="og:image" content="${escapeHtmlAttr(safeOgImage)}" />`)
-		tags.push(`<meta name="twitter:image" content="${escapeHtmlAttr(safeOgImage)}" />`)
-	}
-	if (meta.ogVideo && isSafeMetaUrl(meta.ogVideo)) {
-		tags.push(`<meta property="og:video" content="${escapeHtmlAttr(meta.ogVideo)}" />`)
-		tags.push(`<meta property="og:video:secure_url" content="${escapeHtmlAttr(meta.ogVideo)}" />`)
-		tags.push(`<meta property="og:video:type" content="video/mp4" />`)
-	}
-	const twitterCard = meta.twitterCard || (safeOgImage ? 'summary_large_image' : 'summary')
-	tags.push(`<meta name="twitter:card" content="${escapeHtmlAttr(twitterCard)}" />`)
-
-	if (tags.length > 0) {
-		out = out.replace(/<\/head>/i, () => `\t\t${tags.join('\n\t\t')}\n\t</head>`)
-	}
-	return out
-}
-
 function resolveSsgHtmlPath(
 	pathname: string,
 	indexHtmlPath: string,
@@ -410,6 +325,12 @@ export function dexSpaFallback(opts: {
 		hostname: string
 		request: Request
 	}) => Promise<DexHeadMeta | null> | DexHeadMeta | null
+	renderRoute?: (ctx: {
+		pathname: string
+		url: URL
+		hostname: string
+		request: Request
+	}) => Promise<Response | null> | Response | null
 }) {
 	const subdomains: Record<string, string> = opts.subdomains ?? (dexConfig as any)?.subdomains ?? {}
 	const fonts: DexFontsConfig | undefined = opts.fonts ?? (dexConfig as any)?.fonts
@@ -514,6 +435,18 @@ export function dexSpaFallback(opts: {
 						return Response.redirect(`${proto}://${sub}.${baseHost}${strippedPath}${url.search}`, 308)
 					}
 				}
+			}
+		}
+
+		if (opts.renderRoute) {
+			const rendered = await opts.renderRoute({
+				pathname: url.pathname,
+				url,
+				hostname,
+				request,
+			})
+			if (rendered) {
+				return rendered
 			}
 		}
 
@@ -624,4 +557,5 @@ export function dexPrettyLogger(opts?: {
 export * from './env'
 export * from './port'
 export * from './fonts'
+export * from './render'
 

@@ -16,6 +16,10 @@ export type ResolvedProjectPaths = {
  * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility.
  */
 export declare function resolveProjectPaths(rootDir: string): ResolvedProjectPaths;
+export declare function ensureGeneratedClientEntry(rootDir: string, paths?: {
+    isLegacy: boolean;
+    clientEntry: string;
+}): Promise<void>;
 export declare function dexPrepareBuild({ rootDir }: DexTaskOptions): Promise<void>;
 export declare function dexBuildClient({ rootDir, defineArgs }: DexTaskOptions): Promise<void>;
 export declare function dexBuild({ rootDir, defineArgs }: DexTaskOptions): Promise<void>;

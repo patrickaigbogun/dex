@@ -3,6 +3,9 @@ export type ProdServerOptions = {
     rootDir?: string;
     config?: DexCoreConfig;
     apiModule?: any;
+    routes?: any[];
+    layouts?: Record<string, () => Promise<any>>;
+    GlobalLayout?: any;
 };
 /**
  * Compose the Elysia production server for a Dex project with opt-in API and static build mounting.
