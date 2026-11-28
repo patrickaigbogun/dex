@@ -1,122 +1,105 @@
 # Dex Framework — v0.5 Roadmap
 
-> **Goal:** Completing this roadmap brings Dex to **`v0.5.0`**.
-> Keep the summary checklist below in sync as each milestone and its test suite reaches 100% completion.
+> **Goal:** Complete the core full-stack foundations in the `v0.5` series before advancing to `v0.6`.
 
 ## v0.5 Summary Checklist
-- [x] **Native Go CLI (`cli/`)** — single-binary distribution, sub-5ms startup, cross-platform builds, full command parity
-- [x] **Core Unit & Integration Tests** — Bun test suites for `@dex/router`, `@dex/server`, `@dex/pie`, `@dex/cli`, and Go tests for `cli/`
-- [x] **Improved Benchmarking Suite & Performance Baselines** — route generation, SSG throughput, bundle size budgets, router matching, SSE scaling, watcher memory, CLI latency (CI regression gate active)
-- [x] **Deployments & Vercel Compatibility** — Vercel Build Output API v3 adapter + automated deployment contract test suite, Netlify / Cloudflare / Railway / Render, `dex deploy`, official Docker support
-- [x] **Developer Experience, Validation & Templates** — `@dex/validation` (Standard Schema + built-in `v.*` + Elysia/React helpers), file watcher improvements (`--no-watch`, structured errors), curated real-world templates (`docker`, `fullstack-typed-api`, `with-validation`, `with-auth`, `with-database`, `ssg`)
-- [x] **Core Modularity & Composable Package Architecture** — `@dex/core` replacing userland `core/`, flat `config/core/` composition, `dex install` reconciler, safe package-only `dex sync`, `dex prune`, `DexPlugin` hooks
-- [ ] **Documentation Redesign & Guides** — full docs overhaul, architecture deep dives, deployment & plugin authoring guides
+- [x] **Native Go CLI** — Zero-dependency single-binary CLI with cross-platform builds and full command parity
+- [x] **Core Unit & Integration Tests** — Automated test suites across all framework packages and the Go CLI
+- [x] **Benchmarking Suite & Performance Baselines** — Automated benchmarks with CI regression gates across routing, prerendering, bundling, server throughput, file watching, and CLI latency
+- [x] **Deployments & Vercel Compatibility** — Vercel Build Output API v3 support, multi-provider deployment configuration, and official Docker support
+- [x] **Developer Experience, Validation & Templates** — Built-in Standard Schema validation, improved file watching, and curated starter templates
+- [x] **Core Modularity & Composable Architecture** — Config-driven package composition, declarative project installation, safe package-only syncing, version pruning, and plugin lifecycle hooks
+- [ ] **Documentation Redesign & Guides** — Full docs overhaul, architecture deep dives, deployment guides, and plugin authoring guides
 
 ---
 
-## Completed Foundation (Shipped in v0.3.0)
+## Completed Foundation — v0.3.0
 
-### Native Go CLI (`cli/`)
-- [x] Build zero-dependency Go CLI (`cli/`)
-  - Sub-5ms startup time (no VM overhead)
-  - Single binary distribution (~6 MB uncompressed)
-  - Cross-platform builds (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `windows-x64.exe`) + `SHA256SUMS`
-- [x] Full feature parity with TypeScript CLI (`scaffold`, `sync`, `template`, `pie generate`, `update`, `versions`, `use`, `build`, `start`, `tag`)
-- [x] Seamless installation & multi-version management (`install.sh`, `install.ps1`, `~/.dex/`)
-- [x] Keep TypeScript CLI (`framework/packages/cli`) as workspace package reference
+### Native Go CLI
+- [x] Build zero-dependency Go CLI with single-binary distribution and cross-platform releases with checksum verification
+- [x] Full feature parity with the TypeScript CLI
+- [x] Seamless installation and multi-version management
+- [x] Maintain the TypeScript CLI as a workspace package reference
 
 ### Core Testing & CI Infrastructure
-- [x] Unit test suite for `@dex/router` (route matching, segment parsing, precedence sorting, client router, `composeRoutes`, route/layout generation)
-- [x] Integration tests for `@dex/server` (SPA fallback, SSG serving, assets path safety, `<head>` injection, Google Fonts, subdomain redirects, env/port utilities)
-- [x] Tests for `@dex/pie` and `@dex/cli`
-- [x] Go CLI tests across `cli/cmd/dex` and `cli/internal/{core,pie,runner,scaffold,version}`
-- [x] CI/CD running `bun test`, `bun run typecheck`, `go vet ./...`, and `go test ./...`
+- [x] Unit test suite for the router covering route matching, segment parsing, precedence sorting, client navigation, and route generation
+- [x] Integration tests for the server covering SPA fallback, SSG serving, static asset safety, head metadata, Google Fonts, and subdomain redirects
+- [x] Automated test suites for the typed API client and CLI packages
+- [x] Continuous integration running all TypeScript tests, typechecks, and Go tests on every push
 
 ---
 
-## Phase A (Complete): Performance & Improved Benchmarking Suite
+## Phase A — Performance & Benchmarking
 
-### Benchmarking Suite (`framework/benchmarks/`)
-- [x] **Route generation & manifest throughput:** benchmark 100 / 1,000 page sites (`10.1ms` / `54.8ms`)
-- [x] **Route matching latency:** benchmark `findMatchingRoute` across 1,000 mixed static/dynamic/catch-all routes (`422k ops/s`, `p50 0.44µs`, `p99 12.5µs` — 28× faster after static/prefix indexing)
-- [x] **SSG prerender throughput:** measure 500 static pages + `<head>` + Google Fonts (`5,431 pages/s`, peak RSS `87.2 MB`)
-- [x] **Client bundle & chunk size budgets:** track `client.js` (`358.4 KB` raw / `108.5 KB` gzip, 10 lazy chunks, `43ms` build)
-- [x] **Server throughput & p95 latency:** SPA (`7,775 req/s`, `p95 0.146ms`), SSG (`13,769 req/s`), static assets (`14,928 req/s`)
-- [x] **File watcher memory & reload latency:** 50 consecutive edit/regen cycles on 200 pages (`1.65ms` avg, `+4.0 MB` RSS)
-- [x] **SSE scaling:** 100 concurrent dev clients on `/__dev/reload` (`2.75ms` broadcast, `+0.25 MB` RSS)
-- [x] **CLI startup & command overhead:** Go binary `6.06 MB`, `2.71ms` median startup, `5.1ms` 100-endpoint YAML `dex pie generate`
-- [x] **CI regression gates:** baseline stored in `framework/benchmarks/baseline.json` and enforced via `bun run bench:check` in `.github/workflows/ci.yml`
+### Benchmarking Suite
+- [x] Route generation and manifest throughput across large page counts
+- [x] Route matching latency across mixed static, dynamic, and catch-all routes
+- [x] SSG prerender throughput with head metadata and Google Fonts
+- [x] Client bundle and lazy chunk size budgets
+- [x] Server throughput and tail latency for SPA, SSG, and static assets
+- [x] File watcher memory usage and reload latency
+- [x] Dev reload SSE scaling across concurrent clients
+- [x] CLI startup and codegen latency
+- [x] Automated CI regression gates against stored performance baselines
 
 ### Performance Optimization
-- [x] Reduce CLI startup time via native Go binary (<5ms startup)
-- [x] Optimize router matching for large route sets (`WeakMap`-cached O(1) static map + first-segment bucket index in `findMatchingRoute`)
-- [ ] Profile and reduce memory footprint of file watcher
+- [x] Reduce CLI startup latency with a native Go binary
+- [x] Optimize route matching for large route sets with static and prefix indexing
+- [ ] Profile and reduce memory footprint of the file watcher
 - [ ] Persistent route cache to avoid full directory rescans on every watch trigger
 
 ---
 
-## Phase B (Complete): Deployment & Production Readiness
+## Phase B — Deployment & Production Readiness
 
-### Vercel & Vercel-Like Providers
-- [x] **Vercel Build Output API v3 adapter (`.vercel/output/`):**
-  - Emit static assets + prerendered SSG pages to `.vercel/output/static/`
-  - Emit Elysia `/api/*` server function to `.vercel/output/functions/api.func/`
-  - Generate `.vercel/output/config.json` routing rules (immutable `/assets/*`, subdomain routes, SPA fallback)
-- [x] **Automated Vercel deployment test suite:**
-  - End-to-end contract test suite (`framework/packages/dev/tests/vercel-deploy.test.ts`) running in CI on every push, validating `config.json`, static/SSG output, cache-busting hashes, and invoking the compiled `api.func` handler
-- [x] **Additional provider adapters (`dexPrepareProvider`):**
-  - Netlify (`netlify.toml`), Cloudflare (`wrangler.toml` + `build/.assetsignore`), Railway (`railway.toml`), Render (`render.yaml`), Self-hosted / Docker
-- [x] Implement `dex deploy` command in Go & TS CLIs (`dex deploy <vercel|netlify|cloudflare|railway|render|docker> [--dry-run] [--prod]`)
-- [x] Generate provider environment templates (`.env.example`)
+### Cloud Providers
+- [x] Vercel Build Output API v3 adapter emitting static assets, prerendered pages, serverless API functions, and routing rules
+- [x] Automated end-to-end Vercel deployment contract tests running in CI
+- [x] Deployment configuration generators for Netlify, Cloudflare, Railway, Render, and Docker
+- [x] Unified `dex deploy` command across Go and TypeScript CLIs
+- [x] Automatic generation of example environment configuration
 
 ### Docker Support
-- [x] Publish official multi-stage `Dockerfile` for Dex apps (non-root `dex` user, layer caching, `/api/v1/health` healthcheck)
-- [x] Add `docker-compose.yml` template for dev + prod
-- [x] Document container best practices (layer caching, env injection, healthchecks)
-- [x] Complete `templates/docker`
+- [x] Official multi-stage Docker setup with non-root runtime user, layer caching, and health checks
+- [x] Docker Compose setup for both development and production
+- [x] Container best-practices documentation and starter template
 
 ---
 
-## Phase C (Complete): Developer Experience, Validation & Templates
+## Phase C — Developer Experience, Validation & Templates
 
-### Default Validation System
-- [x] Build Standard Schema v1 & Zod-compatible `@dex/validation` package with zero-dep built-in `v.*` schema builder
-- [x] Provide `@dex/validation` helpers:
-  - Route param schema helpers (`validateParams`, `useValidatedParams`)
-  - Query/body validation helpers & Elysia middleware (`validateQuery`, `validateBody`, `dexValidate`, `useValidatedQuery`)
-  - Type-safe `Infer<S>` param/query inference + prototype-pollution guards
-- [x] Add validation examples in `templates/with-validation` and `templates/fullstack-typed-api`
+### Built-in Validation System
+- [x] Standard Schema v1 and Zod-compatible validation package with a zero-dependency schema builder
+- [x] Type-safe helpers for route params, query strings, request bodies, server middleware, and React hooks
+- [x] Validation examples across starter templates
 
 ### File Watcher Improvements
-- [x] Replace silent try-catch in `watchAndGenerate()` with structured error logging & actionable `EMFILE`/`ENOSPC` hints
-- [x] Add `--no-watch` flag (`DEX_NO_WATCH=1` / `noWatch: true`) to `dexDev` for CI/headless environments
-- [x] Clean `.stop()` handle + `AbortSignal` support + startup failure cleanup & unit tests (`watcher.test.ts`)
+- [x] Structured error logging with actionable hints when system watcher limits are hit
+- [x] Non-watching dev mode for CI and headless environments
+- [x] Clean watcher teardown and abort handling
 
-### Curated Example Templates
-- [x] **`templates/docker`** — multi-stage Dockerfile + compose setup
-- [x] **`templates/fullstack-typed-api`** — Elysia + `@dex/validation` + `@dex/pie` API best practices
-- [x] **`templates/with-validation`** — showcase `@dex/validation` on client & server
-- [x] **`templates/with-database`** — Dex + `bun:sqlite` (WAL, parameterized queries, `DB_PATH`)
-- [x] **`templates/with-auth`** — HMAC-SHA256 signed tokens with expiration, timing-safe verification, and protected layout guard
-- [x] **`templates/ssg`** — static-first site with OpenGraph `metadata`, Google variable fonts, and `<ClientOnly>` islands
+### Curated Starter Templates
+- [x] Docker container starter
+- [x] Full-stack typed API starter
+- [x] End-to-end validation starter
+- [x] SQLite database starter
+- [x] Signed token authentication starter
+- [x] Static-first SSG starter with OpenGraph metadata, Google Fonts, and client islands
 
 ---
 
-## Phase D (Complete — v0.5.0): Core Modularity & Composable Package Architecture
+## Phase D — Core Modularity & Composable Architecture
 
-> **The defining goal of Dex:** Move what previously lived in userland `core/` (`core/bootstrap/*`, `core/runtime/*`, `core/router/.generated/*`) into `@dex/core`, compose the framework declaratively in `config/core/`, and keep `packages/` clean and upgradeable.
+> **Goal:** Move internal framework plumbing out of userland into a composable core package driven by declarative configuration, keeping project packages clean and upgradeable.
 
-### Moving `core/` Out of Userland & Config-as-Composition
-- [x] Build `@dex/core` package replacing userland `core/bootstrap/*` and `core/runtime/*`; move generated files to `.dex/generated/`
-- [x] Move framework configuration to `config/core/` (flat `index.ts` exporting `router.ts`, `server.ts`, `api.ts`, `build.ts`; `core/` is the only subfolder in `config/`, with app configs flat in `config/`)
-- [x] Add `dex install` reconciler — reads `config/core/`, installs only enabled `@dex/*` packages, and scaffolds missing userland folders (`web/`, `routes/`, `lib/`) without overwriting existing files
-- [x] Upgrade `dex sync` to safe package-only upgrades by default (`--dry-run`, multi-version jump safe, `SHA256SUMS` verification, `--include-template` opt-in) + `SHA256SUMS`-verified `dex update` and `dex prune`
-- [x] Define clear package boundaries so users can run:
-  - API-only apps (`@dex/core` + `@dex/server` without `@dex/router`)
-  - Pure SPA/SSG frontends (`@dex/core` + `@dex/router` + `@dex/pie` without Elysia)
-  - Full-stack apps composing all packages via `config/core/`
-- [x] Remove userland `core/` from templates (`templates/starter`, `templates/spa`)
-- [x] Lightweight `DexPlugin` lifecycle hooks (`onGenerate`, `onBeforeBuild`, `onAfterBuild`, `onServer`) in `@dex/core`
+### Config-as-Composition
+- [x] Replace userland bootstrap and runtime boilerplate with a managed core package and hidden generated artifacts
+- [x] Split declarative framework configuration with backward compatibility for legacy single-file configs
+- [x] Declarative `dex install` reconciler that installs enabled packages and scaffolds missing starter files without overwriting user code
+- [x] Safe package-only upgrades in `dex sync` with dry-run support, checksum verification, and opt-in template diff syncing
+- [x] Checksum-verified CLI self-updates and inactive version pruning
+- [x] Clear package boundaries supporting API-only apps, frontend-only apps, and full-stack apps
+- [x] Lightweight plugin lifecycle hooks for generation, build, and server customization
 
 ### Plugin Architecture & Extensibility
 - [ ] Design plugin/hook interface for:
@@ -125,8 +108,8 @@
   - Dev server middleware
   - Deployment provider adapters
   - Validation/schema plugins
-- [ ] Refactor `framework/packages/cli` into composable TS modules (`cli/core`, `cli/router`, `cli/build`, `cli/dev`) for programmatic JS integration
-- [ ] Add coverage reporting and enforce >80% test coverage across all core packages
+- [ ] Modularize the TypeScript CLI for programmatic JavaScript integration
+- [ ] Add coverage reporting and enforce high test coverage across all core packages
 - [ ] Document plugin authoring guide
 
 ---
@@ -136,22 +119,22 @@
 > **Goal:** Complete the core full-stack feature set before moving to `v0.6`.
 
 ### Shipped in v0.5.1 – v0.5.4
-- [x] **Configuration & Build Pipeline (`v0.5.1`)** — Full support for split `config/core/` configuration across the CLI and runtime, custom build output directories, automatic public environment variable injection in production builds, and seamless SSG hydration.
-- [x] **Navigation, UI Conventions & Error Handling (`v0.5.2`)** — Built-in `web/loading.tsx`, `web/error.tsx`, and `web/not-found.tsx` conventions, active link states, declarative `<Redirect />`, dynamic `<Head />` metadata, automatic scroll restoration, and a development error overlay.
-- [x] **Deployment Providers (`v0.5.3`)** — Updated Docker, Railway, Render, Netlify, and Cloudflare deployment configurations for the `v0.5` project layout.
-- [x] **CLI Release Channels & Speed (`v0.5.4`)** — Support for `latest` and `prerelease` GitHub release channels, faster concurrent package downloads, atomic version switching, and streamlined scaffolding.
+- [x] **Configuration & Build Pipeline — v0.5.1** — Full support for split configuration across the CLI and runtime, custom build output directories, automatic public environment variable injection in production builds, and seamless SSG hydration.
+- [x] **Navigation, UI Conventions & Error Handling — v0.5.2** — Built-in loading, error, and not-found page conventions, active link states, declarative redirects, dynamic head metadata, automatic scroll restoration, and a development error overlay.
+- [x] **Deployment Providers — v0.5.3** — Updated Docker, Railway, Render, Netlify, and Cloudflare deployment configurations for the `v0.5` project layout.
+- [x] **CLI Release Channels & Speed — v0.5.4** — Support for `latest` and `prerelease` GitHub release channels, faster concurrent package downloads, atomic version switching, and streamlined scaffolding.
 
 ### Up Next
-- [ ] **Template Refresh (`v0.5.5`)** — Update all curated starter templates (`fullstack-typed-api`, `ssg`, `with-auth`, `with-database`, `with-validation`) to the `v0.5` `config/core/` layout and align rendering strategy options with supported modes.
-- [ ] **Server Rendering & Caching (`v0.5.6`)** — Full support for Server-Side Rendering (SSR), Incremental Static Regeneration (ISR), and Partial Prerendering (PPR).
-- [ ] **Full-Stack Adapters (`v0.5.7`)** — First-class server runtime adapters (Vercel, Netlify, Cloudflare, Bun/Node) and built-in integrations for databases, authentication, caching, queues, email, and file storage.
+- [ ] **Template Refresh — v0.5.5** — Update all curated starter templates to the `v0.5` modular configuration layout and align rendering strategy options with supported modes.
+- [ ] **Server Rendering & Caching — v0.5.6** — Full support for Server-Side Rendering, Incremental Static Regeneration, and Partial Prerendering.
+- [ ] **Full-Stack Adapters — v0.5.7** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 
 ---
 
 ## Ongoing
 
 ### Code Quality & Docs
-- [x] Maintain `CHANGELOG.md` entries for package and CLI releases
-- [ ] Full documentation redesign & interactive guides (planned)
-- [ ] Keep roadmap synchronized with GitHub milestones & issues
+- [x] Maintain changelog entries for package and CLI releases
+- [ ] Full documentation redesign and interactive guides
+- [ ] Keep roadmap synchronized with GitHub milestones and issues
 - [ ] Publish and track performance baselines in CI
