@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { RenderStrategy } from '@dex/router'
 import type { DexPlugin } from './plugins'
 
-export type DexRenderStrategy = 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'
+export type DexRenderStrategy = RenderStrategy
 
 export type DexRouterConfig = {
 	pagesDir?: string

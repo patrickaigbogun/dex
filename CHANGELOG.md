@@ -2,6 +2,14 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.5] - 2026-11-28
+
+### Changed
+- Migrated all curated starter templates to the `v0.5` modular configuration layout and removed the unused ISR placeholder template.
+- Consolidated shared environment, head metadata, and Google Fonts utilities across framework packages.
+- Narrowed the `RenderStrategy` type to currently supported modes, removed unused module-level render exports, and added runtime warnings when unimplemented strategies fall back to SPA.
+- Aligned the TypeScript CLI with the Go CLI by removing obsolete `mpa` scaffolding and fixing generated API client and stylesheet scaffolding.
+
 ## [v0.5.4] - 2026-11-28
 
 ### Added

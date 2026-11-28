@@ -1,5 +1,5 @@
 import { createPie } from '@dex/pie'
-import type { ApiRoutes } from '@core/api/generated'
+import type { ApiRoutes } from '../.dex/generated/api'
 
 /**
  * Userland API client instance.

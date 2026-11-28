@@ -1,11 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { RenderStrategy } from './types'
 
 export type DexConfig = {
 	mode?: string
 	port?: number
-	renderStrategy?: 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'
+	renderStrategy?: RenderStrategy
 	subdomains?: Record<string, string>
 	fonts?: Record<string, any>
 

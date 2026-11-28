@@ -6,248 +6,10 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
+import { getPublicEnvDefines, injectHeadMeta, injectGoogleFonts, type DexFontsConfig } from '@dex/server'
+import type { RenderStrategy } from '@dex/router'
 
 const ENTRY_NAMING = 'client.[ext]'
-
-const PUBLIC_ENV_KEY_RE = /^(NEXT_PUBLIC_|PUBLIC_|VITE_)[A-Za-z0-9_]+$/
-const VALID_FONT_DISPLAYS = new Set(['swap', 'auto', 'block', 'fallback', 'optional'])
-
-function getPublicEnvDefines(cwd = process.cwd()): string[] {
-	const envPath = path.resolve(cwd, '.env')
-	const env: Record<string, string | undefined> = Object.create(null)
-
-	if (existsSync(envPath)) {
-		const envContent = readFileSync(envPath, 'utf-8')
-		envContent.split('\n').forEach((line) => {
-			const trimmed = line.trim()
-			if (!trimmed || trimmed.startsWith('#')) return
-			const withoutExport = trimmed.startsWith('export ') ? trimmed.slice('export '.length).trim() : trimmed
-			const eqIdx = withoutExport.indexOf('=')
-			if (eqIdx === -1) return
-			const key = withoutExport.slice(0, eqIdx).trim()
-			let rawVal = withoutExport.slice(eqIdx + 1).trim()
-			if (
-				(rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) ||
-				(rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2)
-			) {
-				rawVal = rawVal.slice(1, -1)
-			}
-			if (key) {
-				env[key] = rawVal
-			}
-		})
-	}
-
-	Object.assign(env, process.env)
-
-	const defineArgs: string[] = []
-	Object.entries(env).forEach(([key, value]) => {
-		if (value !== undefined && PUBLIC_ENV_KEY_RE.test(key)) {
-			defineArgs.push('--define')
-			defineArgs.push(`process.env.${key}=${JSON.stringify(value)}`)
-		}
-	})
-
-	return defineArgs
-}
-
-type DexHeadMetaLike = {
-	title?: string | null
-	description?: string | null
-	ogTitle?: string | null
-	ogDescription?: string | null
-	ogImage?: string | null
-	ogVideo?: string | null
-	ogType?: string | null
-	url?: string | null
-	twitterCard?: 'summary' | 'summary_large_image' | 'player' | null
-}
-
-type DexFontSpecLike = {
-	family: string
-	variable?: string
-	weights?: string
-	ital?: boolean
-	display?: 'swap' | 'auto' | 'block' | 'fallback' | 'optional'
-	provider?: 'google' | 'none'
-}
-
-type DexFontsConfigLike = Record<string, string | DexFontSpecLike>
-
-function escapeHtmlAttr(val: string): string {
-	return val
-		.replace(/&/g, '&amp;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-}
-
-function escapeHtmlText(val: string): string {
-	return val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function escapeCssString(val: string): string {
-	return val
-		.replace(/[\r\n\f\0]+/g, '')
-		.replace(/\\/g, '\\\\')
-		.replace(/'/g, "\\'")
-		.replace(/"/g, '\\"')
-		.replace(/</g, '\\3C ')
-		.replace(/>/g, '\\3E ')
-		.replace(/&/g, '\\26 ')
-		.replace(/\//g, '\\2F ')
-}
-
-function isSafeMetaUrl(val: string): boolean {
-	const cleaned = val.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
-	const m = /^([a-z0-9+.-]+):/.exec(cleaned)
-	if (m) {
-		return m[1] !== 'javascript' && m[1] !== 'data' && m[1] !== 'vbscript'
-	}
-	return true
-}
-
-function injectHeadMeta(html: string, meta: DexHeadMetaLike): string {
-	let out = html
-	const title = meta.title || meta.ogTitle
-	if (title) {
-		const escapedTitle = escapeHtmlText(title)
-		if (/<title>[\s\S]*?<\/title>/i.test(out)) {
-			out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapedTitle}</title>`)
-		} else {
-			out = out.replace(/<\/head>/i, () => `<title>${escapedTitle}</title>\n\t</head>`)
-		}
-	}
-
-	const tags: string[] = []
-	const desc = meta.description || meta.ogDescription
-	if (desc) {
-		tags.push(`<meta name="description" content="${escapeHtmlAttr(desc)}" />`)
-		tags.push(`<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`)
-		tags.push(`<meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />`)
-	}
-	const ogTitle = meta.ogTitle || meta.title
-	if (ogTitle) {
-		tags.push(`<meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`)
-		tags.push(`<meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />`)
-	}
-	if (meta.ogType) {
-		tags.push(`<meta property="og:type" content="${escapeHtmlAttr(meta.ogType)}" />`)
-	}
-	if (meta.url && isSafeMetaUrl(meta.url)) {
-		tags.push(`<meta property="og:url" content="${escapeHtmlAttr(meta.url)}" />`)
-	}
-	const safeOgImage = meta.ogImage && isSafeMetaUrl(meta.ogImage) ? meta.ogImage : null
-	if (safeOgImage) {
-		tags.push(`<meta property="og:image" content="${escapeHtmlAttr(safeOgImage)}" />`)
-		tags.push(`<meta name="twitter:image" content="${escapeHtmlAttr(safeOgImage)}" />`)
-	}
-	if (meta.ogVideo && isSafeMetaUrl(meta.ogVideo)) {
-		tags.push(`<meta property="og:video" content="${escapeHtmlAttr(meta.ogVideo)}" />`)
-		tags.push(`<meta property="og:video:secure_url" content="${escapeHtmlAttr(meta.ogVideo)}" />`)
-		tags.push(`<meta property="og:video:type" content="video/mp4" />`)
-	}
-	const twitterCard = meta.twitterCard || (safeOgImage ? 'summary_large_image' : 'summary')
-	tags.push(`<meta name="twitter:card" content="${escapeHtmlAttr(twitterCard)}" />`)
-
-	if (tags.length > 0) {
-		out = out.replace(/<\/head>/i, () => `\t\t${tags.join('\n\t\t')}\n\t</head>`)
-	}
-	return out
-}
-
-function injectGoogleFonts(html: string, fonts?: DexFontsConfigLike): string {
-	if (!fonts || typeof fonts !== 'object') return html
-	if (html.includes('id="dex-fonts-theme"')) return html
-	if (!/<\/head>/i.test(html)) return html
-
-	const normalized: Array<{
-		key: string
-		family: string
-		variable: string
-		weights: string
-		ital: boolean
-		display: string
-		provider: 'google' | 'none'
-	}> = []
-
-	for (const [rawKey, spec] of Object.entries(fonts)) {
-		const key = rawKey.replace(/[^a-zA-Z0-9_-]/g, '')
-		if (!key) continue
-		if (typeof spec === 'string') {
-			const family = spec.trim()
-			if (!family) continue
-			normalized.push({
-				key,
-				family,
-				variable: `--font-${key}`,
-				weights: '100..900',
-				ital: false,
-				display: 'swap',
-				provider: 'google',
-			})
-		} else if (spec && typeof spec === 'object') {
-			const family = (spec.family ?? '').trim()
-			if (!family) continue
-			const rawVar = spec.variable?.trim()
-			const candidateVar = rawVar ? (rawVar.startsWith('--') ? rawVar : `--${rawVar}`) : `--font-${key}`
-			const variable = /^--[a-zA-Z0-9_-]+$/.test(candidateVar) ? candidateVar : `--font-${key}`
-			const rawWeights = spec.weights !== undefined ? spec.weights.trim() : '100..900'
-			const weights = /^[0-9.;]+$/.test(rawWeights) ? rawWeights : '100..900'
-			const display = spec.display && VALID_FONT_DISPLAYS.has(spec.display) ? spec.display : 'swap'
-			normalized.push({
-				key,
-				family,
-				variable,
-				weights,
-				ital: Boolean(spec.ital),
-				display,
-				provider: spec.provider ?? 'google',
-			})
-		}
-	}
-
-	if (normalized.length === 0) return html
-
-	const googleEntries = normalized.filter((f) => f.provider !== 'none')
-	const tags: string[] = []
-	if (googleEntries.length > 0) {
-		const familyParams = googleEntries.map((entry) => {
-			const encodedFamily = encodeURIComponent(entry.family).replace(/%20/g, '+')
-			if (entry.ital) {
-				if (entry.weights.includes('..')) {
-					return `family=${encodedFamily}:ital,wght@0,${entry.weights};1,${entry.weights}`
-				} else if (entry.weights) {
-					const weights = entry.weights.split(';').map((w) => w.trim()).filter(Boolean)
-					const tuples = [...weights.map((w) => `0,${w}`), ...weights.map((w) => `1,${w}`)]
-					return `family=${encodedFamily}:ital,wght@${tuples.join(';')}`
-				}
-				return `family=${encodedFamily}:ital@0;1`
-			}
-			return entry.weights ? `family=${encodedFamily}:wght@${entry.weights}` : `family=${encodedFamily}`
-		})
-		const display = googleEntries[0]?.display ?? 'swap'
-		const url = `https://fonts.googleapis.com/css2?${familyParams.join('&')}&display=${display}`
-		if (!html.includes('https://fonts.googleapis.com')) {
-			tags.push('<link rel="preconnect" href="https://fonts.googleapis.com">')
-		}
-		if (!html.includes('https://fonts.gstatic.com')) {
-			tags.push('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>')
-		}
-		tags.push(`<link rel="stylesheet" href="${escapeHtmlAttr(url)}">`)
-	}
-
-	const rootVars = normalized
-		.map((f) => `  ${f.variable}: '${escapeCssString(f.family)}', sans-serif;`)
-		.join('\n')
-	const utilityClasses = normalized
-		.map((f) => `.font-${f.key} { font-family: var(${f.variable}); }`)
-		.join('\n')
-	tags.push(`<style id="dex-fonts-theme">\n:root {\n${rootVars}\n}\n${utilityClasses}\n</style>`)
-
-	return html.replace(/<\/head>/i, () => `\t\t${tags.join('\n\t\t')}\n\t</head>`)
-}
 
 async function computeShortHash(filePath: string): Promise<string | null> {
 	if (!existsSync(filePath)) return null
@@ -880,11 +642,9 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 }
 
 // Prerender logic
-type RenderStrategy = 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'
-
 type DexConfig = {
 	renderStrategy?: RenderStrategy
-	fonts?: DexFontsConfigLike
+	fonts?: DexFontsConfig
 }
 
 function resolveLayoutName(sel: unknown): string | undefined {
@@ -933,15 +693,23 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 	const rawCfg: Record<string, any> = await loadDevProjectConfig(rootDir)
 	const cfg: DexConfig = {
 		renderStrategy: (rawCfg?.renderStrategy ?? rawCfg?.build?.renderStrategy) as RenderStrategy | undefined,
-		fonts: (rawCfg?.fonts ?? rawCfg?.server?.fonts) as DexFontsConfigLike | undefined,
+		fonts: (rawCfg?.fonts ?? rawCfg?.server?.fonts) as DexFontsConfig | undefined,
 	}
 	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(rawCfg))
 	const ssgDir = path.join(buildDir, '__ssg')
-	const appDefault = cfg.renderStrategy ?? 'spa'
+	const appDefaultRaw: string = cfg.renderStrategy ?? 'spa'
+	let appDefault: RenderStrategy = 'spa'
+	if (appDefaultRaw === 'spa' || appDefaultRaw === 'ssg') {
+		appDefault = appDefaultRaw
+	} else {
+		console.warn(
+			`⚠ prerender: renderStrategy='${String(appDefaultRaw)}' is not yet implemented; only 'spa' and 'ssg' are currently implemented. Routes without an 'ssg' override are falling back to 'spa'.`
+		)
+	}
 
 	if (appDefault !== 'ssg') {
 		process.stdout.write(
-			`ℹ prerender: renderStrategy=${appDefault}; prerendering routes whose final strategy resolves to ssg\n`
+			`ℹ prerender: renderStrategy=${appDefaultRaw}; prerendering routes whose final strategy resolves to ssg\n`
 		)
 	}
 
@@ -1009,7 +777,7 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 		}
 
 		// Check if page overrides strategy
-		let strategy = appDefault
+		let strategy: string = appDefault
 		// For simplicity, we assume we can import the page to check metadata.
         // Wait, routes.ts imports everything lazily? 
         // In starter/core/router/.generated/routes.ts:
@@ -1032,6 +800,13 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 		const pageMeta = pageMod?.metadata || {}
 		if (pageMeta.renderStrategy) {
 			strategy = pageMeta.renderStrategy
+		}
+
+		if (strategy !== 'spa' && strategy !== 'ssg') {
+			console.warn(
+				`⚠ prerender: route '${routePath}' specifies renderStrategy='${String(strategy)}', which is not yet implemented; only 'spa' and 'ssg' are currently implemented. Falling back to 'spa'.`
+			)
+			strategy = 'spa'
 		}
 
 		if (strategy !== 'ssg') {

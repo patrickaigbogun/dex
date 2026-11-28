@@ -118,14 +118,14 @@
 
 > **Goal:** Complete the core full-stack feature set before moving to `v0.6`.
 
-### Shipped in v0.5.1 – v0.5.4
+### Shipped in v0.5.1 – v0.5.5
 - [x] **Configuration & Build Pipeline — v0.5.1** — Full support for split configuration across the CLI and runtime, custom build output directories, automatic public environment variable injection in production builds, and seamless SSG hydration.
 - [x] **Navigation, UI Conventions & Error Handling — v0.5.2** — Built-in loading, error, and not-found page conventions, active link states, declarative redirects, dynamic head metadata, automatic scroll restoration, and a development error overlay.
 - [x] **Deployment Providers — v0.5.3** — Updated Docker, Railway, Render, Netlify, and Cloudflare deployment configurations for the `v0.5` project layout.
 - [x] **CLI Release Channels & Speed — v0.5.4** — Support for `latest` and `prerelease` GitHub release channels, faster concurrent package downloads, atomic version switching, and streamlined scaffolding.
+- [x] **Template Refresh — v0.5.5** — Updated all curated starter templates to the `v0.5` modular configuration layout and aligned rendering strategy options with supported modes.
 
 ### Up Next
-- [ ] **Template Refresh — v0.5.5** — Update all curated starter templates to the `v0.5` modular configuration layout and align rendering strategy options with supported modes.
 - [ ] **Server Rendering & Caching — v0.5.6** — Full support for Server-Side Rendering, Incremental Static Regeneration, and Partial Prerendering.
 - [ ] **Full-Stack Adapters — v0.5.7** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 

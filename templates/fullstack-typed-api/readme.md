@@ -4,5 +4,5 @@ Demonstrates end-to-end typesafety between Elysia API routes and the React front
 
 ## Features
 - Elysia API route with `@dex/validation` body validation
-- `@dex/pie` fully typed client client generated automatically via `dex.config.ts`
+- `@dex/pie` fully typed client generated automatically via `config/core/api.ts`
 - React task list UI consuming `api.tasks.get()` and `api.tasks.post()`

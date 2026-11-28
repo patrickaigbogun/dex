@@ -6,14 +6,13 @@ import { performance } from 'node:perf_hooks'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import crypto from 'node:crypto'
+import type { RenderStrategy } from '@dex/router'
 import pkg from '../package.json'
 
-type Mode = 'spa' | 'mpa'
-
 type DexConfig = {
-	mode?: Mode
+	mode?: string
 	port?: number
-	renderStrategy?: 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'
+	renderStrategy?: RenderStrategy
 	packageVersions?: Record<string, string>
 	apiSpec?: string
 	apiUrl?: string
@@ -419,11 +418,12 @@ async function writeFileIfMissing(filePath: string, content: string) {
 	await writeFile(filePath, content)
 }
 
-async function scaffoldMissingStarterFiles(root: string, packages: string[]) {
-	if (packages.includes('router') && !existsSync(path.join(root, 'web', 'pages'))) {
-		await writeFileIfMissing(
-			path.join(root, 'web', 'pages', 'index.tsx'),
-			`export const metadata = { title: 'Dex App' }
+export async function scaffoldMissingStarterFiles(root: string, packages: string[]) {
+	if (packages.includes('router')) {
+		if (!existsSync(path.join(root, 'web', 'pages'))) {
+			await writeFileIfMissing(
+				path.join(root, 'web', 'pages', 'index.tsx'),
+				`export const metadata = { title: 'Dex App' }
 
 export default function Page() {
 	return (
@@ -434,10 +434,12 @@ export default function Page() {
 	)
 }
 `
-		)
-		await writeFileIfMissing(
-			path.join(root, 'web', 'public', 'index.html'),
-			`<!doctype html>
+			)
+		}
+		if (!existsSync(path.join(root, 'web', 'public', 'index.html'))) {
+			await writeFileIfMissing(
+				path.join(root, 'web', 'public', 'index.html'),
+				`<!doctype html>
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
@@ -469,7 +471,9 @@ export default function Page() {
 	</body>
 </html>
 `
-		)
+			)
+			await writeFileIfMissing(path.join(root, 'web', 'styles', 'index.css'), '@import "tailwindcss";\n')
+		}
 	}
 
 	if (packages.includes('server') && !existsSync(path.join(root, 'routes', 'api'))) {
@@ -487,7 +491,7 @@ export const apiRoutes = () =>
 		await writeFileIfMissing(
 			path.join(root, 'lib', 'api.ts'),
 			`import { createPie } from '@dex/pie'
-import type { ApiRoutes } from '@core/api/generated'
+import type { ApiRoutes } from '../.dex/generated/api'
 
 export const api = createPie<ApiRoutes>({
 	prefix: '/api',
@@ -1348,7 +1352,11 @@ function runScaffoldChecks(destDir: string, packageDirs: string[]) {
 	return warnings
 }
 
-async function cmdScaffold(dirArg: string, flags: Record<string, string | boolean>) {
+export async function cmdScaffold(dirArg: string, flags: Record<string, string | boolean>) {
+	if (flags.mode !== undefined && flags.mode !== 'spa') {
+		throw new Error(`Unsupported mode "${String(flags.mode)}": only "spa" is supported`)
+	}
+
 	const step = createSteps()
 
 	const destDir = await step('Prepare destination directory', async () => {
@@ -1359,11 +1367,7 @@ async function cmdScaffold(dirArg: string, flags: Record<string, string | boolea
 		return resolved
 	})
 
-	const mode = await step('Choose project type', async () => {
-		return (await promptSelect('Choose project type', ['spa', 'mpa'])) as Mode
-	})
-
-	const assetName = mode === 'spa' ? 'dex-template-spa.tgz' : 'dex-template-mpa.tgz'
+	const assetName = 'dex-template-spa.tgz'
 	const localTemplate = templatePathFromEnvOrFlag(flags)
 	const templateUrl = templateUrlFromEnvOrFlag(flags)
 
@@ -1487,7 +1491,7 @@ async function cmdScaffold(dirArg: string, flags: Record<string, string | boolea
 		process.stdout.write(`\nℹ Skipping install (use bun install in ${destDir})\n`)
 	}
 
-	console.log(`\nScaffolded ${mode} project in ${destDir}`)
+	console.log(`\nScaffolded spa project in ${destDir}`)
 	process.exit(0)
 }
 
@@ -1951,12 +1955,12 @@ async function cmdUse(versionArg?: string) {
 	console.log(`Now using Dex ${tag} ✓`)
 }
 
-async function cmdTemplate(positional: string[], flags: Record<string, string | boolean>) {
+export async function cmdTemplate(positional: string[], flags: Record<string, string | boolean>) {
 	const sub = positional[1]
 	const templatesDir = path.join(cacheRootDir(), 'templates')
 
 	if (!sub || sub === 'list' || sub === 'ls') {
-		console.log('Official templates:\n  - spa\n  - mpa\n')
+		console.log('Official templates:\n  - spa\n')
 		console.log(`Locally cached templates (${templatesDir}):\n`)
 		if (existsSync(templatesDir)) {
 			const repos = await readdir(templatesDir, { withFileTypes: true })

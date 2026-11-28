@@ -12,8 +12,11 @@ import {
 	findProjectRoot,
 	resolveEnabledPackages,
 	parseSHA256Sums,
+	cmdScaffold,
+	cmdTemplate,
+	scaffoldMissingStarterFiles,
 } from '../src/cli'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -111,5 +114,55 @@ describe('CLI utilities', () => {
 		expect(() => safeJoin(root, 'foo/../../outside')).toThrow()
 		expect(() => safeJoin(root, '')).toThrow()
 		expect(() => safeJoin(root, '\0')).toThrow()
+	})
+
+	test('cmdScaffold rejects obsolete --mode mpa cleanly', async () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), 'dex-cli-mpa-'))
+		const target = path.join(root, 'my-app')
+		try {
+			await expect(cmdScaffold(target, { mode: 'mpa' })).rejects.toThrow(/unsupported mode "mpa"/i)
+			expect(existsSync(target)).toBe(false)
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
+	})
+
+	test('cmdTemplate list shows only spa as official template', async () => {
+		const logs: string[] = []
+		const origLog = console.log
+		console.log = (...args: any[]) => {
+			logs.push(args.map(String).join(' '))
+		}
+		try {
+			await cmdTemplate(['template', 'list'], {})
+		} finally {
+			console.log = origLog
+		}
+		const output = logs.join('\n')
+		expect(output).toContain('- spa')
+		expect(output).not.toContain('mpa')
+	})
+
+	test('scaffoldMissingStarterFiles creates index.css, index.html, and updated lib/api.ts without overwriting user files', async () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), 'dex-cli-starter-'))
+		try {
+			const pagesDir = path.join(root, 'web', 'pages')
+			mkdirSync(pagesDir, { recursive: true })
+			const customPage = 'export default function CustomHome() { return <div>Keep Me</div> }\n'
+			writeFileSync(path.join(pagesDir, 'index.tsx'), customPage)
+
+			await scaffoldMissingStarterFiles(root, ['core', 'router', 'server', 'pie'])
+
+			expect(readFileSync(path.join(pagesDir, 'index.tsx'), 'utf8')).toBe(customPage)
+			expect(existsSync(path.join(root, 'web', 'public', 'index.html'))).toBe(true)
+			expect(readFileSync(path.join(root, 'web', 'styles', 'index.css'), 'utf8')).toBe('@import "tailwindcss";\n')
+			expect(existsSync(path.join(root, 'routes', 'api', 'index.ts'))).toBe(true)
+
+			const apiTs = readFileSync(path.join(root, 'lib', 'api.ts'), 'utf8')
+			expect(apiTs).toContain("import type { ApiRoutes } from '../.dex/generated/api'")
+			expect(apiTs).not.toContain('@core/api/generated')
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
 	})
 })
