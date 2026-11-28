@@ -109,19 +109,40 @@ describe('@dex/core config loader', () => {
 		expect(cfg.api?.prefix).toBe('/api')
 	})
 
-	it('provides typed define* config helpers', () => {
-		const router = defineRouterConfig({ pagesDir: 'web/pages' })
-		const server = defineServerConfig({ port: 7990, subdomains: { docs: '/docs' }, fonts: { sans: 'Inter' } })
-		const api = defineApiConfig({ prefix: '/api' })
-		const build = defineBuildConfig({ minify: true, mode: 'spa', renderStrategy: 'ssg' })
-		const full = defineConfig({ router, server, api, build })
+	it('normalizes raw nested config passed directly to createProdServer', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'dist'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'dist', 'index.html'),
+			'<!DOCTYPE html><html><head><title>Prod</title></head><body><div id="root"></div></body></html>',
+			'utf8'
+		)
 
-		expect(full.router?.pagesDir).toBe('web/pages')
-		expect(full.server?.port).toBe(7990)
-		expect(full.server?.subdomains).toEqual({ docs: '/docs' })
-		expect(full.api?.prefix).toBe('/api')
-		expect(full.build?.minify).toBe(true)
-		expect(full.build?.renderStrategy).toBe('ssg')
+		const elysiaPath = require.resolve('elysia')
+		const { Elysia } = await import(elysiaPath)
+		const apiModule = {
+			apiRoutes: () => new Elysia().get('/health', () => ({ ok: true })),
+		}
+
+		const app = await createProdServer({
+			rootDir: dir,
+			config: defineConfig({
+				api: defineApiConfig({ prefix: '/v1' }),
+				server: defineServerConfig({ fonts: { sans: 'Inter' } }),
+				build: defineBuildConfig({ outDir: 'dist' }),
+			}),
+			apiModule,
+		})
+
+		const apiRes = await app.handle(new Request('http://localhost/v1/health'))
+		expect(apiRes.status).toBe(200)
+		expect(await apiRes.json()).toEqual({ ok: true })
+
+		const htmlRes = await app.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(htmlRes.status).toBe(200)
+		const html = await htmlRes.text()
+		expect(html).toContain('fonts.googleapis.com')
+		expect(html).toContain('Inter')
 	})
 
 	it('hoists nested server.subdomains, server.fonts, build.mode, and build.renderStrategy', async () => {

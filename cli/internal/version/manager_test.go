@@ -1,14 +1,34 @@
 package version
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	runErr := fn()
+	_ = w.Close()
+	os.Stdout = orig
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+	return buf.String(), runErr
+}
 
 func TestGetDexHome(t *testing.T) {
 	os.Setenv("DEX_HOME", "/custom/dex/home")
@@ -30,17 +50,17 @@ func TestGetHostPlatformAsset(t *testing.T) {
 }
 
 func TestCmdVersion(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "dex-version-test-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	// test without template
-	// capture stdout or verify no error
-	err = CmdVersion("0.1.0", false, tmpDir)
+	out, err := captureStdout(t, func() error {
+		return CmdVersion("0.1.0", false, tmpDir)
+	})
 	if err != nil {
-		t.Errorf("CmdVersion without template failed: %v", err)
+		t.Fatalf("CmdVersion without template failed: %v", err)
+	}
+	if strings.TrimSpace(out) != "dex 0.1.0" {
+		t.Fatalf("expected stdout %q, got %q", "dex 0.1.0", strings.TrimSpace(out))
 	}
 
 	// test with template
@@ -53,9 +73,14 @@ func TestCmdVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = CmdVersion("v0.1.0", true, tmpDir)
+	out, err = captureStdout(t, func() error {
+		return CmdVersion("v0.1.0", true, tmpDir)
+	})
 	if err != nil {
-		t.Errorf("CmdVersion with template failed: %v", err)
+		t.Fatalf("CmdVersion with template failed: %v", err)
+	}
+	if !strings.Contains(out, "dex 0.1.0") || !strings.Contains(out, "template: v0.1.0") {
+		t.Fatalf("unexpected CmdVersion -f output: %q", out)
 	}
 
 	// test -f from nested subdirectory via FindProjectRoot
@@ -69,8 +94,65 @@ func TestCmdVersion(t *testing.T) {
 	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := CmdVersion("v0.1.0", true, nestedDir); err != nil {
-		t.Errorf("CmdVersion -f from nested subdir failed: %v", err)
+	out, err = captureStdout(t, func() error {
+		return CmdVersion("v0.1.0", true, nestedDir)
+	})
+	if err != nil {
+		t.Fatalf("CmdVersion -f from nested subdir failed: %v", err)
+	}
+	if !strings.Contains(out, "template: v0.1.0") {
+		t.Fatalf("expected template version from nested subdir, got %q", out)
+	}
+}
+
+func TestCmdTag_LocalRepoWithoutOrigin(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return string(out)
+	}
+
+	runGit("init")
+	runGit("config", "user.email", "test@dex.local")
+	runGit("config", "user.name", "Dex Test")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial")
+
+	out, err := captureStdout(t, func() error {
+		return CmdTag("patch", repoDir)
+	})
+	if err != nil {
+		t.Fatalf("CmdTag(patch) failed: %v", err)
+	}
+	if !strings.Contains(out, "not pushed") || strings.Contains(out, "and pushed") {
+		t.Fatalf("expected honest non-pushed message, got %q", out)
+	}
+
+	tags := strings.TrimSpace(runGit("tag", "--list"))
+	if tags != "v0.0.1" {
+		t.Fatalf("expected git tag v0.0.1, got %q", tags)
+	}
+
+	if _, err := captureStdout(t, func() error {
+		return CmdTag("minor", repoDir)
+	}); err != nil {
+		t.Fatalf("CmdTag(minor) failed: %v", err)
+	}
+	tags = runGit("tag", "--list")
+	if !strings.Contains(tags, "v0.1.0") {
+		t.Fatalf("expected git tag v0.1.0, got %q", tags)
 	}
 }
 
