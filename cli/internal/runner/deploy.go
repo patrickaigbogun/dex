@@ -2,6 +2,8 @@ package runner
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -40,8 +42,12 @@ func deployCommandHint(provider string, prod bool) string {
 	}
 }
 
-// CmdDeploy prepares deployment artifacts for the target provider and optionally deploys them.
+// CmdDeploy prepares deployment artifacts for the target provider and deploys when supported (currently Vercel).
 func CmdDeploy(projectRoot, provider string, dryRun, prod bool) error {
+	return cmdDeploy(os.Stdout, projectRoot, provider, dryRun, prod)
+}
+
+func cmdDeploy(out io.Writer, projectRoot, provider string, dryRun, prod bool) error {
 	if !IsValidDeployProvider(provider) {
 		return fmt.Errorf("unsupported deploy provider %q (expected one of: %s)", provider, strings.Join(ValidDeployProviders, ", "))
 	}
@@ -55,7 +61,15 @@ func CmdDeploy(projectRoot, provider string, dryRun, prod bool) error {
 		return err
 	}
 
-	if !dryRun && provider == "vercel" {
+	hint := deployCommandHint(provider, prod)
+
+	if provider == "vercel" {
+		if dryRun {
+			if hint != "" {
+				fmt.Fprintf(out, "\nPrepared %s deployment config (dry-run; did not deploy). Run: %s\n", provider, hint)
+			}
+			return nil
+		}
 		if vercelBin, err := exec.LookPath("vercel"); err == nil {
 			args := []string{"deploy", "--prebuilt"}
 			if prod {
@@ -63,10 +77,14 @@ func CmdDeploy(projectRoot, provider string, dryRun, prod bool) error {
 			}
 			return RunCommand(vercelBin, args, projectRoot, nil)
 		}
+		if hint != "" {
+			fmt.Fprintf(out, "\nPrepared %s deployment config (`vercel` CLI not found in PATH; did not deploy). Run: %s\n", provider, hint)
+		}
+		return nil
 	}
 
-	if hint := deployCommandHint(provider, prod); hint != "" {
-		fmt.Printf("\nNext step (%s): run `%s`\n", provider, hint)
+	if hint != "" {
+		fmt.Fprintf(out, "\nPrepared %s deployment config (did not deploy). Run: %s\n", provider, hint)
 	}
 	return nil
 }

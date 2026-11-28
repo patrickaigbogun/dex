@@ -137,7 +137,9 @@ describe('Vercel Build Output API v3 adapter', () => {
 			const netlifyRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'netlify' })
 			expect(netlifyRes.filesWritten).toContain('netlify.toml')
 			expect(netlifyRes.filesWritten).toContain('.env.example')
-			expect(await readFile(path.join(tmpDir, 'netlify.toml'), 'utf8')).toContain('/.netlify/functions/api/:splat')
+			const netlifyToml = await readFile(path.join(tmpDir, 'netlify.toml'), 'utf8')
+			expect(netlifyToml).not.toContain('/.netlify/functions/api')
+			expect(netlifyToml).toContain('to = "/index.html"')
 
 			const cfRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'cloudflare' })
 			expect(cfRes.filesWritten).toContain('wrangler.toml')
@@ -151,17 +153,17 @@ describe('Vercel Build Output API v3 adapter', () => {
 			expect(assetsIgnore).toContain('__ssg')
 
 			const railwayRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'railway' })
-			expect(railwayRes.filesWritten).toContain('railway.toml')
+			expect(railwayRes.filesWritten).toEqual(['railway.toml', 'Dockerfile', '.dockerignore'])
 			expect(await readFile(path.join(tmpDir, 'railway.toml'), 'utf8')).toContain('healthcheckPath = "/api/v1/health"')
 
 			const renderRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'render' })
-			expect(renderRes.filesWritten).toContain('render.yaml')
+			expect(renderRes.filesWritten).toEqual(['render.yaml'])
 			expect(await readFile(path.join(tmpDir, 'render.yaml'), 'utf8')).toContain('healthCheckPath: /api/v1/health')
 
 			const dockerRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'docker' })
-			expect(dockerRes.filesWritten).toEqual(['Dockerfile', 'docker-compose.yml', '.dockerignore'])
+			expect(dockerRes.filesWritten).toEqual(['docker-compose.yml'])
 			const dockerfile = await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')
-			expect(dockerfile).toContain('RUN dex build')
+			expect(dockerfile).toContain('dex build')
 			expect(dockerfile).toContain('CMD ["dex", "start", "-p"]')
 			expect(dockerfile).toContain('http://127.0.0.1:7990/api/v1/health')
 			const dockerignore = await readFile(path.join(tmpDir, '.dockerignore'), 'utf8')

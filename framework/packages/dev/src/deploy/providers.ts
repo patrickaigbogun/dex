@@ -11,14 +11,12 @@ PORT=7990
 PUBLIC_API_URL=http://localhost:7990
 `
 
-const NETLIFY_TOML_CONTENT = `[build]
+const NETLIFY_TOML_CONTENT = `# Dex static/SPA deployment configuration for Netlify.
+# Note: Netlify serves static/SPA assets only; full-stack API routes
+# require a container host (Docker, Railway, Render) or Vercel.
+[build]
   command = "dex build"
   publish = "build"
-
-[[redirects]]
-  from = "/api/*"
-  to = "/.netlify/functions/api/:splat"
-  status = 200
 
 [[redirects]]
   from = "/*"
@@ -42,17 +40,19 @@ const DOCKERFILE_CONTENT = `# syntax=docker/dockerfile:1
 FROM oven/bun:1-slim AS builder
 WORKDIR /app
 
+ARG DEX_VERSION=v0.5.1
+
 RUN apt-get update \\
     && apt-get install -y --no-install-recommends ca-certificates curl \\
     && rm -rf /var/lib/apt/lists/* \\
-    && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | DEX_INSTALL_DIR=/usr/local/bin bash
+    && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/\${DEX_VERSION}/install.sh | DEX_VERSION=\${DEX_VERSION} DEX_INSTALL_DIR=/usr/local/bin bash
 
 COPY package.json bun.lock* ./
 COPY packages/ ./packages/
 RUN bun install --no-progress
 
 COPY . .
-RUN dex build
+RUN mkdir -p /app/config && dex build
 
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
@@ -65,7 +65,8 @@ RUN apt-get update \\
 
 COPY --from=builder /usr/local/bin/dex /usr/local/bin/dex
 COPY --from=builder --chown=dex:dex /app/build /app/build
-COPY --from=builder --chown=dex:dex /app/dex.config.* /app/
+COPY --from=builder --chown=dex:dex /app/config /app/config
+COPY --from=builder --chown=dex:dex /app/package.json /app/package.json
 
 ENV NODE_ENV=production
 ENV PORT=7990
@@ -115,7 +116,7 @@ const DOCKER_COMPOSE_CONTENT = `services:
     env_file:
       - path: .env
         required: false
-    command: sh -c "command -v dex >/dev/null || (apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | DEX_INSTALL_DIR=/usr/local/bin bash); bun install --no-progress && dex start"
+    command: sh -c "command -v dex >/dev/null || (apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/v0.5.1/install.sh | DEX_VERSION=v0.5.1 DEX_INSTALL_DIR=/usr/local/bin bash); bun install --no-progress && dex start"
 `
 
 const DOCKERIGNORE_CONTENT = `node_modules
@@ -201,7 +202,9 @@ export async function dexPrepareProvider(opts: {
 		}
 		case 'cloudflare': {
 			const appName = await resolveAppName(rootDir)
-			const wranglerToml = `name = "${appName}"
+			const wranglerToml = `# Dex static/SPA assets mode for Cloudflare Workers/Assets.
+# Note: Static/SPA assets only; full-stack API routes require a container host (Docker, Railway, Render) or Vercel.
+name = "${appName}"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
 
@@ -215,6 +218,8 @@ compatibility_flags = ["nodejs_compat"]
 		}
 		case 'railway': {
 			await writeIfMissing(rootDir, 'railway.toml', RAILWAY_TOML_CONTENT, filesWritten)
+			await writeIfMissing(rootDir, 'Dockerfile', DOCKERFILE_CONTENT, filesWritten)
+			await writeIfMissing(rootDir, '.dockerignore', DOCKERIGNORE_CONTENT, filesWritten)
 			break
 		}
 		case 'render': {
@@ -232,6 +237,8 @@ compatibility_flags = ["nodejs_compat"]
         value: "7990"
 `
 			await writeIfMissing(rootDir, 'render.yaml', renderYaml, filesWritten)
+			await writeIfMissing(rootDir, 'Dockerfile', DOCKERFILE_CONTENT, filesWritten)
+			await writeIfMissing(rootDir, '.dockerignore', DOCKERIGNORE_CONTENT, filesWritten)
 			break
 		}
 		case 'docker': {
