@@ -76,6 +76,8 @@ export type LayoutModule = {
 export type NavigateOptions = {
 	/** If true, replaces the current history entry instead of pushing a new one. */
 	replace?: boolean
+	/** Scroll to top (or #hash) after navigation completes. Defaults to `true`. */
+	scroll?: boolean
 }
 
 /**

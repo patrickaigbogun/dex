@@ -1,3 +1,4 @@
+import { createElement, isValidElement } from 'react'
 import type React from 'react'
 import { createRoot, hydrateRoot } from 'react-dom/client'
 import { FileRouter } from '@dex/router/client'
@@ -6,10 +7,22 @@ export type MountAppOptions = {
 	routes: any[]
 	layouts?: any
 	GlobalLayout?: React.ComponentType<{ children: React.ReactNode }> | any
+	Loading?: React.ComponentType<any> | any
+	ErrorComponent?: React.ComponentType<{ error: unknown; reset?: () => void }> | any
+	NotFound?: React.ComponentType<any> | any
 	subdomains?: Record<string, string>
 	rootId?: string
 	/** Override automatic SSG hydration detection (defaults to `el.hasChildNodes()`). */
 	hydrate?: boolean
+}
+
+function toReactNode(value: any): React.ReactNode {
+	if (value === undefined || value === null || typeof value === 'boolean') return undefined
+	if (isValidElement(value) || typeof value === 'string' || typeof value === 'number') return value
+	if (typeof value === 'function' || (typeof value === 'object' && '$$typeof' in value)) {
+		return createElement(value)
+	}
+	return value
 }
 
 /**
@@ -26,6 +39,10 @@ export function mountApp(opts: MountAppOptions): void {
 			routes={opts.routes}
 			layouts={opts.layouts}
 			GlobalLayout={opts.GlobalLayout}
+			loading={toReactNode(opts.Loading)}
+			error={opts.ErrorComponent}
+			errorBoundary={opts.ErrorComponent}
+			notFound={toReactNode(opts.NotFound)}
 			subdomains={opts.subdomains}
 		/>
 	)

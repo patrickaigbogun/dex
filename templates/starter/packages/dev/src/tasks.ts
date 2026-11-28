@@ -508,27 +508,37 @@ async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> 
 	return entryRel
 }
 
-async function ensureGeneratedClientEntry(rootDir: string, paths: ResolvedProjectPaths): Promise<void> {
+export async function ensureGeneratedClientEntry(
+	rootDir: string,
+	paths: { isLegacy: boolean; clientEntry: string } = resolveProjectPaths(rootDir)
+): Promise<void> {
 	if (paths.isLegacy) return
 
 	const entryAbs = path.join(rootDir, paths.clientEntry)
 	await mkdir(path.dirname(entryAbs), { recursive: true })
 
 	const webImport = resolveCoreWebSpecifier(rootDir)
-	const hasGlobalTsx = existsSync(path.join(rootDir, 'web', 'layouts', 'global.tsx'))
-	const hasGlobalTs = !hasGlobalTsx && existsSync(path.join(rootDir, 'web', 'layouts', 'global.ts'))
-	const globalImportLine =
-		hasGlobalTsx || hasGlobalTs
-			? `import GlobalLayout from '../../web/layouts/global'`
-			: `const GlobalLayout = undefined`
+	const resolveOptionalWebImport = (relSegments: string[], identifier: string): string => {
+		const tsxPath = path.join(rootDir, 'web', ...relSegments) + '.tsx'
+		const tsPath = path.join(rootDir, 'web', ...relSegments) + '.ts'
+		if (existsSync(tsxPath) || existsSync(tsPath)) {
+			return `import ${identifier} from '../../web/${relSegments.join('/')}'`
+		}
+		return `const ${identifier} = undefined`
+	}
+
+	const globalImportLine = resolveOptionalWebImport(['layouts', 'global'], 'GlobalLayout')
+	const loadingImportLine = resolveOptionalWebImport(['loading'], 'Loading')
+	const errorImportLine = resolveOptionalWebImport(['error'], 'ErrorComponent')
+	const notFoundImportLine = resolveOptionalWebImport(['not-found'], 'NotFound')
 
 	const cfg = await loadDevProjectConfig(rootDir)
 	const rawSubdomains = cfg?.subdomains ?? cfg?.server?.subdomains
 	const subdomains = rawSubdomains && typeof rawSubdomains === 'object' ? rawSubdomains : undefined
 
 	const mountOpts = subdomains
-		? `{ routes, layouts, GlobalLayout, subdomains: ${JSON.stringify(subdomains)} }`
-		: `{ routes, layouts, GlobalLayout }`
+		? `{ routes, layouts, GlobalLayout, Loading, ErrorComponent, NotFound, subdomains: ${JSON.stringify(subdomains)} }`
+		: `{ routes, layouts, GlobalLayout, Loading, ErrorComponent, NotFound }`
 
 	const source = [
 		`/* eslint-disable */`,
@@ -537,6 +547,9 @@ async function ensureGeneratedClientEntry(rootDir: string, paths: ResolvedProjec
 		`import { routes } from './routes'`,
 		`import { layouts } from './layouts'`,
 		globalImportLine,
+		loadingImportLine,
+		errorImportLine,
+		notFoundImportLine,
 		``,
 		`mountApp(${mountOpts})`,
 		``,

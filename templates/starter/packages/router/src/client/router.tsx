@@ -308,21 +308,106 @@ export function findMatchingRoute(routes: Route[], pathname: string): { route: R
 	return null
 }
 
-function applyMetadata(meta?: Metadata) {
+function isSafeMetaUrl(val?: string): boolean {
+	if (!val || typeof val !== 'string') return false
+	const cleaned = val.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
+	if (!cleaned) return false
+	if (cleaned.startsWith('//') || cleaned.startsWith('/\\')) return false
+	const m = /^([a-z0-9+.-]+):/.exec(cleaned)
+	if (m) {
+		return m[1] === 'http' || m[1] === 'https'
+	}
+	return true
+}
+
+function upsertMetaTag(attr: 'name' | 'property', key: string, value: string) {
+	if (typeof document === 'undefined') return
+	const selector = `meta[${attr}="${key}"]`
+	let tag = document.querySelector?.(selector) as HTMLMetaElement | null
+	if (!tag) {
+		if (typeof document.createElement !== 'function' || !document.head) return
+		tag = document.createElement('meta')
+		if (typeof tag.setAttribute === 'function') {
+			tag.setAttribute(attr, key)
+		} else {
+			;(tag as any)[attr] = key
+		}
+		document.head.appendChild(tag)
+	}
+	if (typeof tag.setAttribute === 'function') {
+		tag.setAttribute('content', value)
+	}
+	tag.content = value
+}
+
+/**
+ * Apply route or dynamic head metadata to `document.title` and `<meta>` tags.
+ */
+export function applyMetadata(meta?: Metadata) {
 	if (!meta || typeof document === 'undefined') return
-	if (typeof meta.title === 'string') {
-		document.title = meta.title
+	const title = typeof meta.title === 'string' ? meta.title : meta.ogTitle
+	if (typeof title === 'string') {
+		document.title = title
 	}
 
 	if (typeof meta.description === 'string') {
-		let tag = document.querySelector('meta[name="description"]') as HTMLMetaElement | null
-		if (!tag) {
-			tag = document.createElement('meta')
-			tag.name = 'description'
-			document.head.appendChild(tag)
-		}
-		tag.content = meta.description
+		upsertMetaTag('name', 'description', meta.description)
 	}
+
+	const ogTitle = typeof meta.ogTitle === 'string' ? meta.ogTitle : meta.title
+	if (typeof ogTitle === 'string') {
+		upsertMetaTag('property', 'og:title', ogTitle)
+	}
+
+	const ogDescription = typeof meta.ogDescription === 'string' ? meta.ogDescription : meta.description
+	if (typeof ogDescription === 'string') {
+		upsertMetaTag('property', 'og:description', ogDescription)
+	}
+
+	if (typeof meta.ogImage === 'string' && isSafeMetaUrl(meta.ogImage)) {
+		upsertMetaTag('property', 'og:image', meta.ogImage)
+	}
+
+	if (typeof meta.ogType === 'string') {
+		upsertMetaTag('property', 'og:type', meta.ogType)
+	}
+
+	if (typeof meta.url === 'string' && isSafeMetaUrl(meta.url)) {
+		upsertMetaTag('property', 'og:url', meta.url)
+	}
+
+	if (typeof meta.twitterCard === 'string') {
+		upsertMetaTag('name', 'twitter:card', meta.twitterCard)
+	}
+}
+
+export type HeadProps = Metadata
+
+/**
+ * Update document `<title>` and `<meta>` tags from a component effect.
+ */
+export function useHead(meta?: Metadata): void {
+	useEffect(() => {
+		applyMetadata(meta)
+	}, [
+		meta?.title,
+		meta?.description,
+		meta?.ogTitle,
+		meta?.ogDescription,
+		meta?.ogImage,
+		meta?.ogVideo,
+		meta?.ogType,
+		meta?.url,
+		meta?.twitterCard,
+	])
+}
+
+/**
+ * Declarative head metadata component that updates `<title>` and `<meta>` tags on mount/update.
+ */
+export function Head(props: HeadProps) {
+	useHead(props)
+	return null
 }
 
 function resolveLayoutName(sel: LayoutSelector | undefined): string | undefined {
@@ -469,6 +554,60 @@ export type LinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {
 	href?: string
 	replace?: boolean
 	prefetch?: PrefetchStrategy
+	activeClassName?: string
+	exact?: boolean
+}
+
+function extractTargetPathname(to: string, fallbackPathname: string): string {
+	if (to.startsWith('#')) return fallbackPathname
+	try {
+		const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+		const url = new URL(to, origin)
+		return normalizePathname(url.pathname)
+	} catch {
+		return normalizePathname(to.split(/[?#]/)[0] || '/')
+	}
+}
+
+function isExternalLinkTarget(to: string): boolean {
+	if (typeof window !== 'undefined') return isExternalTo(to)
+	return /^[a-z][a-z0-9+.-]*:/i.test(to)
+}
+
+function isLinkActive(ctx: RouterState | null, to: string, unsafe: boolean, exact: boolean): boolean {
+	if (!ctx || unsafe || isExternalLinkTarget(to)) return false
+	const currentPath = normalizePathname(ctx.pathname)
+	const targetPath = extractTargetPathname(to, currentPath)
+	const resolvedCurrentPath = extractTargetPathname(ctx.resolveHref(ctx.pathname), currentPath)
+	const resolvedTargetPath = extractTargetPathname(ctx.resolveHref(to), resolvedCurrentPath)
+
+	const matches = (cur: string, tgt: string) => {
+		if (exact) return cur === tgt
+		if (tgt === '/') return true
+		return cur === tgt || cur.startsWith(`${tgt}/`)
+	}
+
+	return matches(currentPath, targetPath) || matches(resolvedCurrentPath, resolvedTargetPath)
+}
+
+export type RedirectProps = {
+	to: string
+	replace?: boolean
+}
+
+/**
+ * Declaratively navigate to another route on mount (defaults to `replace: true`).
+ */
+export function Redirect({ to, replace = true }: RedirectProps) {
+	const ctx = useContext(RouterContext)
+	const navigateRef = useRef(ctx?.navigate)
+	navigateRef.current = ctx?.navigate
+
+	useEffect(() => {
+		navigateRef.current?.(to, { replace })
+	}, [to, replace])
+
+	return null
 }
 
 /**
@@ -481,12 +620,16 @@ export function Link(props: LinkProps) {
 		href: rawHref,
 		replace,
 		prefetch = 'intent',
+		activeClassName,
+		exact = true,
+		className,
 		onClick,
 		onMouseEnter,
 		onMouseLeave,
 		onFocus,
 		target,
 		rel,
+		'aria-current': ariaCurrentProp,
 		...rest
 	} = props
 	const to = rawTo ?? rawHref
@@ -501,6 +644,9 @@ export function Link(props: LinkProps) {
 	const resolvedTo = !unsafe && ctx ? ctx.resolveHref(to) : to
 	const href = unsafe ? '#' : resolvedTo
 	const finalRel = normalizeRelForTargetBlank(rel, target)
+	const active = isLinkActive(ctx, to, unsafe, exact)
+	const mergedClassName = [className, active ? activeClassName : undefined].filter(Boolean).join(' ') || undefined
+	const ariaCurrent = ariaCurrentProp ?? (active ? 'page' : undefined)
 
 	const shouldPrefetch = prefetch !== 'none' && prefetch !== false && !isDataSaverEnabled()
 
@@ -565,6 +711,9 @@ export function Link(props: LinkProps) {
 	return (
 		<a
 			{...rest}
+			className={mergedClassName}
+			aria-current={ariaCurrent}
+			data-active={active ? 'true' : undefined}
 			target={target}
 			rel={finalRel}
 			href={href}
@@ -621,6 +770,200 @@ type RouterErrorBoundaryState = {
 	prevResetKey?: string
 }
 
+function isProductionEnv(): boolean {
+	return typeof process !== 'undefined' && process.env?.NODE_ENV === 'production'
+}
+
+function DefaultErrorView(props: { error: unknown; reset?: () => void }) {
+	const { error, reset } = props
+	const isProd = isProductionEnv()
+
+	if (isProd) {
+		return (
+			<div
+				role="alert"
+				style={{
+					padding: '2rem',
+					maxWidth: '36rem',
+					margin: '3rem auto',
+					fontFamily: 'system-ui, -apple-system, sans-serif',
+					color: '#111827',
+				}}
+			>
+				<h2 style={{ fontSize: '1.25rem', fontWeight: 600, margin: '0 0 0.5rem' }}>
+					Something went wrong
+				</h2>
+				<p style={{ fontSize: '0.9375rem', color: '#4b5563', margin: '0 0 1.25rem' }}>
+					An unexpected error occurred. Please try again.
+				</p>
+				{reset ? (
+					<button
+						type="button"
+						onClick={reset}
+						style={{
+							padding: '0.5rem 1rem',
+							fontSize: '0.875rem',
+							fontWeight: 500,
+							borderRadius: '0.375rem',
+							border: '1px solid #d1d5db',
+							background: '#ffffff',
+							color: '#111827',
+							cursor: 'pointer',
+						}}
+					>
+						Try again
+					</button>
+				) : null}
+			</div>
+		)
+	}
+
+	const errorName = error instanceof Error && error.name ? error.name : 'Error'
+	const message =
+		error instanceof Error ? error.message : String(error ?? 'Unexpected application error')
+	const stack = error instanceof Error ? error.stack : undefined
+
+	return (
+		<div
+			role="alert"
+			data-dex-error-overlay="true"
+			style={{
+				position: 'fixed',
+				inset: 0,
+				zIndex: 99999,
+				backgroundColor: 'rgba(17, 24, 39, 0.75)',
+				padding: '2rem',
+				overflow: 'auto',
+				fontFamily: 'system-ui, -apple-system, sans-serif',
+			}}
+		>
+			<div
+				style={{
+					maxWidth: '48rem',
+					margin: '2rem auto',
+					backgroundColor: '#ffffff',
+					color: '#111827',
+					borderRadius: '0.5rem',
+					border: '1px solid #fecaca',
+					boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
+					padding: '1.5rem',
+				}}
+			>
+				<p
+					style={{
+						fontSize: '0.75rem',
+						fontWeight: 600,
+						textTransform: 'uppercase',
+						letterSpacing: '0.04em',
+						color: '#b91c1c',
+						margin: '0 0 0.25rem',
+					}}
+				>
+					{errorName}
+				</p>
+				<h2 style={{ fontSize: '1.25rem', fontWeight: 600, margin: '0 0 1rem' }}>
+					{message}
+				</h2>
+				{stack ? (
+					<pre
+						style={{
+							backgroundColor: '#f9fafb',
+							border: '1px solid #e5e7eb',
+							borderRadius: '0.375rem',
+							padding: '1rem',
+							overflowX: 'auto',
+							fontSize: '0.8125rem',
+							lineHeight: 1.5,
+							margin: '0 0 1rem',
+						}}
+					>
+						<code>{stack}</code>
+					</pre>
+				) : null}
+				{reset ? (
+					<button
+						type="button"
+						onClick={reset}
+						style={{
+							padding: '0.5rem 1rem',
+							fontSize: '0.875rem',
+							fontWeight: 500,
+							borderRadius: '0.375rem',
+							border: '1px solid #d1d5db',
+							background: '#111827',
+							color: '#ffffff',
+							cursor: 'pointer',
+						}}
+					>
+						Try again
+					</button>
+				) : null}
+			</div>
+		</div>
+	)
+}
+
+function DefaultNotFound() {
+	return (
+		<div
+			role="status"
+			style={{
+				minHeight: '60vh',
+				display: 'flex',
+				flexDirection: 'column',
+				alignItems: 'center',
+				justifyContent: 'center',
+				padding: '2rem',
+				textAlign: 'center',
+				fontFamily: 'system-ui, -apple-system, sans-serif',
+				color: '#111827',
+			}}
+		>
+			<p style={{ fontSize: '0.875rem', fontWeight: 600, color: '#6b7280', margin: '0 0 0.5rem' }}>
+				404
+			</p>
+			<h1 style={{ fontSize: '1.5rem', fontWeight: 600, margin: '0 0 0.5rem' }}>
+				Page not found
+			</h1>
+			<p style={{ fontSize: '0.9375rem', color: '#4b5563', margin: '0 0 1.25rem', maxWidth: '28rem' }}>
+				The page you are looking for does not exist or has been moved.
+			</p>
+			<Link
+				to="/"
+				style={{
+					fontSize: '0.875rem',
+					fontWeight: 500,
+					color: '#111827',
+					textDecoration: 'underline',
+				}}
+			>
+				Go home
+			</Link>
+		</div>
+	)
+}
+
+function DefaultLoading() {
+	return (
+		<div
+			role="status"
+			aria-live="polite"
+			style={{
+				minHeight: '40vh',
+				display: 'flex',
+				alignItems: 'center',
+				justifyContent: 'center',
+				padding: '2rem',
+				fontFamily: 'system-ui, -apple-system, sans-serif',
+				fontSize: '0.9375rem',
+				color: '#6b7280',
+			}}
+		>
+			Loading...
+		</div>
+	)
+}
+
 /**
  * Error boundary wrapping rendered router views and layouts.
  */
@@ -660,23 +1003,17 @@ export class RouterErrorBoundary extends React.Component<RouterErrorBoundaryProp
 					reset: this.reset,
 				})
 			}
-			const message =
-				this.state.error instanceof Error
-					? this.state.error.message
-					: String(this.state.error ?? 'Unexpected application error')
-			return (
-				<div role="alert" style={{ padding: '2rem', fontFamily: 'system-ui, sans-serif' }}>
-					<h2>Something went wrong</h2>
-					<p>{message}</p>
-					<button type="button" onClick={this.reset}>
-						Try again
-					</button>
-				</div>
-			)
+			return <DefaultErrorView error={this.state.error} reset={this.reset} />
 		}
 		return this.props.children
 	}
 }
+
+type PendingScroll =
+	| { type: 'top' }
+	| { type: 'hash'; hash: string }
+	| { type: 'restore'; y: number }
+	| { type: 'none' }
 
 /**
  * Props for the file-based router runtime.
@@ -687,7 +1024,8 @@ export type FileRouterProps = {
 	GlobalLayout?: React.ComponentType<{ children: React.ReactNode }>
 	notFound?: React.ReactNode
 	loading?: React.ReactNode
-	error?: React.ComponentType<{ error: unknown }>
+	loadingDelayMs?: number
+	error?: React.ComponentType<{ error: unknown; reset?: () => void }>
 	errorBoundary?: React.ComponentType<{ error: unknown; reset: () => void }>
 	subdomains?: Record<string, string>
 }
@@ -698,6 +1036,7 @@ export type FileRouterProps = {
 export function FileRouter(props: FileRouterProps) {
 	const subdomains = props.subdomains ?? DEFAULT_SUBDOMAINS
 	const mountPrefix = useMemo(() => resolveSubdomainMount(subdomains), [subdomains])
+	const loadingDelayMs = props.loadingDelayMs ?? 150
 
 	const [loc, setLoc] = useState(() => ({
 		pathname:
@@ -710,9 +1049,34 @@ export function FileRouter(props: FileRouterProps) {
 
 	const [isPending, startTransition] = useTransition?.() ?? [false, reactStartTransition]
 	const [isRouteLoading, setIsRouteLoading] = useState(false)
+	const [loadingDelayElapsed, setLoadingDelayElapsed] = useState(() => loadingDelayMs <= 0)
+	const [retryNonce, setRetryNonce] = useState(0)
 
 	const [loadedView, setLoadedView] = useState<LoadedRouteView | null>(null)
 	const [loadError, setLoadError] = useState<unknown>(null)
+
+	const scrollPositionsRef = useRef<Map<string, number>>(new Map())
+	const pendingScrollRef = useRef<PendingScroll | null>(null)
+	const scrollKeySeqRef = useRef(0)
+	const currentScrollKeyRef = useRef<string>(
+		typeof window !== 'undefined' &&
+			window.history?.state &&
+			typeof window.history.state === 'object' &&
+			typeof window.history.state.__dexScrollKey === 'string'
+			? window.history.state.__dexScrollKey
+			: loc.pathname
+	)
+	const latestPathnameRef = useRef(loc.pathname)
+	latestPathnameRef.current = loc.pathname
+
+	const saveCurrentScroll = (pathnameForFallback: string) => {
+		if (typeof window === 'undefined') return
+		const y = typeof window.scrollY === 'number' ? window.scrollY : 0
+		if (currentScrollKeyRef.current) {
+			scrollPositionsRef.current.set(currentScrollKeyRef.current, y)
+		}
+		scrollPositionsRef.current.set(pathnameForFallback, y)
+	}
 
 	useEffect(() => {
 		if (typeof window === 'undefined') return
@@ -729,24 +1093,75 @@ export function FileRouter(props: FileRouterProps) {
 			return
 		}
 
+		// Ensure initial history entry has a unique scroll key
+		const existingState =
+			window.history?.state && typeof window.history.state === 'object' ? window.history.state : {}
+		let initialKey =
+			typeof (existingState as any).__dexScrollKey === 'string'
+				? (existingState as any).__dexScrollKey
+				: undefined
+		if (!initialKey) {
+			initialKey = `dex-${++scrollKeySeqRef.current}`
+		}
+		currentScrollKeyRef.current = initialKey
+
 		// If on subdomain and URL bar has the mount prefix, normalize URL bar to /*
 		if (mountPrefix) {
 			const rawNorm = normalizePathname(window.location.pathname)
 			if (rawNorm === mountPrefix || rawNorm.startsWith(mountPrefix + '/')) {
 				const cleanExt = toExternalPathname(rawNorm, mountPrefix)
-				window.history.replaceState({}, '', `${cleanExt}${window.location.search ?? ''}${window.location.hash ?? ''}`)
+				try {
+					window.history?.replaceState?.(
+						{ ...existingState, __dexScrollKey: initialKey },
+						'',
+						`${cleanExt}${window.location.search ?? ''}${window.location.hash ?? ''}`
+					)
+				} catch {
+					// ignore history errors in restricted environments
+				}
+			}
+		} else if (
+			typeof (existingState as any).__dexScrollKey !== 'string' &&
+			typeof window.history?.replaceState === 'function'
+		) {
+			try {
+				window.history.replaceState(
+					{ ...existingState, __dexScrollKey: initialKey },
+					'',
+					`${window.location.pathname}${window.location.search ?? ''}${window.location.hash ?? ''}`
+				)
+			} catch {
+				// ignore history errors in restricted environments
 			}
 		}
 
-		const onPop = () => {
+		const onScroll = () => {
+			saveCurrentScroll(latestPathnameRef.current)
+		}
+
+		const onPop = (e: PopStateEvent) => {
+			const nextInternalPath = toInternalPathname(window.location.pathname, mountPrefix)
+			const popKey =
+				e?.state && typeof e.state === 'object' && typeof (e.state as any).__dexScrollKey === 'string'
+					? ((e.state as any).__dexScrollKey as string)
+					: undefined
+			const savedY =
+				(popKey ? scrollPositionsRef.current.get(popKey) : undefined) ??
+				scrollPositionsRef.current.get(nextInternalPath)
+			pendingScrollRef.current = savedY !== undefined ? { type: 'restore', y: savedY } : null
+			currentScrollKeyRef.current = popKey ?? nextInternalPath
 			setLoc({
-				pathname: toInternalPathname(window.location.pathname, mountPrefix),
+				pathname: nextInternalPath,
 				search: window.location.search ?? '',
 				hash: window.location.hash ?? '',
 			})
 		}
+		window.addEventListener?.('scroll', onScroll, { passive: true })
 		window.addEventListener('popstate', onPop)
-		return () => window.removeEventListener('popstate', onPop)
+		return () => {
+			window.removeEventListener?.('scroll', onScroll)
+			window.removeEventListener('popstate', onPop)
+		}
 	}, [mountPrefix, subdomains])
 
 	const resolveHref = (to: string): string => {
@@ -782,14 +1197,30 @@ export function FileRouter(props: FileRouterProps) {
 			return
 		}
 
+		saveCurrentScroll(latestPathnameRef.current)
+
 		const internalPath = toInternalPathname(url.pathname, mountPrefix)
 		const externalPath = toExternalPathname(internalPath, mountPrefix)
 		const externalUrl = `${externalPath}${url.search ?? ''}${url.hash ?? ''}`
 
 		if (options?.replace) {
-			window.history.replaceState({}, '', externalUrl)
+			const existingState =
+				window.history?.state && typeof window.history.state === 'object' ? window.history.state : {}
+			const nextKey = currentScrollKeyRef.current || `dex-${++scrollKeySeqRef.current}`
+			currentScrollKeyRef.current = nextKey
+			window.history?.replaceState?.({ ...existingState, __dexScrollKey: nextKey }, '', externalUrl)
 		} else {
-			window.history.pushState({}, '', externalUrl)
+			const nextKey = `dex-${++scrollKeySeqRef.current}`
+			currentScrollKeyRef.current = nextKey
+			window.history?.pushState?.({ __dexScrollKey: nextKey }, '', externalUrl)
+		}
+
+		if (options?.scroll === false) {
+			pendingScrollRef.current = { type: 'none' }
+		} else if (url.hash) {
+			pendingScrollRef.current = { type: 'hash', hash: url.hash }
+		} else {
+			pendingScrollRef.current = { type: 'top' }
 		}
 
 		setLoc({
@@ -874,7 +1305,57 @@ export function FileRouter(props: FileRouterProps) {
 		return () => {
 			cancelled = true
 		}
-	}, [match?.route.file, props.layouts])
+	}, [match?.route.file, props.layouts, retryNonce])
+
+	// Avoid flashing the initial loading fallback for fast (<150ms) loads
+	useEffect(() => {
+		if (loadedView || !match || loadError) return
+		if (loadingDelayMs <= 0) {
+			setLoadingDelayElapsed(true)
+			return
+		}
+		const timer = setTimeout(() => {
+			setLoadingDelayElapsed(true)
+		}, loadingDelayMs)
+		return () => clearTimeout(timer)
+	}, [loadedView, match, loadError, loadingDelayMs])
+
+	// Perform scroll restoration or #hash / top scrolling after the route view commits
+	useEffect(() => {
+		if (typeof window === 'undefined') return
+		const action = pendingScrollRef.current
+		if (!action) return
+
+		if (match && (isRouteLoading || !loadedView || loadedView.file !== match.route.file)) {
+			return
+		}
+
+		pendingScrollRef.current = null
+		if (action.type === 'none') return
+
+		if (action.type === 'restore') {
+			window.scrollTo?.(0, action.y)
+			return
+		}
+
+		if (action.type === 'hash') {
+			const rawId = action.hash.startsWith('#') ? action.hash.slice(1) : action.hash
+			const decodedId = safeDecode(rawId)
+			const target =
+				(decodedId && typeof document !== 'undefined' ? document.getElementById(decodedId) : null) ??
+				(rawId && rawId !== decodedId && typeof document !== 'undefined'
+					? document.getElementById(rawId)
+					: null)
+			if (target && typeof target.scrollIntoView === 'function') {
+				target.scrollIntoView()
+				return
+			}
+			window.scrollTo?.(0, 0)
+			return
+		}
+
+		window.scrollTo?.(0, 0)
+	}, [loadedView, loc, isRouteLoading, match])
 
 	const ctxValue: RouterState = useMemo(
 		() => ({
@@ -893,15 +1374,22 @@ export function FileRouter(props: FileRouterProps) {
 
 	const GlobalLayout = props.GlobalLayout
 
+	const resetLoadError = () => {
+		setLoadError(null)
+		setRetryNonce((n) => n + 1)
+	}
+
 	let body: React.ReactNode
 
 	if (!match) {
-		body = props.notFound ?? <div>404</div>
+		body = props.notFound ?? <DefaultNotFound />
 	} else if (loadError) {
-		body = props.error ? React.createElement(props.error, { error: loadError }) : <div>Failed to load route</div>
+		body = props.error
+			? React.createElement(props.error, { error: loadError, reset: resetLoadError })
+			: <DefaultErrorView error={loadError} reset={resetLoadError} />
 	} else if (!loadedView) {
-		// Initial mount only: render loading placeholder if first route has not loaded yet
-		body = props.loading ?? <div>Loading...</div>
+		// Initial mount only: render loading placeholder only after loadingDelayMs has elapsed
+		body = loadingDelayElapsed ? (props.loading ?? <DefaultLoading />) : null
 	} else {
 		const { Page, Layout } = loadedView
 		const pageContent = <Page />
