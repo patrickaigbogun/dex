@@ -36,6 +36,7 @@ type DexMetadata struct {
 	Version    string `json:"version,omitempty"`
 	SyncedAt   string `json:"syncedAt,omitempty"`
 	ReleaseTag string `json:"releaseTag,omitempty"`
+	Channel    string `json:"channel,omitempty"`
 }
 
 // DefaultPackages lists the default framework packages bundled into scaffolded projects.
@@ -345,8 +346,8 @@ func extractJSNumberField(src, key string) string {
 	return m[1]
 }
 
-// WriteDexMetadata writes .dex/metadata.json inside destDir.
-func WriteDexMetadata(destDir, templateVersion, templateTag string) error {
+// WriteDexMetadataWithChannel writes .dex/metadata.json inside destDir including release channel.
+func WriteDexMetadataWithChannel(destDir, templateVersion, templateTag, channel string) error {
 	dexDir := filepath.Join(destDir, ".dex")
 	if err := os.MkdirAll(dexDir, 0o755); err != nil {
 		return err
@@ -355,6 +356,7 @@ func WriteDexMetadata(destDir, templateVersion, templateTag string) error {
 	meta := DexMetadata{
 		Version:    templateVersion,
 		ReleaseTag: templateTag,
+		Channel:    channel,
 		SyncedAt:   time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	}
 	encoded, err := json.MarshalIndent(meta, "", "  ")
@@ -363,6 +365,11 @@ func WriteDexMetadata(destDir, templateVersion, templateTag string) error {
 	}
 	encoded = append(encoded, '\n')
 	return os.WriteFile(filepath.Join(dexDir, "metadata.json"), encoded, 0o644)
+}
+
+// WriteDexMetadata writes .dex/metadata.json inside destDir.
+func WriteDexMetadata(destDir, templateVersion, templateTag string) error {
+	return WriteDexMetadataWithChannel(destDir, templateVersion, templateTag, "")
 }
 
 // GetTemplateMetadata reads .dex/metadata.json from projectRoot, returning (nil, nil) if absent.

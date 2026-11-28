@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -62,6 +60,19 @@ func GetHostPlatformAsset() (osName, archName, ext, asset string, err error) {
 	return osName, archName, ext, asset, nil
 }
 
+func atomicSymlink(target, linkPath string) error {
+	tmpLink := fmt.Sprintf("%s.tmp-%d-%d", linkPath, os.Getpid(), time.Now().UnixNano())
+	_ = os.Remove(tmpLink)
+	if err := os.Symlink(target, tmpLink); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpLink, linkPath); err != nil {
+		_ = os.Remove(tmpLink)
+		return err
+	}
+	return nil
+}
+
 func SetActiveDexVersion(dexHome, version, ext string) error {
 	if err := core.ValidateTag(version); err != nil {
 		return err
@@ -82,27 +93,25 @@ func SetActiveDexVersion(dexHome, version, ext string) error {
 	currentLink := filepath.Join(dexHome, "current")
 	binDex := filepath.Join(binDir, fmt.Sprintf("dex%s", ext))
 
-	// Remove current link if exists
-	_ = os.RemoveAll(currentLink)
-
 	if runtime.GOOS == "windows" {
-		// On windows attempt junction/symlink or fallback
-		_ = os.Symlink(targetVersionDir, currentLink)
-		cmdContent := "@echo off\r\n\"%~dp0\\..\\current\\dex.exe\" %*\r\n"
-		_ = os.WriteFile(filepath.Join(binDir, "dex.cmd"), []byte(cmdContent), 0755)
-	} else {
+		_ = os.RemoveAll(currentLink)
 		if err := os.Symlink(targetVersionDir, currentLink); err != nil {
-			// if symlink fails, try removing and recreating
-			_ = os.Remove(currentLink)
-			if err2 := os.Symlink(targetVersionDir, currentLink); err2 != nil {
-				return err2
-			}
+			return fmt.Errorf("failed to symlink %s -> %s: %w", currentLink, targetVersionDir, err)
 		}
-		_ = os.Remove(binDex)
-		if err := os.Symlink(filepath.Join(currentLink, "dex"), binDex); err != nil {
+		cmdContent := "@echo off\r\n\"%~dp0\\..\\current\\dex.exe\" %*\r\n"
+		if err := os.WriteFile(filepath.Join(binDir, "dex.cmd"), []byte(cmdContent), 0755); err != nil {
 			return err
 		}
-		_ = os.Chmod(targetBinary, 0755)
+	} else {
+		if err := atomicSymlink(targetVersionDir, currentLink); err != nil {
+			return err
+		}
+		if err := atomicSymlink(filepath.Join(currentLink, "dex"), binDex); err != nil {
+			return err
+		}
+		if err := os.Chmod(targetBinary, 0755); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -229,7 +238,13 @@ func CmdUpdate(
 	}
 
 	targetTag = strings.TrimSpace(targetTag)
-	if targetTag == "" || targetTag == "latest" {
+	if targetTag == "prerelease" {
+		resolved, err := core.GetLatestPrereleaseTag(repo)
+		if err != nil {
+			return err
+		}
+		targetTag = resolved
+	} else if targetTag == "" || targetTag == "latest" {
 		if resolveLatest == nil {
 			resolveLatest = DefaultResolveLatest
 		}
@@ -400,82 +415,11 @@ func CmdPrune() error {
 }
 
 func DefaultResolveLatest(repo string) (string, error) {
-	reqURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
-	req, err := http.NewRequest("GET", reqURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
-		if req.URL.Scheme == "https" && (req.URL.Host == "api.github.com" || req.URL.Host == "github.com") {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-	}
-	origHost := req.URL.Host
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if r.URL.Host != origHost || r.URL.Scheme != "https" {
-				r.Header.Del("Authorization")
-			}
-			return nil
-		},
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("github releases API returned status %d for %s", resp.StatusCode, repo)
-	}
-
-	var rel struct {
-		TagName string `json:"tag_name"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 10*1024*1024)).Decode(&rel); err != nil {
-		return "", err
-	}
-	if rel.TagName == "" {
-		return "", fmt.Errorf("could not find latest release tag for %s", repo)
-	}
-	if err := core.ValidateTag(rel.TagName); err != nil {
-		return "", err
-	}
-	return rel.TagName, nil
+	return core.GetLatestReleaseTag(repo)
 }
 
 func DefaultDownloadFile(downloadURL, dest string) error {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(downloadURL)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status %d", resp.StatusCode)
-	}
-
-	out, err := os.Create(dest)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	const maxBinaryBytes = 512 * 1024 * 1024
-	n, err := io.Copy(out, io.LimitReader(resp.Body, maxBinaryBytes+1))
-	if err != nil {
-		return err
-	}
-	if n > maxBinaryBytes {
-		return fmt.Errorf("downloaded file exceeds maximum size of %d bytes", maxBinaryBytes)
-	}
-	return nil
+	return core.DownloadToFile(downloadURL, dest)
 }
 
 func CmdTag(kind string, cwd string) error {

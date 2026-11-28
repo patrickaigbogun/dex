@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/patrickaigbogun/dex/cli/internal/core"
 	"github.com/patrickaigbogun/dex/cli/internal/runner"
@@ -22,6 +23,7 @@ var (
 	fetchTemplateDiff      = core.FetchTemplateDiff
 	fetchReleaseSHA256Sums = core.FetchReleaseSHA256Sums
 	getLatestReleaseTag    = core.GetLatestReleaseTag
+	resolveReleaseTag      = core.ResolveReleaseTag
 	validPkgNameRe         = regexp.MustCompile("^[a-z0-9][a-z0-9-]*$")
 )
 
@@ -214,10 +216,50 @@ type resolvedTemplate struct {
 	tag    string
 }
 
+func formatGitHubTimeoutErr(err error, assetName string) error {
+	msg := err.Error()
+	if strings.Contains(msg, "Request timed out") {
+		return fmt.Errorf(
+			"%s\n\nGitHub release asset downloads are timing out. This is often caused by a network policy blocking github.com downloads.\n"+
+				"Workarounds:\n"+
+				"- Provide a local template: --template /path/to/%s  (or set DEX_TEMPLATE_TGZ)\n"+
+				"- Provide a direct URL: --template-url https://.../%s (or set DEX_TEMPLATE_URL)\n"+
+				"- Increase timeout: set DEX_FETCH_TIMEOUT_MS=60000\n"+
+				"- If you hit rate limits, set GITHUB_TOKEN",
+			msg, assetName, assetName,
+		)
+	}
+	return err
+}
+
+func verifyAssetSHA256(repo, tag, asset, filePath, cache string, sums map[string]string, sumsErr error) error {
+	if sumsErr != nil && cache == "miss" {
+		return fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+	}
+	if sums != nil {
+		expected, ok := sums[asset]
+		if !ok {
+			return fmt.Errorf("asset %s not found in release SHA256SUMS", asset)
+		}
+		actual, err := core.ComputeFileSHA256(filePath)
+		if err != nil {
+			return fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
+		}
+		if actual != expected {
+			return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
+		}
+	}
+	return nil
+}
+
 // CmdScaffold scaffolds a new Dex project into dirArg.
 func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 	if strings.TrimSpace(dirArg) == "" {
 		return errors.New("usage: dex scaffold <dir>")
+	}
+
+	if m := args.GetFlag("mode"); m != "" && m != "spa" {
+		return fmt.Errorf("unsupported mode %q: only \"spa\" is supported", m)
 	}
 
 	destDir, err := core.Step("Prepare destination directory", func() (string, error) {
@@ -241,22 +283,11 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		return err
 	}
 
-	mode, err := core.Step("Choose project type", func() (string, error) {
-		if m := args.GetFlag("mode"); m != "" {
-			if m != "spa" && m != "mpa" {
-				return "", fmt.Errorf("invalid mode %q: expected spa or mpa", m)
-			}
-			return m, nil
-		}
-		return core.PromptSelect("Choose project type", []string{"spa", "mpa"})
-	})
-	if err != nil {
-		return err
-	}
-
-	assetName := "dex-template-mpa.tgz"
-	if mode == "spa" {
-		assetName = "dex-template-spa.tgz"
+	const assetName = "dex-template-spa.tgz"
+	prerelease := args.HasFlag("prerelease")
+	channel := "latest"
+	if prerelease {
+		channel = "prerelease"
 	}
 
 	localTemplate, err := templatePathFromEnvOrFlag(args)
@@ -293,25 +324,31 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		if tag == "" {
 			tag = "latest"
 		}
-		if tag == "latest" {
-			if resolvedTag, err := core.GetLatestReleaseTag(repo); err == nil && resolvedTag != "" {
+		if tag == "prerelease" {
+			prerelease = true
+			channel = "prerelease"
+		}
+		if tag == "latest" || tag == "prerelease" {
+			if prerelease {
+				resolvedTag, err := resolveReleaseTag(repo, true)
+				if err != nil {
+					return resolvedTemplate{}, formatGitHubTimeoutErr(err, assetName)
+				}
+				tag = resolvedTag
+			} else if resolvedTag, err := resolveReleaseTag(repo, false); err == nil && resolvedTag != "" {
 				tag = resolvedTag
 			}
 		}
 
 		p, cache, err := core.GetTemplateTgzPath(repo, tag, assetName, noCache)
 		if err != nil {
-			msg := err.Error()
-			if strings.Contains(msg, "Request timed out") {
-				return resolvedTemplate{}, fmt.Errorf(
-					"%s\n\nGitHub release asset downloads are timing out. This is often caused by a network policy blocking github.com downloads.\n"+
-						"Workarounds:\n"+
-						"- Provide a local template: --template /path/to/%s  (or set DEX_TEMPLATE_TGZ)\n"+
-						"- Provide a direct URL: --template-url https://.../%s (or set DEX_TEMPLATE_URL)\n"+
-						"- Increase timeout: set DEX_FETCH_TIMEOUT_MS=60000\n"+
-						"- If you hit rate limits, set GITHUB_TOKEN",
-					msg, assetName, assetName,
-				)
+			return resolvedTemplate{}, formatGitHubTimeoutErr(err, assetName)
+		}
+
+		sums, sumsErr := fetchReleaseSHA256Sums(repo, tag)
+		if err := verifyAssetSHA256(repo, tag, assetName, p, cache, sums, sumsErr); err != nil {
+			if cache == "miss" {
+				_ = os.Remove(p)
 			}
 			return resolvedTemplate{}, err
 		}
@@ -352,6 +389,12 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		if pkgTag == "" {
 			if tmpl.source == "github" && tmpl.tag != "" {
 				pkgTag = tmpl.tag
+			} else if prerelease {
+				resolvedTag, err := resolveReleaseTag(pkgRepo, true)
+				if err != nil {
+					return err
+				}
+				pkgTag = resolvedTag
 			} else {
 				pkgTag = "latest"
 			}
@@ -371,7 +414,7 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		if tmpl.source == "github" && tmpl.tag != "" {
 			templateVersion = tmpl.tag
 		}
-		return core.WriteDexMetadata(destDir, templateVersion, templateVersion)
+		return core.WriteDexMetadataWithChannel(destDir, templateVersion, templateVersion, channel)
 	}); err != nil {
 		return err
 	}
@@ -398,7 +441,7 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		fmt.Printf("\nℹ Skipping install (use bun install in %s)\n", destDir)
 	}
 
-	fmt.Printf("\nScaffolded %s project in %s\n", mode, destDir)
+	fmt.Printf("\nScaffolded spa project in %s\n", destDir)
 	return nil
 }
 
@@ -506,46 +549,109 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 		return nil, err
 	}
 
-	sums, sumsErr := fetchReleaseSHA256Sums(repo, tag)
-	versions := make(map[string]string)
+	type pkgEntry struct {
+		name      string
+		asset     string
+		cachePath string
+		cache     string
+	}
 
-	for _, pkg := range packages {
+	entries := make([]pkgEntry, len(packages))
+	var missIndices []int
+	for i, pkg := range packages {
 		if err := validatePackageName(pkg); err != nil {
 			return nil, err
 		}
 		asset := fmt.Sprintf("dex-package-%s.tgz", pkg)
-		p, cache, err := core.GetTemplateTgzPath(repo, tag, asset, noCache)
+		cachePath, hit, err := core.CheckTemplateCache(repo, tag, asset, noCache)
 		if err != nil {
 			return nil, err
 		}
-		if sumsErr != nil && cache == "miss" {
-			return nil, fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+		cacheState := "miss"
+		if hit {
+			cacheState = "hit"
+		} else {
+			missIndices = append(missIndices, i)
 		}
-		if sums != nil {
-			expected, ok := sums[asset]
-			if !ok {
-				return nil, fmt.Errorf("asset %s not found in release SHA256SUMS", asset)
-			}
-			actual, err := core.ComputeFileSHA256(p)
-			if err != nil {
-				return nil, fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
-			}
-			if actual != expected {
-				return nil, fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
-			}
-		} else if sumsErr == nil && sums == nil {
-			// If sums is explicitly non-nil or empty check: instruction says:
-			// "When sums != nil && len(sums) > 0, if asset is missing from sums, return an error..."
+		entries[i] = pkgEntry{
+			name:      pkg,
+			asset:     asset,
+			cachePath: cachePath,
+			cache:     cacheState,
 		}
-		fmt.Printf("   package %s: %s (%s)\n", pkg, cache, asset)
+	}
 
-		outDir, err := core.SafeJoin(packagesDir, pkg)
+	sums, sumsErr := fetchReleaseSHA256Sums(repo, tag)
+	if len(missIndices) > 0 && sumsErr != nil {
+		return nil, fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+	}
+
+	if len(missIndices) > 0 {
+		rel, err := core.GitHubRelease(repo, tag)
 		if err != nil {
 			return nil, err
 		}
-		tmpExtract := filepath.Join(packagesDir, fmt.Sprintf(".tmp-%s-%d", pkg, os.Getpid()))
+
+		const maxWorkers = 4
+		workers := min(maxWorkers, len(missIndices))
+		jobs := make(chan int, len(missIndices))
+		for _, idx := range missIndices {
+			jobs <- idx
+		}
+		close(jobs)
+
+		var (
+			mu       sync.Mutex
+			firstErr error
+			wg       sync.WaitGroup
+		)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					mu.Lock()
+					failed := firstErr != nil
+					mu.Unlock()
+					if failed {
+						return
+					}
+					p, dlErr := core.DownloadReleaseAsset(rel, repo, tag, entries[idx].asset, false)
+					if dlErr != nil {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = dlErr
+						}
+						mu.Unlock()
+						return
+					}
+					entries[idx].cachePath = p
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+	}
+
+	versions := make(map[string]string)
+	for _, ent := range entries {
+		if err := verifyAssetSHA256(repo, tag, ent.asset, ent.cachePath, ent.cache, sums, sumsErr); err != nil {
+			if ent.cache == "miss" {
+				_ = os.Remove(ent.cachePath)
+			}
+			return nil, err
+		}
+		fmt.Printf("   package %s: %s (%s)\n", ent.name, ent.cache, ent.asset)
+
+		outDir, err := core.SafeJoin(packagesDir, ent.name)
+		if err != nil {
+			return nil, err
+		}
+		tmpExtract := filepath.Join(packagesDir, fmt.Sprintf(".tmp-%s-%d", ent.name, os.Getpid()))
 		_ = os.RemoveAll(tmpExtract)
-		if err := core.ExtractTemplate(p, tmpExtract); err != nil {
+		if err := core.ExtractTemplate(ent.cachePath, tmpExtract); err != nil {
 			_ = os.RemoveAll(tmpExtract)
 			return nil, err
 		}
@@ -600,8 +706,9 @@ func writeFileIfMissing(path string, content string) error {
 }
 
 func scaffoldMissingStarterFiles(root string, packages []string) error {
-	if slices.Contains(packages, "router") && !fileExists(filepath.Join(root, "web", "pages")) {
-		if err := writeFileIfMissing(filepath.Join(root, "web", "pages", "index.tsx"), `export const metadata = { title: 'Dex App' }
+	if slices.Contains(packages, "router") {
+		if !fileExists(filepath.Join(root, "web", "pages")) {
+			if err := writeFileIfMissing(filepath.Join(root, "web", "pages", "index.tsx"), `export const metadata = { title: 'Dex App' }
 
 export default function Page() {
 	return (
@@ -612,9 +719,11 @@ export default function Page() {
 	)
 }
 `); err != nil {
-			return err
+				return err
+			}
 		}
-		if err := writeFileIfMissing(filepath.Join(root, "web", "public", "index.html"), `<!doctype html>
+		if !fileExists(filepath.Join(root, "web", "public", "index.html")) {
+			if err := writeFileIfMissing(filepath.Join(root, "web", "public", "index.html"), `<!doctype html>
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
@@ -646,7 +755,11 @@ export default function Page() {
 	</body>
 </html>
 `); err != nil {
-			return err
+				return err
+			}
+			if err := writeFileIfMissing(filepath.Join(root, "web", "styles", "index.css"), "@import \"tailwindcss\";\n"); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -662,7 +775,7 @@ export const apiRoutes = () =>
 
 	if slices.Contains(packages, "pie") && !fileExists(filepath.Join(root, "lib", "api.ts")) {
 		if err := writeFileIfMissing(filepath.Join(root, "lib", "api.ts"), `import { createPie } from '@dex/pie'
-import type { ApiRoutes } from '@core/api/generated'
+import type { ApiRoutes } from '../.dex/generated/api'
 
 export const api = createPie<ApiRoutes>({
 	prefix: '/api',
@@ -686,6 +799,7 @@ Install enabled framework packages into packages/ and scaffold missing starter f
 Options:
   --packages <list>   Comma-separated package list override (e.g. router,server)
   --tag <tag>         Target release tag (default: .dex/metadata.json or latest)
+  --prerelease        Resolve latest prerelease instead of stable release
   --repo <repo>       GitHub repo (default: patrickaigbogun/dex)
   --no-install        Do not run bun install
   --no-cache, --fresh Bypass local package cache
@@ -736,23 +850,34 @@ Options:
 		return err
 	}
 
+	meta, _ := core.GetTemplateMetadata(found.Root)
+	explicitPrerelease := args.HasFlag("prerelease")
+	prerelease := explicitPrerelease
+	if !prerelease && meta != nil && meta.Channel == "prerelease" {
+		prerelease = true
+	}
+
 	targetTag := args.GetFlag("tag", "packages-tag")
 	if targetTag == "" {
 		targetTag = os.Getenv("DEX_PACKAGE_TAG")
 	}
-	if targetTag == "" {
-		if meta, metaErr := core.GetTemplateMetadata(found.Root); metaErr == nil && meta != nil {
-			if meta.ReleaseTag != "" && meta.ReleaseTag != "unknown" {
-				targetTag = meta.ReleaseTag
-			} else if meta.Version != "" && meta.Version != "unknown" {
-				targetTag = meta.Version
-			}
+	if targetTag == "" && !explicitPrerelease && meta != nil {
+		if meta.ReleaseTag != "" && meta.ReleaseTag != "unknown" {
+			targetTag = meta.ReleaseTag
+		} else if meta.Version != "" && meta.Version != "unknown" {
+			targetTag = meta.Version
 		}
 	}
-	if targetTag == "" || targetTag == "latest" {
+	if targetTag == "prerelease" {
+		prerelease = true
+	}
+	if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
 		targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
-			rel, err := getLatestReleaseTag(repo)
+			rel, err := resolveReleaseTag(repo, prerelease)
 			if err != nil || rel == "" {
+				if err != nil {
+					return "", err
+				}
 				return "", fmt.Errorf("could not determine latest release tag for %s", repo)
 			}
 			return rel, nil
@@ -764,6 +889,11 @@ Options:
 	targetTag = normalizeVersionTag(targetTag)
 	if err := core.ValidateTag(targetTag); err != nil {
 		return err
+	}
+
+	channel := "latest"
+	if prerelease {
+		channel = "prerelease"
 	}
 
 	noCache := args.HasFlag("no-cache", "fresh")
@@ -778,7 +908,7 @@ Options:
 			return err
 		}
 		updateProjectPackageJSON(found.Root, packages, versions, true)
-		return core.WriteDexMetadata(found.Root, targetTag, targetTag)
+		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
 	}); err != nil {
 		return err
 	}
@@ -812,6 +942,7 @@ Options:
   --include-template  Also run upstream template file diff sync
   --interactive       Interactively select template files to sync (with --include-template)
   --tag <tag>         Target release tag to sync to (default: latest)
+  --prerelease        Resolve latest prerelease instead of stable release
   --force             Force sync even if project is already on the target version
   --repo <repo>       GitHub repo (default: patrickaigbogun/dex)
   --no-install        Do not run bun install
@@ -864,14 +995,25 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		return err
 	}
 
+	prerelease := args.HasFlag("prerelease")
+	if !prerelease && meta != nil && meta.Channel == "prerelease" {
+		prerelease = true
+	}
+
 	targetTag := args.GetFlag("tag", "to", "packages-tag")
 	if targetTag == "" {
 		targetTag = os.Getenv("DEX_PACKAGE_TAG")
 	}
-	if targetTag == "" || targetTag == "latest" {
+	if targetTag == "prerelease" {
+		prerelease = true
+	}
+	if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
 		targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
-			rel, err := getLatestReleaseTag(repo)
+			rel, err := resolveReleaseTag(repo, prerelease)
 			if err != nil || rel == "" {
+				if err != nil {
+					return "", err
+				}
 				return "", fmt.Errorf("could not determine latest release tag for %s", repo)
 			}
 			return rel, nil
@@ -912,6 +1054,11 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		return nil
 	}
 
+	channel := "latest"
+	if prerelease {
+		channel = "prerelease"
+	}
+
 	noCache := args.HasFlag("no-cache", "fresh")
 	if err := core.StepRun(fmt.Sprintf("Upgrade framework packages (%s@%s)", repo, targetTag), func() error {
 		versions, err := downloadAndExtractPackages(found.Root, repo, targetTag, packages, noCache)
@@ -921,8 +1068,8 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		if err := writePackagesIndex(found.Root, packages); err != nil {
 			return err
 		}
-		updateProjectPackageJSON(found.Root, packages, versions, false)
-		return core.WriteDexMetadata(found.Root, targetTag, targetTag)
+		updateProjectPackageJSON(found.Root, packages, versions, true)
+		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
 	}); err != nil {
 		return err
 	}
@@ -975,11 +1122,22 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 		currentTag = metadata.ReleaseTag
 	}
 
+	prerelease := args.HasFlag("prerelease")
+	if !prerelease && metadata != nil && metadata.Channel == "prerelease" {
+		prerelease = true
+	}
+
 	targetTag := args.GetFlag("tag", "to")
-	if targetTag == "" || targetTag == "latest" {
+	if targetTag == "prerelease" {
+		prerelease = true
+	}
+	if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
 		targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
-			rel, err := getLatestReleaseTag(repo)
+			rel, err := resolveReleaseTag(repo, prerelease)
 			if err != nil || rel == "" {
+				if err != nil {
+					return "", err
+				}
 				return "", fmt.Errorf("could not determine latest release tag for %s", repo)
 			}
 			return rel, nil
@@ -1148,8 +1306,13 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 		}
 	}
 
+	channel := "latest"
+	if prerelease {
+		channel = "prerelease"
+	}
+
 	if err := core.StepRun("Update metadata", func() error {
-		return core.WriteDexMetadata(found.Root, targetTag, targetTag)
+		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
 	}); err != nil {
 		return err
 	}
@@ -1167,7 +1330,7 @@ func CmdTemplate(positional []string, args core.ParsedArgs) error {
 	templatesDir := filepath.Join(core.CacheRootDir(), "templates")
 
 	if sub == "" || sub == "list" || sub == "ls" {
-		fmt.Print("Official templates:\n  - spa\n  - mpa\n\n")
+		fmt.Print("Official templates:\n  - spa\n\n")
 		fmt.Printf("Locally cached templates (%s):\n\n", templatesDir)
 		if fileExists(templatesDir) {
 			repos, err := os.ReadDir(templatesDir)

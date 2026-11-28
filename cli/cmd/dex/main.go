@@ -15,7 +15,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.5.1"
+var Version = "0.5.4"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -37,6 +37,7 @@ Usage:
 
 Update options:
   [version]                  Target version/tag (default: latest release)
+  --prerelease               Update to latest prerelease instead of stable release
   --force                    Force re-download even if already on this version
 
 Pie options:
@@ -47,6 +48,7 @@ Pie options:
 Scaffold options:
   --repo <owner/repo>        GitHub repo containing release templates
   --tag <tag|latest>         Release tag (default: latest)
+  --prerelease               Resolve latest prerelease instead of stable release
   --packages-repo <owner/repo>  GitHub repo containing dex-package-*.tgz assets
   --packages-tag <tag|latest>   Release tag for dex-package-*.tgz assets
   --template <path>          Use local template .tgz instead of GitHub
@@ -57,6 +59,7 @@ Scaffold options:
 Install options:
   --packages <list>          Comma-separated packages override (default: resolved from config/core/)
   --tag <tag|latest>         Release tag (default: .dex/metadata.json or latest)
+  --prerelease               Resolve latest prerelease instead of stable release
   --repo <owner/repo>        GitHub repo containing dex-package-*.tgz assets
   --no-install               Do not run bun install
   --no-cache, --fresh        Bypass local package cache
@@ -67,6 +70,7 @@ Sync options:
   --interactive              Interactively select template files to sync (with --include-template)
   --repo <owner/repo>        Template/package repo (default from .dex/metadata.json)
   --tag <tag>                Release tag (default: latest)
+  --prerelease               Resolve latest prerelease instead of stable release
   --force                    Force sync even if project is already on target version
   --no-install               Do not run bun install
   --no-cache, --fresh        Bypass local template cache
@@ -239,12 +243,16 @@ func run(argv []string) error {
 		if targetTag == "" {
 			targetTag = args.GetFlag("tag")
 		}
+		resolveFn := core.GetLatestReleaseTag
+		if args.HasFlag("prerelease") {
+			resolveFn = core.GetLatestPrereleaseTag
+		}
 		return version.CmdUpdate(
 			targetTag,
 			repo,
 			args.HasFlag("force"),
 			Version,
-			core.GetLatestReleaseTag,
+			resolveFn,
 			core.DownloadToFile,
 		)
 

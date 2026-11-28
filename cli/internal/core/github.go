@@ -32,8 +32,10 @@ type ReleaseAsset struct {
 
 // ReleaseInfo describes a GitHub release response.
 type ReleaseInfo struct {
-	TagName string         `json:"tag_name"`
-	Assets  []ReleaseAsset `json:"assets"`
+	TagName    string         `json:"tag_name"`
+	Draft      bool           `json:"draft"`
+	Prerelease bool           `json:"prerelease"`
+	Assets     []ReleaseAsset `json:"assets"`
 }
 
 // TemplateDiff describes upstream template file changes and checksums for a release.
@@ -46,8 +48,20 @@ type TemplateDiff struct {
 }
 
 var (
+	// GitHubAPIBaseURL is the base URL for GitHub API requests (overridable in tests).
+	GitHubAPIBaseURL = "https://api.github.com"
+
 	repoFormatRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
 	tagFormatRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+	sharedTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 )
 
 func isValidRepo(repo string) bool {
@@ -150,7 +164,8 @@ func doRequestWithTimeout(reqURL string, headers map[string]string) (*http.Respo
 
 	origHost := req.URL.Host
 	client := &http.Client{
-		Timeout: timeout,
+		Transport: sharedTransport,
+		Timeout:   timeout,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
@@ -181,11 +196,12 @@ func GitHubRelease(repo, tag string) (*ReleaseInfo, error) {
 	if err := ValidateTag(tag); err != nil {
 		return nil, err
 	}
+	base := strings.TrimRight(GitHubAPIBaseURL, "/")
 	var reqURL string
 	if tag == "latest" {
-		reqURL = fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+		reqURL = fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
 	} else {
-		reqURL = fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, url.PathEscape(tag))
+		reqURL = fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, repo, url.PathEscape(tag))
 	}
 
 	resp, err := doRequestWithTimeout(reqURL, map[string]string{
@@ -219,6 +235,53 @@ func GetLatestReleaseTag(repo string) (string, error) {
 		return "", err
 	}
 	return rel.TagName, nil
+}
+
+// GetLatestPrereleaseTag returns the tag name of the first non-draft prerelease for repo.
+func GetLatestPrereleaseTag(repo string) (string, error) {
+	if !isValidRepo(repo) {
+		return "", fmt.Errorf("invalid repo format: %s", repo)
+	}
+	base := strings.TrimRight(GitHubAPIBaseURL, "/")
+	reqURL := fmt.Sprintf("%s/repos/%s/releases?per_page=20", base, repo)
+
+	resp, err := doRequestWithTimeout(reqURL, map[string]string{
+		"Accept":               "application/vnd.github+json",
+		"X-GitHub-Api-Version": "2022-11-28",
+	})
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes))
+		return "", fmt.Errorf("failed to fetch releases (%d): %s", resp.StatusCode, string(body))
+	}
+
+	var releases []ReleaseInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(&releases); err != nil {
+		return "", err
+	}
+
+	for _, rel := range releases {
+		if rel.Draft || !rel.Prerelease {
+			continue
+		}
+		if err := ValidateTag(rel.TagName); err != nil {
+			return "", err
+		}
+		return rel.TagName, nil
+	}
+	return "", fmt.Errorf("no prerelease found for %s", repo)
+}
+
+// ResolveReleaseTag returns the latest prerelease tag when prerelease is true, or latest stable release tag otherwise.
+func ResolveReleaseTag(repo string, prerelease bool) (string, error) {
+	if prerelease {
+		return GetLatestPrereleaseTag(repo)
+	}
+	return GetLatestReleaseTag(repo)
 }
 
 // FetchTemplateDiff downloads and decodes dex-diff-<tag>.json for the given repo and tag.
@@ -305,7 +368,13 @@ func FetchReleaseSHA256Sums(repo, tag string) (map[string]string, error) {
 
 // DownloadToFile streams a remote URL to filePath while reporting progress.
 func DownloadToFile(downloadURL, filePath string) error {
-	fmt.Printf("   downloading: %s\n", downloadURL)
+	return downloadToFile(downloadURL, filePath, true)
+}
+
+func downloadToFile(downloadURL, filePath string, reportProgress bool) error {
+	if reportProgress {
+		fmt.Printf("   downloading: %s\n", downloadURL)
+	}
 	resp, err := doRequestWithTimeout(downloadURL, nil)
 	if err != nil {
 		return err
@@ -347,7 +416,7 @@ func DownloadToFile(downloadURL, filePath string) error {
 				writeFailed = true
 				return wErr
 			}
-			if time.Since(lastLog) > 400*time.Millisecond {
+			if reportProgress && time.Since(lastLog) > 400*time.Millisecond {
 				lastLog = time.Now()
 				mb := float64(receivedBytes) / (1024 * 1024)
 				if totalBytes > 0 {
@@ -368,12 +437,14 @@ func DownloadToFile(downloadURL, filePath string) error {
 		}
 	}
 
-	if totalBytes > 0 {
-		totalMb := float64(totalBytes) / (1024 * 1024)
-		fmt.Printf("\r   progress: %.1f MB / %.1f MB (100%%)\n", totalMb, totalMb)
-	} else {
-		mb := float64(receivedBytes) / (1024 * 1024)
-		fmt.Printf("\r   progress: %.1f MB (done)\n", mb)
+	if reportProgress {
+		if totalBytes > 0 {
+			totalMb := float64(totalBytes) / (1024 * 1024)
+			fmt.Printf("\r   progress: %.1f MB / %.1f MB (100%%)\n", totalMb, totalMb)
+		} else {
+			mb := float64(receivedBytes) / (1024 * 1024)
+			fmt.Printf("\r   progress: %.1f MB (done)\n", mb)
+		}
 	}
 	return nil
 }
@@ -428,10 +499,10 @@ func CachePathForTemplateURL(rawURL string) string {
 	return filepath.Join(CacheRootDir(), "templates", "url", hash+".tgz")
 }
 
-// GetTemplateTgzPath returns the local cached path for a release asset, downloading it if needed.
-func GetTemplateTgzPath(repo, tag, assetName string, noCache bool) (string, string, error) {
+// CheckTemplateCache checks whether a release asset is cached and valid under TTL.
+func CheckTemplateCache(repo, tag, assetName string, noCache bool) (string, bool, error) {
 	if err := ValidateTag(tag); err != nil {
-		return "", "", err
+		return "", false, err
 	}
 	cachePath := CachePathForTemplate(repo, tag, assetName)
 	ttl := latestCacheTTL()
@@ -439,15 +510,19 @@ func GetTemplateTgzPath(repo, tag, assetName string, noCache bool) (string, stri
 	if !noCache {
 		if info, err := os.Stat(cachePath); err == nil {
 			if tag != "latest" || time.Since(info.ModTime()) <= ttl {
-				return cachePath, "hit", nil
+				return cachePath, true, nil
 			}
 		}
 	}
+	return cachePath, false, nil
+}
 
-	rel, err := GitHubRelease(repo, tag)
-	if err != nil {
-		return "", "", err
+// DownloadReleaseAsset downloads a single asset from an already-fetched ReleaseInfo into cachePath.
+func DownloadReleaseAsset(rel *ReleaseInfo, repo, tag, assetName string, reportProgress bool) (string, error) {
+	if rel == nil {
+		return "", fmt.Errorf("release metadata is nil for %s@%s", repo, tag)
 	}
+	cachePath := CachePathForTemplate(repo, tag, assetName)
 
 	var downloadURL string
 	names := make([]string, 0, len(rel.Assets))
@@ -464,22 +539,43 @@ func GetTemplateTgzPath(repo, tag, assetName string, noCache bool) (string, stri
 		if len(names) > 0 {
 			avail = strings.Join(names, ", ")
 		}
-		return "", "", fmt.Errorf("missing release asset %s. Available: %s", assetName, avail)
+		return "", fmt.Errorf("missing release asset %s. Available: %s", assetName, avail)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-		return "", "", err
+		return "", err
 	}
 	tmp := fmt.Sprintf("%s.tmp-%d-%d", cachePath, os.Getpid(), time.Now().UnixNano())
-	if err := DownloadToFile(downloadURL, tmp); err != nil {
+	if err := downloadToFile(downloadURL, tmp, reportProgress); err != nil {
 		_ = os.Remove(tmp)
-		return "", "", err
+		return "", err
 	}
 	if err := os.Rename(tmp, cachePath); err != nil {
 		_ = os.Remove(tmp)
+		return "", err
+	}
+	return cachePath, nil
+}
+
+// GetTemplateTgzPath returns the local cached path for a release asset, downloading it if needed.
+func GetTemplateTgzPath(repo, tag, assetName string, noCache bool) (string, string, error) {
+	cachePath, hit, err := CheckTemplateCache(repo, tag, assetName, noCache)
+	if err != nil {
 		return "", "", err
 	}
-	return cachePath, "miss", nil
+	if hit {
+		return cachePath, "hit", nil
+	}
+
+	rel, err := GitHubRelease(repo, tag)
+	if err != nil {
+		return "", "", err
+	}
+	p, err := DownloadReleaseAsset(rel, repo, tag, assetName, true)
+	if err != nil {
+		return "", "", err
+	}
+	return p, "miss", nil
 }
 
 // GetTemplateTgzPathFromURL returns the local cached path for a template URL, downloading it if needed.

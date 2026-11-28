@@ -145,24 +145,24 @@
 
 ### v0.5.2 — Router & App QoL
 Ordered internally by dependency:
-1. [ ] `<Redirect to="..." />` component and active `<Link>` state (`activeClassName`, `data-active`, `aria-current="page"`)
-2. [ ] Scroll restoration on navigation (scroll-to-top, `#hash` anchors, Back/Forward position restore)
-3. [ ] Dynamic `<Head>` component & full client-side metadata updates (`og:*`, `twitter:*`, canonical)
-4. [ ] Built-in UI convention files (`web/loading.tsx`, `web/error.tsx`, `web/not-found.tsx`) auto-wired into `.dex/generated/client.tsx` + smart loading delay (<150ms no-flash) and polished default fallbacks
-5. [ ] Dev-mode error overlay built on `RouterErrorBoundary`
+1. [x] `<Redirect to="..." />` component and active `<Link>` state (`activeClassName`, `data-active`, `aria-current="page"`)
+2. [x] Scroll restoration on navigation (scroll-to-top, `#hash` anchors, Back/Forward position restore)
+3. [x] Dynamic `<Head>` component & full client-side metadata updates (`og:*`, `twitter:*`, canonical)
+4. [x] Built-in UI convention files (`web/loading.tsx`, `web/error.tsx`, `web/not-found.tsx`) auto-wired into `.dex/generated/client.tsx` + smart loading delay (<150ms no-flash) and polished default fallbacks
+5. [x] Dev-mode error overlay built on `RouterErrorBoundary`
 
 ### v0.5.3 — `dex deploy` Honesty & Working Provider Configs
-- [ ] Fix generated `Dockerfile` for `v0.5` `config/core/` layout and pin Dex CLI version
-- [ ] Generate `Dockerfile` alongside `railway.toml` and `render.yaml`; fix `netlify.toml` and `wrangler.toml` routing
-- [ ] Align `dex deploy` behavior and `--prod` handling with provider reality + add `CmdDeploy` tests
+- [x] Fix generated `Dockerfile` for `v0.5` `config/core/` layout and pin Dex CLI version
+- [x] Generate `Dockerfile` alongside `railway.toml` and `render.yaml`; fix `netlify.toml` and `wrangler.toml` routing
+- [x] Align `dex deploy` behavior and `--prod` handling with provider reality + add `CmdDeploy` tests
 
 ### v0.5.4 — CLI Hardening, Release Channels & Performance
-- [ ] Release channels using native GitHub Releases (`latest` vs `prerelease`): keep last verified release (`v0.3.x` until `v0.5.x` stabilizes) as GitHub `latest`, publish `v0.5.x` as `prerelease`, default CLI (`scaffold`, `install`, `sync`, `update`) to `latest` with `--prerelease` / `--tag` opt-in, and persist channel in `.dex/metadata.json`
-- [ ] Remove obsolete `mpa` mode (`dex scaffold`, `dex template list`, Go & TS CLIs)
-- [ ] Fix `dex install` stale `@core/api/generated` import & scaffold missing `web/styles/index.css`
-- [ ] Wire newly added packages into `package.json` during `dex sync`, verify `SHA256SUMS` on template tarballs, and fix atomic symlink swap + Windows error handling in `dex update` / `dex use`
-- [ ] Reuse a single `http.Client`, fetch release metadata once per command, and download packages concurrently
-- [ ] Close CLI test gaps (`CmdSync` upgrade, `CmdTag`, `CmdUse`/`CmdVersions`, `tsc --noEmit` on `dex pie generate` output)
+- [x] Release channels using native GitHub Releases (`latest` vs `prerelease`): keep last verified release (`v0.3.x` until `v0.5.x` stabilizes) as GitHub `latest`, publish `v0.5.x` as `prerelease`, default CLI (`scaffold`, `install`, `sync`, `update`) to `latest` with `--prerelease` / `--tag` opt-in, and persist channel in `.dex/metadata.json`
+- [x] Remove obsolete `mpa` mode (`dex scaffold`, `dex template list`, Go & TS CLIs)
+- [x] Fix `dex install` stale `@core/api/generated` import & scaffold missing `web/styles/index.css`
+- [x] Wire newly added packages into `package.json` during `dex sync`, verify `SHA256SUMS` on template tarballs, and fix atomic symlink swap + Windows error handling in `dex update` / `dex use`
+- [x] Reuse a single `http.Client`, fetch release metadata once per command, and download packages concurrently
+- [x] Close CLI test gaps (`CmdSync` upgrade, `CmdTag`, `CmdUse`/`CmdVersions`, `tsc --noEmit` on `dex pie generate` output)
 
 ### v0.5.5 — Templates, Deduplication & Rendering Strategy Reconciliation
 - [ ] Migrate the 5 curated templates (`fullstack-typed-api`, `ssg`, `with-auth`, `with-database`, `with-validation`) to `config/core/` + `@dex/core`

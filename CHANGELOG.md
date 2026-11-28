@@ -2,6 +2,30 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.4] - 2026-11-28
+
+### CLI Hardening, GitHub Release Channels & Performance
+- **Native GitHub Releases channels (`latest` vs `--prerelease`)**: Added `GetLatestPrereleaseTag` and `ResolveReleaseTag`, wired `--prerelease` into `dex scaffold`, `dex install`, `dex sync`, and `dex update`, and persisted `"channel"` in `.dex/metadata.json`.
+- **Removed obsolete `mpa` mode**: Dropped the `spa`/`mpa` prompt in `dex scaffold` and `- mpa` from `dex template list`.
+- **`dex install` & `dex sync` fixes**: Fixed `lib/api.ts` scaffold import (`../.dex/generated/api`), scaffolded missing `web/styles/index.css`, wired `addWorkspaceDeps: true` in `dex sync`, and verified `SHA256SUMS` on GitHub template tarballs in `dex scaffold`.
+- **Atomic symlink swap & performance**: Made `SetActiveDexVersion` symlink updates atomic on Unix (and returned errors on Windows instead of swallowing them); added shared `http.Transport`, single `GitHubRelease` fetch per command, and bounded concurrent package downloads (race-tested with `go test -race`).
+
+## [v0.5.3] - 2026-11-28
+
+### `dex deploy` Honesty & Working Provider Configs
+- Fixed generated `Dockerfile` for `v0.5` `config/core/` projects (removed broken `dex.config.*` copy) and pinned `ARG DEX_VERSION=v0.5.1`.
+- Updated `railway` and `render` providers to also generate `Dockerfile` and `.dockerignore` alongside `railway.toml` / `render.yaml`.
+- Removed the broken `/.netlify/functions/api/:splat` redirect from `netlify.toml`, clarified static/SPA mode in `netlify.toml` and `wrangler.toml`, and updated `dex deploy` CLI output to state honestly when config files were prepared without deploying.
+
+## [v0.5.2] - 2026-11-28
+
+### Router & App QoL
+- Added `<Redirect to="..." replace={true} />` and active `<Link>` state (`activeClassName`, `exact`, `data-active="true"`, `aria-current="page"`).
+- Added scroll restoration in `<FileRouter>` (scroll-to-top on forward nav, `#hash` target scrolling, `scroll: false` opt-out, and Back/Forward position restoration on `popstate`).
+- Added dynamic `<Head />`, `useHead()`, and expanded `applyMetadata()` for `<title>`, description, OpenGraph, and Twitter Card tags with unsafe URL blocking.
+- Auto-wired `web/loading.tsx`, `web/error.tsx`, and `web/not-found.tsx` in `ensureGeneratedClientEntry` → `mountApp` → `<FileRouter>`, with a 150ms no-flash loading delay and polished default fallbacks.
+- Added dev-mode error overlay in `RouterErrorBoundary` (displays error name, message, `<pre><code>` stack trace, and reset button in dev; hides internals in production).
+
 ## [v0.5.1] - 2026-11-28
 
 ### Core, Build & CLI Foundations

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/patrickaigbogun/dex/cli/internal/core"
@@ -147,9 +148,9 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 	cacheDir := filepath.Join(tmpDir, "cache")
 	t.Setenv("DEX_CACHE_DIR", cacheDir)
 
-	tmplBytes := createTestTgz(t, "dex-template-mpa", map[string]string{
+	tmplBytes := createTestTgz(t, "dex-template-spa", map[string]string{
 		"package.json":  `{"name":"dex-starter"}`,
-		"dex.config.ts": "export default { mode: 'mpa', port: 3000 }\n",
+		"dex.config.ts": "export default { mode: 'spa', port: 3000 }\n",
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(tmplBytes)
@@ -172,12 +173,11 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 		}
 	}
 
-	projectDir := filepath.Join(tmpDir, "mpa-app")
+	projectDir := filepath.Join(tmpDir, "spa-app")
 	args := core.ParseArgs([]string{
 		"scaffold",
 		projectDir,
-		"--mode", "mpa",
-		"--template-url", srv.URL + "/dex-template-mpa.tgz",
+		"--template-url", srv.URL + "/dex-template-spa.tgz",
 		"--packages-repo", pkgRepo,
 		"--packages-tag", pkgTag,
 		"--no-install",
@@ -185,6 +185,17 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 
 	if err := CmdScaffold(projectDir, args); err != nil {
 		t.Fatalf("CmdScaffold from URL failed: %v", err)
+	}
+
+	meta, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || meta == nil || meta.Channel != "latest" {
+		t.Fatalf("expected metadata channel 'latest', got %+v err=%v", meta, err)
+	}
+
+	// Reject obsolete --mode mpa cleanly
+	mpaDir := filepath.Join(tmpDir, "mpa-rejected")
+	if err := CmdScaffold(mpaDir, core.ParseArgs([]string{"scaffold", mpaDir, "--mode", "mpa"})); err == nil {
+		t.Fatalf("expected CmdScaffold --mode mpa to return an error")
 	}
 }
 
@@ -370,12 +381,29 @@ func TestCmdInstall_ReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 		t.Fatalf("web/pages/index.tsx was overwritten! got %q, want %q", string(gotPage), customPage)
 	}
 
-	// Verify missing starter files for server and pie WERE created
+	// Verify missing starter files for router, server, and pie WERE created
+	if !fileExists(filepath.Join(projectDir, "web", "public", "index.html")) {
+		t.Fatalf("expected web/public/index.html to be scaffolded")
+	}
+	cssRaw, err := os.ReadFile(filepath.Join(projectDir, "web", "styles", "index.css"))
+	if err != nil {
+		t.Fatalf("expected web/styles/index.css to be scaffolded: %v", err)
+	}
+	if !strings.Contains(string(cssRaw), `@import "tailwindcss";`) {
+		t.Fatalf("unexpected web/styles/index.css content: %q", string(cssRaw))
+	}
 	if !fileExists(filepath.Join(projectDir, "routes", "api", "index.ts")) {
 		t.Fatalf("expected routes/api/index.ts to be scaffolded")
 	}
-	if !fileExists(filepath.Join(projectDir, "lib", "api.ts")) {
-		t.Fatalf("expected lib/api.ts to be scaffolded")
+	apiRaw, err := os.ReadFile(filepath.Join(projectDir, "lib", "api.ts"))
+	if err != nil {
+		t.Fatalf("expected lib/api.ts to be scaffolded: %v", err)
+	}
+	if strings.Contains(string(apiRaw), "@core/api/generated") {
+		t.Fatalf("lib/api.ts still contains stale @core/api/generated import: %s", string(apiRaw))
+	}
+	if !strings.Contains(string(apiRaw), "../.dex/generated/api") {
+		t.Fatalf("lib/api.ts missing expected ../.dex/generated/api import: %s", string(apiRaw))
 	}
 
 	// Verify packages/index.ts and package.json dependencies + packageVersions
@@ -449,5 +477,374 @@ func TestCmdSync_DryRunDoesNotModifyDisk(t *testing.T) {
 	}
 	if fileExists(filepath.Join(projectDir, "packages", "router")) {
 		t.Fatalf("expected packages/router NOT to be created during --dry-run")
+	}
+}
+
+func TestCmdSync_PackageUpgradeHappyPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	cacheDir := filepath.Join(tmpDir, "cache")
+	t.Setenv("DEX_CACHE_DIR", cacheDir)
+
+	projectDir := filepath.Join(tmpDir, "app")
+	coreConfigDir := filepath.Join(projectDir, "config", "core")
+	if err := os.MkdirAll(coreConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"index.ts", "router.ts"} {
+		if err := os.WriteFile(filepath.Join(coreConfigDir, f), []byte("export default {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{
+  "name": "sync-app",
+  "dependencies": {
+    "@dex/core": "workspace:*"
+  },
+  "dex": {
+    "packageVersions": {
+      "@dex/core": "0.3.0"
+    }
+  }
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projectDir, "packages", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "packages", "core", "package.json"), []byte(`{"name":"@dex/core","version":"0.3.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WriteDexMetadataWithChannel(projectDir, "v0.3.0", "v0.3.0", "latest"); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := "testowner/dex"
+	targetTag := "v0.4.0"
+	pkgs := []string{"core", "router"}
+	sums := make(map[string]string)
+	for _, pkg := range pkgs {
+		asset := "dex-package-" + pkg + ".tgz"
+		dest := core.CachePathForTemplate(repo, targetTag, asset)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+			"package.json": `{"name":"@dex/` + pkg + `","version":"0.4.0"}`,
+			"src/index.ts": "export const version = '0.4.0'\n",
+		})
+		if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(tgz)
+		sums[asset] = hex.EncodeToString(sum[:])
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--tag", targetTag, "--no-install"})); err != nil {
+		t.Fatalf("CmdSync failed: %v", err)
+	}
+
+	// Verify packages/core upgraded and packages/router added
+	for _, pkg := range pkgs {
+		raw, err := os.ReadFile(filepath.Join(projectDir, "packages", pkg, "package.json"))
+		if err != nil {
+			t.Fatalf("missing packages/%s/package.json: %v", pkg, err)
+		}
+		if !strings.Contains(string(raw), `"0.4.0"`) {
+			t.Fatalf("expected packages/%s to be at 0.4.0, got %s", pkg, string(raw))
+		}
+	}
+
+	// Verify package.json dependencies wired for newly added packages & versions updated
+	pkgRaw, err := os.ReadFile(filepath.Join(projectDir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkgData map[string]any
+	if err := json.Unmarshal(pkgRaw, &pkgData); err != nil {
+		t.Fatal(err)
+	}
+	deps := pkgData["dependencies"].(map[string]any)
+	if deps["@dex/core"] != "workspace:*" || deps["@dex/router"] != "workspace:*" {
+		t.Fatalf("expected @dex/core and @dex/router workspace deps, got %v", deps)
+	}
+	dexField := pkgData["dex"].(map[string]any)
+	pkgVersions := dexField["packageVersions"].(map[string]any)
+	if pkgVersions["@dex/core"] != "0.4.0" || pkgVersions["@dex/router"] != "0.4.0" {
+		t.Fatalf("unexpected packageVersions after sync: %v", pkgVersions)
+	}
+
+	// Verify .dex/metadata.json updated
+	meta, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || meta == nil || meta.Version != targetTag || meta.ReleaseTag != targetTag {
+		t.Fatalf("unexpected metadata after sync: %+v err=%v", meta, err)
+	}
+}
+
+func TestGetLatestPrereleaseTagAndResolveReleaseTag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/testowner/dex/releases":
+			if r.URL.Query().Get("per_page") != "20" {
+				t.Errorf("expected per_page=20, got %q", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode([]core.ReleaseInfo{
+				{TagName: "v0.7.0-draft", Draft: true, Prerelease: true},
+				{TagName: "v0.5.4", Draft: false, Prerelease: false},
+				{TagName: "v0.6.0-rc.1", Draft: false, Prerelease: true},
+				{TagName: "v0.6.0-alpha.1", Draft: false, Prerelease: true},
+			})
+		case "/repos/testowner/dex/releases/latest":
+			_ = json.NewEncoder(w).Encode(core.ReleaseInfo{
+				TagName:    "v0.5.4",
+				Draft:      false,
+				Prerelease: false,
+			})
+		case "/repos/nopre/dex/releases":
+			_ = json.NewEncoder(w).Encode([]core.ReleaseInfo{
+				{TagName: "v0.1.0-draft", Draft: true, Prerelease: true},
+				{TagName: "v0.1.0", Draft: false, Prerelease: false},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origBase := core.GitHubAPIBaseURL
+	core.GitHubAPIBaseURL = srv.URL
+	t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
+
+	tag, err := core.GetLatestPrereleaseTag("testowner/dex")
+	if err != nil {
+		t.Fatalf("GetLatestPrereleaseTag failed: %v", err)
+	}
+	if tag != "v0.6.0-rc.1" {
+		t.Fatalf("GetLatestPrereleaseTag = %q, want v0.6.0-rc.1", tag)
+	}
+
+	preTag, err := core.ResolveReleaseTag("testowner/dex", true)
+	if err != nil || preTag != "v0.6.0-rc.1" {
+		t.Fatalf("ResolveReleaseTag(true) = %q err=%v, want v0.6.0-rc.1", preTag, err)
+	}
+
+	stableTag, err := core.ResolveReleaseTag("testowner/dex", false)
+	if err != nil || stableTag != "v0.5.4" {
+		t.Fatalf("ResolveReleaseTag(false) = %q err=%v, want v0.5.4", stableTag, err)
+	}
+
+	if _, err := core.GetLatestPrereleaseTag("nopre/dex"); err == nil {
+		t.Fatalf("expected error when no non-draft prerelease exists")
+	}
+}
+
+func TestDownloadAndExtractPackages_ConcurrentSingleReleaseFetch(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	pkgs := []string{"core", "router", "server", "pie", "validation"}
+	tarballs := make(map[string][]byte)
+	sums := make(map[string]string)
+	var assets []core.ReleaseAsset
+
+	var srvURL string
+	var releaseHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/testowner/dex/releases/tags/v0.5.0":
+			releaseHits.Add(1)
+			_ = json.NewEncoder(w).Encode(core.ReleaseInfo{
+				TagName: "v0.5.0",
+				Assets:  assets,
+			})
+		case strings.HasPrefix(r.URL.Path, "/assets/"):
+			name := strings.TrimPrefix(r.URL.Path, "/assets/")
+			data, ok := tarballs[name]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	for _, pkg := range pkgs {
+		asset := "dex-package-" + pkg + ".tgz"
+		tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+			"package.json": `{"name":"@dex/` + pkg + `","version":"0.5.0"}`,
+			"src/index.ts": "export const pkg = '" + pkg + "'\n",
+		})
+		tarballs[asset] = tgz
+		sum := sha256.Sum256(tgz)
+		sums[asset] = hex.EncodeToString(sum[:])
+		assets = append(assets, core.ReleaseAsset{
+			Name:               asset,
+			BrowserDownloadURL: srvURL + "/assets/" + asset,
+		})
+	}
+
+	origBase := core.GitHubAPIBaseURL
+	core.GitHubAPIBaseURL = srv.URL
+	t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
+	}
+
+	projectDir := filepath.Join(tmpDir, "proj")
+	versions, err := downloadAndExtractPackages(projectDir, "testowner/dex", "v0.5.0", pkgs, true)
+	if err != nil {
+		t.Fatalf("downloadAndExtractPackages failed: %v", err)
+	}
+	if hits := releaseHits.Load(); hits != 1 {
+		t.Fatalf("expected GitHubRelease to be called exactly once, got %d", hits)
+	}
+	for _, pkg := range pkgs {
+		if versions["@dex/"+pkg] != "0.5.0" {
+			t.Fatalf("expected @dex/%s version 0.5.0, got %v", pkg, versions)
+		}
+	}
+}
+
+func TestCmdScaffold_TemplateSHA256MismatchAndPrereleaseSync(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	tmplTgz := createTestTgz(t, "dex-template-spa", map[string]string{
+		"package.json":  `{"name":"dex-starter","dex":{"mode":"spa"}}`,
+		"dex.config.ts": "export default { mode: 'spa', port: 7990 }\n",
+	})
+	tmplSum := sha256.Sum256(tmplTgz)
+
+	tarballs := map[string][]byte{
+		"dex-template-spa.tgz": tmplTgz,
+	}
+	validSums := map[string]string{
+		"dex-template-spa.tgz": hex.EncodeToString(tmplSum[:]),
+	}
+
+	var assets []core.ReleaseAsset
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/testowner/dex/releases":
+			_ = json.NewEncoder(w).Encode([]core.ReleaseInfo{
+				{TagName: "v0.6.0-rc.1", Draft: false, Prerelease: true},
+			})
+		case "/repos/testowner/dex/releases/tags/v0.6.0-rc.1":
+			_ = json.NewEncoder(w).Encode(core.ReleaseInfo{
+				TagName:    "v0.6.0-rc.1",
+				Prerelease: true,
+				Assets:     assets,
+			})
+		default:
+			if strings.HasPrefix(r.URL.Path, "/assets/") {
+				name := strings.TrimPrefix(r.URL.Path, "/assets/")
+				if data, ok := tarballs[name]; ok {
+					_, _ = w.Write(data)
+					return
+				}
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	assets = append(assets, core.ReleaseAsset{
+		Name:               "dex-template-spa.tgz",
+		BrowserDownloadURL: srvURL + "/assets/dex-template-spa.tgz",
+	})
+	for _, pkg := range core.DefaultPackages {
+		asset := "dex-package-" + pkg + ".tgz"
+		tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+			"package.json": `{"name":"@dex/` + pkg + `","version":"0.6.0-rc.1"}`,
+			"src/index.ts": "export const pkg = '" + pkg + "'\n",
+		})
+		tarballs[asset] = tgz
+		s := sha256.Sum256(tgz)
+		validSums[asset] = hex.EncodeToString(s[:])
+		assets = append(assets, core.ReleaseAsset{
+			Name:               asset,
+			BrowserDownloadURL: srvURL + "/assets/" + asset,
+		})
+	}
+
+	origBase := core.GitHubAPIBaseURL
+	core.GitHubAPIBaseURL = srv.URL
+	t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
+
+	// 1. Verify template SHA256 mismatch is rejected
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return map[string]string{
+			"dex-template-spa.tgz": strings.Repeat("f", 64),
+		}, nil
+	}
+
+	badDir := filepath.Join(tmpDir, "bad-app")
+	err := CmdScaffold(badDir, core.ParseArgs([]string{
+		"scaffold", badDir, "--repo", "testowner/dex", "--prerelease", "--no-install",
+	}))
+	if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+		t.Fatalf("expected checksum verification failure for template, got %v", err)
+	}
+
+	// 2. Verify CmdScaffold with --prerelease succeeds and persists channel: "prerelease"
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return validSums, nil
+	}
+	goodDir := filepath.Join(tmpDir, "pre-app")
+	if err := CmdScaffold(goodDir, core.ParseArgs([]string{
+		"scaffold", goodDir, "--repo", "testowner/dex", "--prerelease", "--no-install",
+	})); err != nil {
+		t.Fatalf("CmdScaffold --prerelease failed: %v", err)
+	}
+	meta, err := core.GetTemplateMetadata(goodDir)
+	if err != nil || meta == nil || meta.Channel != "prerelease" || meta.Version != "v0.6.0-rc.1" {
+		t.Fatalf("unexpected prerelease metadata: %+v err=%v", meta, err)
+	}
+
+	// 3. Downgrade metadata version to v0.6.0-alpha.1 (keeping channel: prerelease) and verify
+	// CmdSync without --prerelease or --tag honors meta.Channel == "prerelease" and resolves v0.6.0-rc.1.
+	if err := core.WriteDexMetadataWithChannel(goodDir, "v0.6.0-alpha.1", "v0.6.0-alpha.1", "prerelease"); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(goodDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := CmdSync(core.ParseArgs([]string{"sync", "--repo", "testowner/dex", "--no-install"})); err != nil {
+		t.Fatalf("CmdSync honoring prerelease channel failed: %v", err)
+	}
+	meta, err = core.GetTemplateMetadata(goodDir)
+	if err != nil || meta == nil || meta.Version != "v0.6.0-rc.1" || meta.Channel != "prerelease" {
+		t.Fatalf("expected metadata updated to v0.6.0-rc.1 on prerelease channel, got %+v err=%v", meta, err)
 	}
 }

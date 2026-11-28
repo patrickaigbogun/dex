@@ -267,3 +267,59 @@ func TestCmdPrune(t *testing.T) {
 		}
 	}
 }
+
+func TestCmdUseAndCmdVersions(t *testing.T) {
+	dexHome := t.TempDir()
+	t.Setenv("DEX_HOME", dexHome)
+
+	for _, ver := range []string{"v0.1.0", "v0.2.0"} {
+		vDir := filepath.Join(dexHome, "versions", ver)
+		if err := os.MkdirAll(vDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vDir, "dex"), []byte("#!/bin/sh\necho "+ver+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := captureStdout(t, func() error {
+		return CmdUse("v0.1.0")
+	}); err != nil {
+		t.Fatalf("CmdUse(v0.1.0) failed: %v", err)
+	}
+
+	if _, err := captureStdout(t, func() error {
+		return CmdUse("0.2.0")
+	}); err != nil {
+		t.Fatalf("CmdUse(0.2.0) failed: %v", err)
+	}
+
+	currentTarget, err := os.Readlink(filepath.Join(dexHome, "current"))
+	if err != nil {
+		t.Fatalf("Readlink(current) failed: %v", err)
+	}
+	wantTarget := filepath.Join(dexHome, "versions", "v0.2.0")
+	if currentTarget != wantTarget {
+		t.Fatalf("current symlink = %q, want %q", currentTarget, wantTarget)
+	}
+
+	binTarget, err := os.Readlink(filepath.Join(dexHome, "bin", "dex"))
+	if err != nil {
+		t.Fatalf("Readlink(bin/dex) failed: %v", err)
+	}
+	wantBinTarget := filepath.Join(dexHome, "current", "dex")
+	if binTarget != wantBinTarget {
+		t.Fatalf("bin/dex symlink = %q, want %q", binTarget, wantBinTarget)
+	}
+
+	out, err := captureStdout(t, CmdVersions)
+	if err != nil {
+		t.Fatalf("CmdVersions failed: %v", err)
+	}
+	if !strings.Contains(out, "* v0.2.0 (active)") {
+		t.Fatalf("expected CmdVersions stdout to mark '* v0.2.0 (active)', got:\n%s", out)
+	}
+	if strings.Contains(out, "* v0.1.0 (active)") || !strings.Contains(out, "v0.1.0") {
+		t.Fatalf("expected v0.1.0 to be listed as inactive, got:\n%s", out)
+	}
+}

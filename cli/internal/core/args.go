@@ -29,6 +29,7 @@ var knownBoolFlags = map[string]bool{
 	"--dry-run":          true,
 	"--prod":             true,
 	"--include-template": true,
+	"--prerelease":       true,
 	"-v":                 true,
 	"--version":          true,
 	"-f":                 true,
