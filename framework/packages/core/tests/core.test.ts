@@ -111,15 +111,46 @@ describe('@dex/core config loader', () => {
 
 	it('provides typed define* config helpers', () => {
 		const router = defineRouterConfig({ pagesDir: 'web/pages' })
-		const server = defineServerConfig({ port: 7990 })
+		const server = defineServerConfig({ port: 7990, subdomains: { docs: '/docs' }, fonts: { sans: 'Inter' } })
 		const api = defineApiConfig({ prefix: '/api' })
-		const build = defineBuildConfig({ minify: true })
+		const build = defineBuildConfig({ minify: true, mode: 'spa', renderStrategy: 'ssg' })
 		const full = defineConfig({ router, server, api, build })
 
 		expect(full.router?.pagesDir).toBe('web/pages')
 		expect(full.server?.port).toBe(7990)
+		expect(full.server?.subdomains).toEqual({ docs: '/docs' })
 		expect(full.api?.prefix).toBe('/api')
 		expect(full.build?.minify).toBe(true)
+		expect(full.build?.renderStrategy).toBe('ssg')
+	})
+
+	it('hoists nested server.subdomains, server.fonts, build.mode, and build.renderStrategy', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`export default {
+				server: {
+					port: 8888,
+					subdomains: { blog: '/blog' },
+					fonts: { sans: 'Inter' },
+				},
+				build: {
+					mode: 'spa',
+					renderStrategy: 'ssg',
+					outDir: 'dist',
+				},
+			}\n`,
+			'utf8'
+		)
+
+		const cfg = await loadProjectConfig(dir)
+		expect(cfg.port).toBe(8888)
+		expect(cfg.subdomains).toEqual({ blog: '/blog' })
+		expect(cfg.fonts).toEqual({ sans: 'Inter' })
+		expect(cfg.mode).toBe('spa')
+		expect(cfg.renderStrategy).toBe('ssg')
+		expect(cfg.build?.outDir).toBe('dist')
 	})
 })
 

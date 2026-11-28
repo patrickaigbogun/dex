@@ -3,7 +3,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
 import { dexAssetsRoute, dexPrettyLogger, dexSpaFallback, findAvailablePort } from '@dex/server'
-import { loadProjectConfig, type DexCoreConfig } from './config'
+import { loadProjectConfig, normalizeConfig, type DexCoreConfig } from './config'
 import { runPluginHook } from './plugins'
 
 const API_ENTRY_CANDIDATES = [
@@ -62,7 +62,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 	const opts = normalizeProdServerArgs(rootDirOrOpts)
 	const resolved = resolveProdRoot(opts.rootDir)
 	const resolvedRoot = resolved.rootDir
-	const config = opts.config ?? (await loadProjectConfig(resolvedRoot))
+	const config = opts.config ? normalizeConfig(opts.config) : await loadProjectConfig(resolvedRoot)
 
 	let app: any = new Elysia().use(dexPrettyLogger())
 
@@ -116,7 +116,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 export async function startProdServer(rootDirOrOpts?: string | ProdServerOptions): Promise<any> {
 	const opts = normalizeProdServerArgs(rootDirOrOpts)
 	const resolved = resolveProdRoot(opts.rootDir)
-	const config = opts.config ?? (await loadProjectConfig(resolved.rootDir))
+	const config = opts.config ? normalizeConfig(opts.config) : await loadProjectConfig(resolved.rootDir)
 	const app = await createProdServer({ ...opts, config })
 
 	const basePort = Number(process.env.PORT ?? config.port ?? config.server?.port ?? 7990)

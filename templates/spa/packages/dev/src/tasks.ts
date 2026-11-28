@@ -354,6 +354,21 @@ async function loadDevProjectConfig(rootDir: string): Promise<Record<string, any
 	return {}
 }
 
+function resolveBuildOutDirRel(cfg: Record<string, any>): string {
+	const raw = typeof cfg?.build?.outDir === 'string' ? cfg.build.outDir.trim() : ''
+	const cleaned = raw.replace(/^\/+|\/+$/g, '')
+	return cleaned || 'build'
+}
+
+async function runOnGeneratePlugins(rootDir: string, cfg: Record<string, any>): Promise<void> {
+	const plugins = Array.isArray(cfg?.plugins) ? cfg.plugins : []
+	for (const plugin of plugins) {
+		if (typeof plugin?.onGenerate === 'function') {
+			await plugin.onGenerate({ rootDir })
+		}
+	}
+}
+
 function resolveCoreServerEntry(rootDir: string, filename: 'server-dev.ts' | 'server-prod.ts'): string {
 	const nodeModulesCandidate = path.join(rootDir, 'node_modules', '@dex', 'core', 'src', filename)
 	if (existsSync(nodeModulesCandidate)) {
@@ -508,7 +523,8 @@ async function ensureGeneratedClientEntry(rootDir: string, paths: ResolvedProjec
 			: `const GlobalLayout = undefined`
 
 	const cfg = await loadDevProjectConfig(rootDir)
-	const subdomains = cfg?.subdomains && typeof cfg.subdomains === 'object' ? cfg.subdomains : undefined
+	const rawSubdomains = cfg?.subdomains ?? cfg?.server?.subdomains
+	const subdomains = rawSubdomains && typeof rawSubdomains === 'object' ? rawSubdomains : undefined
 
 	const mountOpts = subdomains
 		? `{ routes, layouts, GlobalLayout, subdomains: ${JSON.stringify(subdomains)} }`
@@ -537,7 +553,8 @@ function stripDevReloadScript(html: string): string {
 }
 
 export async function dexPrepareBuild({ rootDir }: DexTaskOptions) {
-	const buildDir = path.join(rootDir, 'build')
+	const cfg = await loadDevProjectConfig(rootDir)
+	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(cfg))
 	await rm(buildDir, { recursive: true, force: true })
 	await mkdir(path.join(buildDir, 'assets'), { recursive: true })
 	const rawHtml = await readFile(path.join(rootDir, 'web/public/index.html'), 'utf8')
@@ -546,6 +563,9 @@ export async function dexPrepareBuild({ rootDir }: DexTaskOptions) {
 
 export async function dexBuildClient({ rootDir, defineArgs = [] }: DexTaskOptions) {
 	const paths = resolveProjectPaths(rootDir)
+	const cfg = await loadDevProjectConfig(rootDir)
+	const outDirRel = resolveBuildOutDirRel(cfg)
+	const resolvedDefineArgs = defineArgs && defineArgs.length > 0 ? defineArgs : getPublicEnvDefines(rootDir)
 	await ensureGeneratedClientEntry(rootDir, paths)
 
 	const proc = Bun.spawn(
@@ -560,12 +580,12 @@ export async function dexBuildClient({ rootDir, defineArgs = [] }: DexTaskOption
 			'esm',
 			'--minify',
 			'--outdir',
-			'build/assets',
+			path.posix.join(outDirRel, 'assets'),
 			'--entry-naming',
 			ENTRY_NAMING,
 			'--chunk-naming',
 			'chunks/[name]-[hash].[ext]',
-			...defineArgs,
+			...resolvedDefineArgs,
 		],
 		{ 
 			cwd: rootDir,
@@ -581,6 +601,10 @@ export async function dexBuildClient({ rootDir, defineArgs = [] }: DexTaskOption
 
 export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 	const paths = resolveProjectPaths(rootDir)
+	const cfg = await loadDevProjectConfig(rootDir)
+	const outDirRel = resolveBuildOutDirRel(cfg)
+	const buildDir = path.resolve(rootDir, outDirRel)
+	const resolvedDefineArgs = defineArgs && defineArgs.length > 0 ? defineArgs : getPublicEnvDefines(rootDir)
 	const hasPages = existsSync(path.join(rootDir, 'web', 'pages'))
 	const hasWebHtml = existsSync(path.join(rootDir, 'web', 'public', 'index.html'))
 	const hasStyles = existsSync(path.join(rootDir, 'web', 'styles', 'index.css'))
@@ -613,6 +637,7 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 		)
 		if ((await genProc.exited) !== 0) process.exit(1)
 	}
+	await runOnGeneratePlugins(rootDir, cfg)
 
 	if (paths.isLegacy || hasWebHtml) {
 		// 2. Prepare build directory
@@ -626,7 +651,7 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 		// 4. Build CSS
 		if (paths.isLegacy || hasStyles) {
 			const cssProc = Bun.spawn(
-				['bun', 'tailwindcss', '-i', 'web/styles/index.css', '-o', 'build/assets/styles.css', '--minify'],
+				['bun', 'tailwindcss', '-i', 'web/styles/index.css', '-o', path.posix.join(outDirRel, 'assets/styles.css'), '--minify'],
 				{ 
 					cwd: rootDir, 
 					stdout: 'inherit', 
@@ -638,15 +663,13 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 		}
 
 		// 5. Build client bundle
-		await dexBuildClient({ rootDir, defineArgs })
+		await dexBuildClient({ rootDir, defineArgs: resolvedDefineArgs })
 
-		// 5b. Cache-bust asset references in build/index.html and prerendered HTML files
-		const buildDir = path.join(rootDir, 'build')
+		// 5b. Cache-bust asset references in <outDir>/index.html and prerendered HTML files
 		const clientHash = await computeShortHash(path.join(buildDir, 'assets', 'client.js'))
 		const cssHash = await computeShortHash(path.join(buildDir, 'assets', 'styles.css'))
 		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash)
 	} else {
-		const buildDir = path.join(rootDir, 'build')
 		await rm(buildDir, { recursive: true, force: true })
 		await mkdir(buildDir, { recursive: true })
 	}
@@ -654,7 +677,7 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 	// 6. Build standalone server binary
 	const serverEntry = paths.isLegacy ? paths.serverProdEntry : await ensureGeneratedProdServerEntry(rootDir)
 	const srvProc = Bun.spawn(
-		['bun', 'build', '--compile', serverEntry, '--outfile', 'build/server'],
+		['bun', 'build', '--compile', serverEntry, '--outfile', path.posix.join(outDirRel, 'server')],
 		{ 
 			cwd: rootDir, 
 			stdout: 'inherit', 
@@ -702,6 +725,8 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 		const code = await proc.exited
 		if (code !== 0) process.exit(code)
 	}
+	const devCfg = await loadDevProjectConfig(rootDir)
+	await runOnGeneratePlugins(rootDir, devCfg)
 
 	if (paths.isLegacy || hasWebHtml) {
 		await ensureGeneratedClientEntry(rootDir, paths)
@@ -892,10 +917,13 @@ export type DexPrerenderOptions = DexTaskOptions & {
 
 export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 	const paths = resolveProjectPaths(rootDir)
-	const buildDir = path.join(rootDir, 'build')
+	const rawCfg: Record<string, any> = await loadDevProjectConfig(rootDir)
+	const cfg: DexConfig = {
+		renderStrategy: (rawCfg?.renderStrategy ?? rawCfg?.build?.renderStrategy) as RenderStrategy | undefined,
+		fonts: (rawCfg?.fonts ?? rawCfg?.server?.fonts) as DexFontsConfigLike | undefined,
+	}
+	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(rawCfg))
 	const ssgDir = path.join(buildDir, '__ssg')
-
-	const cfg: DexConfig = (await loadDevProjectConfig(rootDir)) as DexConfig
 	const appDefault = cfg.renderStrategy ?? 'spa'
 
 	if (appDefault !== 'ssg') {

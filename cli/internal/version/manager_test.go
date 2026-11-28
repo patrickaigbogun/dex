@@ -57,6 +57,21 @@ func TestCmdVersion(t *testing.T) {
 	if err != nil {
 		t.Errorf("CmdVersion with template failed: %v", err)
 	}
+
+	// test -f from nested subdirectory via FindProjectRoot
+	if err := os.MkdirAll(filepath.Join(tmpDir, "config", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "config", "core", "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedDir := filepath.Join(tmpDir, "web", "pages")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdVersion("v0.1.0", true, nestedDir); err != nil {
+		t.Errorf("CmdVersion -f from nested subdir failed: %v", err)
+	}
 }
 
 func TestVersionTagValidation(t *testing.T) {

@@ -418,11 +418,65 @@ badhash  ignored.tgz
 }
 
 func TestParseArgs_NewBoolFlags(t *testing.T) {
-	args := ParseArgs([]string{"sync", "--dry-run", "--include-template", "--tag", "v0.3.0"})
-	if !args.HasFlag("dry-run") || !args.HasFlag("include-template") {
-		t.Fatalf("expected dry-run and include-template bool flags")
+	args := ParseArgs([]string{"sync", "--dry-run", "--include-template", "--no-watch", "--tag=v0.3.0", "--repo=owner/repo"})
+	if !args.HasFlag("dry-run") || !args.HasFlag("include-template") || !args.HasFlag("no-watch") {
+		t.Fatalf("expected dry-run, include-template, and no-watch bool flags")
 	}
 	if args.GetFlag("tag") != "v0.3.0" {
 		t.Fatalf("expected tag=v0.3.0, got %q", args.GetFlag("tag"))
+	}
+	if args.GetFlag("repo") != "owner/repo" {
+		t.Fatalf("expected repo=owner/repo, got %q", args.GetFlag("repo"))
+	}
+}
+
+func TestLoadDexConfig_SplitConfigCore(t *testing.T) {
+	tmpDir := t.TempDir()
+	coreDir := filepath.Join(tmpDir, "config", "core")
+	if err := os.MkdirAll(coreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"index.ts": `import server from './server'
+import build from './build'
+import api from './api'
+export default { ...server, ...build, ...api }
+`,
+		"server.ts": `export default {
+	port: 8123,
+}
+`,
+		"build.ts": `export default {
+	mode: 'spa',
+	renderStrategy: 'ssg',
+	outDir: 'dist',
+}
+`,
+		"api.ts": `export default {
+	spec: 'https://api.example.com/openapi.yaml',
+	url: 'https://api.example.com',
+	outTs: '.dex/generated/api.ts',
+	prefix: '/v1',
+}
+`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(coreDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loc, err := FindProjectRoot(tmpDir)
+	if err != nil || loc == nil {
+		t.Fatalf("FindProjectRoot failed: loc=%+v err=%v", loc, err)
+	}
+	cfg, err := LoadDexConfig(loc)
+	if err != nil {
+		t.Fatalf("LoadDexConfig split config failed: %v", err)
+	}
+	if cfg.Port != 8123 || cfg.Mode != "spa" || cfg.RenderStrategy != "ssg" || cfg.BuildOutDir != "dist" ||
+		cfg.APISpec != "https://api.example.com/openapi.yaml" || cfg.APIURL != "https://api.example.com" ||
+		cfg.OutAPITs != ".dex/generated/api.ts" || cfg.APIPrefix != "/v1" {
+		t.Fatalf("unexpected split config: %+v", cfg)
 	}
 }

@@ -15,7 +15,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.5.0"
+var Version = "0.5.1"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -79,6 +79,7 @@ Template options:
 
 Start options:
   -p                         Production mode (NODE_ENV=production)
+  --no-watch                 Disable file watchers in dev mode
 
 Deploy options:
   --dry-run                  Prepare deployment artifacts without invoking provider CLI
@@ -310,14 +311,21 @@ func run(argv []string) error {
 			return err
 		}
 		if found == nil {
-			return errors.New("Not in a Dex project (missing dex.config.*)")
+			return errors.New("Not in a Dex project (missing config/core/index.* or dex.config.*)")
 		}
 		cfg, _ := core.LoadDexConfig(found)
 		port := 0
+		buildOutDir := ""
 		if cfg != nil {
 			port = cfg.Port
+			buildOutDir = cfg.BuildOutDir
 		}
-		return runner.CmdStart(found.Root, args.HasFlag("p"), port)
+		return runner.CmdStartWithOptions(found.Root, runner.StartOptions{
+			Prod:           args.HasFlag("p"),
+			ConfiguredPort: port,
+			NoWatch:        args.HasFlag("no-watch"),
+			BuildOutDir:    buildOutDir,
+		})
 
 	case "tag":
 		var kind string

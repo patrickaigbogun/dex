@@ -12,11 +12,12 @@ import (
 	"time"
 )
 
-// DexConfig represents the configuration loaded from dex.config.* or package.json#dex.
+// DexConfig represents the configuration loaded from config/core/*, dex.config.*, or package.json#dex.
 type DexConfig struct {
 	Mode            string            `json:"mode"`
 	Port            int               `json:"port"`
 	RenderStrategy  string            `json:"renderStrategy"`
+	BuildOutDir     string            `json:"outDir"`
 	PackageVersions map[string]string `json:"packageVersions"`
 	APISpec         string            `json:"apiSpec"`
 	APIURL          string            `json:"apiUrl"`
@@ -136,18 +137,97 @@ func FindProjectRoot(startDir string) (*ProjectLocation, error) {
 	}
 }
 
-// LoadDexConfig parses Dex configuration from JSON, package.json, or TS/JS config files.
+func mergeDexConfig(dst, src *DexConfig) {
+	if dst == nil || src == nil {
+		return
+	}
+	if dst.Mode == "" && src.Mode != "" {
+		dst.Mode = src.Mode
+	}
+	if dst.Port == 0 && src.Port != 0 {
+		dst.Port = src.Port
+	}
+	if dst.RenderStrategy == "" && src.RenderStrategy != "" {
+		dst.RenderStrategy = src.RenderStrategy
+	}
+	if dst.BuildOutDir == "" && src.BuildOutDir != "" {
+		dst.BuildOutDir = src.BuildOutDir
+	}
+	if dst.APISpec == "" && src.APISpec != "" {
+		dst.APISpec = src.APISpec
+	}
+	if dst.APIURL == "" && src.APIURL != "" {
+		dst.APIURL = src.APIURL
+	}
+	if dst.OutAPITs == "" && src.OutAPITs != "" {
+		dst.OutAPITs = src.OutAPITs
+	}
+	if dst.APIPrefix == "" && src.APIPrefix != "" {
+		dst.APIPrefix = src.APIPrefix
+	}
+}
+
+func isSplitCoreIndexConfig(loc *ProjectLocation) bool {
+	if loc == nil {
+		return false
+	}
+	cleanDir := filepath.Clean(filepath.Dir(loc.ConfigPath))
+	expectedDir := filepath.Clean(filepath.Join(loc.Root, "config", "core"))
+	if cleanDir != expectedDir {
+		return false
+	}
+	base := filepath.Base(loc.ConfigPath)
+	return strings.HasPrefix(base, "index.")
+}
+
+func parseConfigFile(filePath string, isAPIFile bool) (*DexConfig, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(filePath, ".json") {
+		var cfg DexConfig
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return nil, err
+		}
+		if isAPIFile {
+			var apiRaw struct {
+				Spec   string `json:"spec"`
+				URL    string `json:"url"`
+				OutTs  string `json:"outTs"`
+				Prefix string `json:"prefix"`
+			}
+			if json.Unmarshal(data, &apiRaw) == nil {
+				if cfg.APISpec == "" {
+					cfg.APISpec = apiRaw.Spec
+				}
+				if cfg.APIURL == "" {
+					cfg.APIURL = apiRaw.URL
+				}
+				if cfg.OutAPITs == "" {
+					cfg.OutAPITs = apiRaw.OutTs
+				}
+				if cfg.APIPrefix == "" {
+					cfg.APIPrefix = apiRaw.Prefix
+				}
+			}
+		}
+		return &cfg, nil
+	}
+	return parseJSConfig(string(data), isAPIFile), nil
+}
+
+// LoadDexConfig parses Dex configuration from JSON, package.json, split config/core/*, or TS/JS config files.
 func LoadDexConfig(loc *ProjectLocation) (*DexConfig, error) {
 	if loc == nil {
 		return nil, errors.New("project location is nil")
 	}
 
-	data, err := os.ReadFile(loc.ConfigPath)
-	if err != nil {
-		return nil, err
-	}
-
 	if filepath.Base(loc.ConfigPath) == "package.json" {
+		data, err := os.ReadFile(loc.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
 		var wrapper struct {
 			Dex *DexConfig `json:"dex"`
 		}
@@ -160,18 +240,39 @@ func LoadDexConfig(loc *ProjectLocation) (*DexConfig, error) {
 		return wrapper.Dex, nil
 	}
 
-	if strings.HasSuffix(loc.ConfigPath, ".json") {
-		var cfg DexConfig
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			return nil, err
-		}
-		return &cfg, nil
+	cfg, err := parseConfigFile(loc.ConfigPath, false)
+	if err != nil {
+		return nil, err
 	}
 
-	return parseJSConfig(string(data)), nil
+	if isSplitCoreIndexConfig(loc) {
+		coreDir := filepath.Dir(loc.ConfigPath)
+		siblings := []struct {
+			name  string
+			isAPI bool
+		}{
+			{"server", false},
+			{"build", false},
+			{"api", true},
+			{"router", false},
+		}
+		for _, sib := range siblings {
+			for _, ext := range []string{".ts", ".js", ".mjs", ".json"} {
+				p := filepath.Join(coreDir, sib.name+ext)
+				if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+					if sibCfg, parseErr := parseConfigFile(p, sib.isAPI); parseErr == nil {
+						mergeDexConfig(cfg, sibCfg)
+					}
+					break
+				}
+			}
+		}
+	}
+
+	return cfg, nil
 }
 
-func parseJSConfig(src string) *DexConfig {
+func parseJSConfig(src string, isAPIFile bool) *DexConfig {
 	// Drop full-line comments so commented-out properties are ignored without
 	// disturbing URLs containing "//" inside string literals.
 	lines := strings.Split(src, "\n")
@@ -188,10 +289,26 @@ func parseJSConfig(src string) *DexConfig {
 	cfg := &DexConfig{
 		Mode:           extractJSStringField(cleaned, "mode"),
 		RenderStrategy: extractJSStringField(cleaned, "renderStrategy"),
+		BuildOutDir:    extractJSStringField(cleaned, "outDir"),
 		APISpec:        extractJSStringField(cleaned, "apiSpec"),
 		APIURL:         extractJSStringField(cleaned, "apiUrl"),
 		OutAPITs:       extractJSStringField(cleaned, "outApiTs"),
 		APIPrefix:      extractJSStringField(cleaned, "apiPrefix"),
+	}
+
+	if isAPIFile {
+		if cfg.APISpec == "" {
+			cfg.APISpec = extractJSStringField(cleaned, "spec")
+		}
+		if cfg.APIURL == "" {
+			cfg.APIURL = extractJSStringField(cleaned, "url")
+		}
+		if cfg.OutAPITs == "" {
+			cfg.OutAPITs = extractJSStringField(cleaned, "outTs")
+		}
+		if cfg.APIPrefix == "" {
+			cfg.APIPrefix = extractJSStringField(cleaned, "prefix")
+		}
 	}
 
 	if portStr := extractJSNumberField(cleaned, "port"); portStr != "" {

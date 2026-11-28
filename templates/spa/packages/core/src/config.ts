@@ -19,6 +19,8 @@ export type DexServerConfig = {
 	allowedHosts?: string[]
 	watchFiles?: string[]
 	watchDirs?: string[]
+	subdomains?: Record<string, string>
+	fonts?: Record<string, any>
 }
 
 export type DexApiConfig = {
@@ -33,6 +35,8 @@ export type DexApiConfig = {
 }
 
 export type DexBuildConfig = {
+	mode?: string
+	renderStrategy?: DexRenderStrategy
 	outDir?: string
 	target?: string
 	minify?: boolean
@@ -113,8 +117,15 @@ export function defineBuildConfig(config: DexBuildConfig): DexBuildConfig {
 	return config
 }
 
-function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
+/**
+ * Normalize flat and nested Dex configuration fields into a consistent shape.
+ */
+export function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
+	const mode = raw.mode ?? raw.build?.mode
+	const renderStrategy = raw.renderStrategy ?? raw.build?.renderStrategy
 	const port = raw.port ?? raw.server?.port
+	const subdomains = raw.subdomains ?? raw.server?.subdomains
+	const fonts = raw.fonts ?? raw.server?.fonts
 	const pagesDir = raw.pagesDir ?? raw.router?.pagesDir
 	const layoutsDir = raw.layoutsDir ?? raw.router?.layoutsDir
 	const outRoutesTs = raw.outRoutesTs ?? raw.router?.outRoutesTs
@@ -143,6 +154,8 @@ function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
 		...(port !== undefined ? { port } : {}),
 		...(watchFiles !== undefined ? { watchFiles } : {}),
 		...(watchDirs !== undefined ? { watchDirs } : {}),
+		...(subdomains !== undefined ? { subdomains } : {}),
+		...(fonts !== undefined ? { fonts } : {}),
 	}
 
 	const api: DexApiConfig = {
@@ -155,11 +168,17 @@ function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
 
 	const build: DexBuildConfig = {
 		...raw.build,
+		...(mode !== undefined ? { mode } : {}),
+		...(renderStrategy !== undefined ? { renderStrategy } : {}),
 	}
 
 	return {
 		...raw,
+		...(mode !== undefined ? { mode } : {}),
+		...(renderStrategy !== undefined ? { renderStrategy } : {}),
 		...(port !== undefined ? { port } : {}),
+		...(subdomains !== undefined ? { subdomains } : {}),
+		...(fonts !== undefined ? { fonts } : {}),
 		...(pagesDir !== undefined ? { pagesDir } : {}),
 		...(layoutsDir !== undefined ? { layoutsDir } : {}),
 		...(outRoutesTs !== undefined ? { outRoutesTs } : {}),

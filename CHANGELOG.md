@@ -2,6 +2,14 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.1] - 2026-11-28
+
+### Core, Build & CLI Foundations
+- **Go CLI split config & flag parsing**: `LoadDexConfig` now parses and merges sibling `config/core/{server,build,api,router}.{ts,js,mjs,json}` files (including `spec`/`url`/`outTs`/`prefix` and `outDir`), and `ParseArgs` supports `--flag=value` syntax and `--no-watch`.
+- **`@dex/core` config normalization & SSG hydration**: Exported `normalizeConfig` with hoisting for `server.subdomains`, `server.fonts`, `build.mode`, and `build.renderStrategy`; normalized raw config passed to `createProdServer` / `startProdServer`; updated `mountApp` in `@dex/core/web` to use `hydrateRoot` when `#root` already contains prerendered SSG markup.
+- **`@dex/dev` build correctness**: `dexBuild` and `dexBuildClient` now inline `PUBLIC_*` / `NEXT_PUBLIC_*` / `VITE_*` env vars by default, honor `config.build.outDir` across prepare/prerender/CSS/client/server outputs, and invoke `DexPlugin.onGenerate` in both dev and build.
+- **CLI command fixes**: `dex start` now forwards `--no-watch` (`DEX_NO_WATCH=1`), port from `config/core/server.*`, and custom `build.outDir`; `dex --version -f` resolves the project root via `FindProjectRoot` from nested subdirectories; `dex tag` reports accurately when no `origin` remote exists.
+
 ## [v0.5.0] - 2026-11-25
 
 ### `@dex/core` & Config-as-Composition

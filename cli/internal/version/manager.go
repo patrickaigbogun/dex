@@ -181,7 +181,11 @@ func CmdVersion(cliVersion string, showTemplate bool, cwd string) error {
 	fmt.Printf("dex %s\n", cleanVer)
 
 	if showTemplate {
-		metaPath := filepath.Join(cwd, ".dex", "metadata.json")
+		projectRoot := cwd
+		if loc, findErr := core.FindProjectRoot(cwd); findErr == nil && loc != nil {
+			projectRoot = loc.Root
+		}
+		metaPath := filepath.Join(projectRoot, ".dex", "metadata.json")
 		data, err := os.ReadFile(metaPath)
 		if err != nil {
 			return fmt.Errorf("not in a scaffolded project (missing .dex/metadata.json)")
@@ -529,7 +533,8 @@ func CmdTag(kind string, cwd string) error {
 		return fmt.Errorf("failed to create git tag %s: %v (%s)", nextTag, err, string(tagOut))
 	}
 
-	// Push tag (only if remote origin exists, otherwise skip or handle error in test)
+	// Push tag (only if remote origin exists)
+	pushed := false
 	cmdRemote := exec.Command("git", "remote", "get-url", "origin")
 	cmdRemote.Dir = cwd
 	if _, err := cmdRemote.CombinedOutput(); err == nil {
@@ -538,8 +543,13 @@ func CmdTag(kind string, cwd string) error {
 		if pushOut, err := cmdPush.CombinedOutput(); err != nil {
 			return fmt.Errorf("failed to push git tag %s: %v (%s)", nextTag, err, string(pushOut))
 		}
+		pushed = true
 	}
 
-	fmt.Printf("Successfully tagged and pushed %s ✓\n", nextTag)
+	if pushed {
+		fmt.Printf("Successfully tagged and pushed %s ✓\n", nextTag)
+	} else {
+		fmt.Printf("Successfully tagged %s (no origin remote; not pushed) ✓\n", nextTag)
+	}
 	return nil
 }

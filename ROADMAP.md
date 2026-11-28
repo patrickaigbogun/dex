@@ -137,11 +137,11 @@
 > Patches are ordered by dependency and minimal merge conflict — shipped one at a time.
 
 ### v0.5.1 — Core, Build & CLI Foundations
-- [ ] Go CLI split `config/core/*.ts` loading (`LoadDexConfig`) & `--flag=value` parsing (`ParseArgs`)
-- [ ] `@dex/core` `normalizeConfig` hoisting (`subdomains`, `fonts`, `mode`, `renderStrategy`) + consistent normalization across dev/prod/prerender
-- [ ] `@dex/dev` production build fixes: inline `PUBLIC_*` env vars in `dexBuild`, honor `build.outDir`, invoke `DexPlugin.onGenerate`
-- [ ] SSG `hydrateRoot` in `@dex/core/web` `mountApp` (avoid wiping prerendered DOM)
-- [ ] CLI fixes: `dex start --no-watch` + port forwarding, `dex --version -f` walking up via `FindProjectRoot`, accurate `dex tag` output when no `origin` remote exists
+- [x] Go CLI split `config/core/*.ts` loading (`LoadDexConfig`) & `--flag=value` parsing (`ParseArgs`)
+- [x] `@dex/core` `normalizeConfig` hoisting (`subdomains`, `fonts`, `mode`, `renderStrategy`) + consistent normalization across dev/prod/prerender
+- [x] `@dex/dev` production build fixes: inline `PUBLIC_*` env vars in `dexBuild`, honor `build.outDir`, invoke `DexPlugin.onGenerate`
+- [x] SSG `hydrateRoot` in `@dex/core/web` `mountApp` (avoid wiping prerendered DOM)
+- [x] CLI fixes: `dex start --no-watch` + port forwarding, `dex --version -f` walking up via `FindProjectRoot`, accurate `dex tag` output when no `origin` remote exists
 
 ### v0.5.2 — Router & App QoL
 Ordered internally by dependency:

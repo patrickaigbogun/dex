@@ -127,3 +127,63 @@ func TestCmdBuildAndStart_DexCore(t *testing.T) {
 		t.Fatalf("expected @dex/core/dev invocation, got %q", string(out))
 	}
 }
+
+func TestCmdStartWithOptions_NoWatchAndCustomOutDir(t *testing.T) {
+	tmpBin := t.TempDir()
+	envLog := filepath.Join(tmpBin, "env.log")
+	fakeBun := filepath.Join(tmpBin, "bun")
+	script := "#!/bin/sh\nprintf 'DEX_NO_WATCH=%s\\nPORT=%s\\n' \"$DEX_NO_WATCH\" \"$PORT\" > \"" + envLog + "\"\n"
+	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmpBin)
+	t.Setenv("PORT", "")
+
+	projectDir := t.TempDir()
+	coreSrcDir := filepath.Join(projectDir, "packages", "core", "src")
+	if err := os.MkdirAll(coreSrcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coreSrcDir, "dev.ts"), []byte("export async function runDev() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CmdStartWithOptions(projectDir, StartOptions{
+		Prod:           false,
+		ConfiguredPort: 8123,
+		NoWatch:        true,
+	}); err != nil {
+		t.Fatalf("CmdStartWithOptions dev failed: %v", err)
+	}
+	out, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "DEX_NO_WATCH=1") || !strings.Contains(string(out), "PORT=8123") {
+		t.Fatalf("expected DEX_NO_WATCH=1 and PORT=8123, got %q", string(out))
+	}
+
+	// Production mode with custom outDir
+	distDir := filepath.Join(projectDir, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prodLog := filepath.Join(tmpBin, "prod.log")
+	fakeSrv := filepath.Join(distDir, "server")
+	if err := os.WriteFile(fakeSrv, []byte("#!/bin/sh\nprintf 'NODE_ENV=%s\\n' \"$NODE_ENV\" > \""+prodLog+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdStartWithOptions(projectDir, StartOptions{
+		Prod:        true,
+		BuildOutDir: "dist",
+	}); err != nil {
+		t.Fatalf("CmdStartWithOptions prod failed: %v", err)
+	}
+	prodOut, err := os.ReadFile(prodLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prodOut), "NODE_ENV=production") {
+		t.Fatalf("expected NODE_ENV=production from custom dist/server, got %q", string(prodOut))
+	}
+}

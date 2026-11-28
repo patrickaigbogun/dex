@@ -180,26 +180,50 @@ func CmdBuild(projectRoot string) error {
 	return RunCommand("bun", []string{"run", "build"}, projectRoot, nil)
 }
 
+// StartOptions configures `dex start` execution.
+type StartOptions struct {
+	Prod           bool
+	ConfiguredPort int
+	NoWatch        bool
+	BuildOutDir    string
+}
+
 // CmdStart starts the app in production or development mode.
 func CmdStart(projectRoot string, prod bool, configuredPort int) error {
+	return CmdStartWithOptions(projectRoot, StartOptions{
+		Prod:           prod,
+		ConfiguredPort: configuredPort,
+	})
+}
+
+// CmdStartWithOptions starts the app in production or development mode with extended options.
+func CmdStartWithOptions(projectRoot string, opts StartOptions) error {
 	extraEnv := make(map[string]string)
-	if prod {
+	if opts.Prod {
 		extraEnv["NODE_ENV"] = "production"
 	}
-	if os.Getenv("PORT") == "" && configuredPort > 0 {
-		extraEnv["PORT"] = strconv.Itoa(configuredPort)
+	if opts.NoWatch {
+		extraEnv["DEX_NO_WATCH"] = "1"
+	}
+	if os.Getenv("PORT") == "" && opts.ConfiguredPort > 0 {
+		extraEnv["PORT"] = strconv.Itoa(opts.ConfiguredPort)
 	}
 
-	if prod {
+	outDir := strings.TrimSpace(opts.BuildOutDir)
+	if outDir == "" {
+		outDir = "build"
+	}
+
+	if opts.Prod {
 		if runtime.GOOS == "windows" {
-			serverExe := filepath.Join(projectRoot, "build", "server.exe")
+			serverExe := filepath.Join(projectRoot, outDir, "server.exe")
 			if fileExists(serverExe) {
 				return RunCommand(serverExe, nil, projectRoot, extraEnv)
 			}
 		}
-		serverBin := filepath.Join(projectRoot, "build", "server")
+		serverBin := filepath.Join(projectRoot, outDir, "server")
 		if fileExists(serverBin) {
-			return RunCommand("./build/server", nil, projectRoot, extraEnv)
+			return RunCommand(serverBin, nil, projectRoot, extraEnv)
 		}
 		return RunCommand("bun", []string{"run", "start"}, projectRoot, extraEnv)
 	}

@@ -21,6 +21,7 @@ type ParsedArgs struct {
 var knownBoolFlags = map[string]bool{
 	"--no-install":       true,
 	"--no-cache":         true,
+	"--no-watch":         true,
 	"--fresh":            true,
 	"--all":              true,
 	"--force":            true,
@@ -55,6 +56,16 @@ func ParseArgs(argv []string) ParsedArgs {
 		a := argv[i]
 		if !strings.HasPrefix(a, "-") {
 			parsed.Positional = append(parsed.Positional, a)
+			continue
+		}
+
+		if eqIdx := strings.IndexByte(a, '='); eqIdx > 1 {
+			key := stripLeadingHyphens(a[:eqIdx])
+			val := a[eqIdx+1:]
+			parsed.Flags[key] = val
+			if val == "true" {
+				parsed.BoolFlags[key] = true
+			}
 			continue
 		}
 
