@@ -127,7 +127,8 @@
 - [x] **Server Rendering & Caching — v0.5.6** — Full support for Server-Side Rendering, Incremental Static Regeneration, and Partial Prerendering.
 
 ### Up Next
-- [ ] **Full-Stack Adapters — v0.5.7** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
+- [ ] **Error Handling & Stability — v0.5.7** — Reviewed unnecessary fallbacks across the framework and CLI in favor of explicit error handling.
+- [ ] **Full-Stack Adapters — v0.5.8** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 
 ---
 
