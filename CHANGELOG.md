@@ -4,35 +4,49 @@ All notable changes to the Dex framework, packages, templates, and CLI are docum
 
 ## [v0.5.4] - 2026-11-28
 
-### CLI Hardening, GitHub Release Channels & Performance
-- **Native GitHub Releases channels (`latest` vs `--prerelease`)**: Added `GetLatestPrereleaseTag` and `ResolveReleaseTag`, wired `--prerelease` into `dex scaffold`, `dex install`, `dex sync`, and `dex update`, and persisted `"channel"` in `.dex/metadata.json`.
-- **Removed obsolete `mpa` mode**: Dropped the `spa`/`mpa` prompt in `dex scaffold` and `- mpa` from `dex template list`.
-- **`dex install` & `dex sync` fixes**: Fixed `lib/api.ts` scaffold import (`../.dex/generated/api`), scaffolded missing `web/styles/index.css`, wired `addWorkspaceDeps: true` in `dex sync`, and verified `SHA256SUMS` on GitHub template tarballs in `dex scaffold`.
-- **Atomic symlink swap & performance**: Made `SetActiveDexVersion` symlink updates atomic on Unix (and returned errors on Windows instead of swallowing them); added shared `http.Transport`, single `GitHubRelease` fetch per command, and bounded concurrent package downloads (race-tested with `go test -race`).
+### Added
+- Native GitHub release channel support with `--prerelease` across `dex scaffold`, `dex install`, `dex sync`, and `dex update`, defaulting to `latest` and persisting the selected channel per project.
+- Checksum verification for downloaded template archives during `dex scaffold`.
+
+### Changed
+- Removed the obsolete `mpa` template mode from `dex scaffold` and `dex template list`.
+- Improved package install and sync speed with connection reuse, a single release lookup per command, and concurrent package downloads.
+- Made CLI version switching atomic on Unix and surfaced filesystem errors clearly on Windows.
+
+### Fixed
+- Fixed `dex install` to generate valid API client imports and scaffold missing stylesheet files.
+- Fixed `dex sync` to automatically add newly enabled packages to project dependencies.
 
 ## [v0.5.3] - 2026-11-28
 
-### `dex deploy` Honesty & Working Provider Configs
-- Fixed generated `Dockerfile` for `v0.5` `config/core/` projects (removed broken `dex.config.*` copy) and pinned `ARG DEX_VERSION=v0.5.1`.
-- Updated `railway` and `render` providers to also generate `Dockerfile` and `.dockerignore` alongside `railway.toml` / `render.yaml`.
-- Removed the broken `/.netlify/functions/api/:splat` redirect from `netlify.toml`, clarified static/SPA mode in `netlify.toml` and `wrangler.toml`, and updated `dex deploy` CLI output to state honestly when config files were prepared without deploying.
+### Changed
+- Updated `dex deploy` output to clearly distinguish between providers that deploy directly and providers that prepare configuration files.
+
+### Fixed
+- Updated generated Dockerfiles to work with the `v0.5` configuration layout and pinned the Dex CLI version.
+- Added Dockerfile generation for Railway and Render deployments.
+- Removed the unused Netlify Functions API redirect from generated Netlify configs and clarified static SPA configuration for Netlify and Cloudflare.
 
 ## [v0.5.2] - 2026-11-28
 
-### Router & App QoL
-- Added `<Redirect to="..." replace={true} />` and active `<Link>` state (`activeClassName`, `exact`, `data-active="true"`, `aria-current="page"`).
-- Added scroll restoration in `<FileRouter>` (scroll-to-top on forward nav, `#hash` target scrolling, `scroll: false` opt-out, and Back/Forward position restoration on `popstate`).
-- Added dynamic `<Head />`, `useHead()`, and expanded `applyMetadata()` for `<title>`, description, OpenGraph, and Twitter Card tags with unsafe URL blocking.
-- Auto-wired `web/loading.tsx`, `web/error.tsx`, and `web/not-found.tsx` in `ensureGeneratedClientEntry` → `mountApp` → `<FileRouter>`, with a 150ms no-flash loading delay and polished default fallbacks.
-- Added dev-mode error overlay in `RouterErrorBoundary` (displays error name, message, `<pre><code>` stack trace, and reset button in dev; hides internals in production).
+### Added
+- Declarative `<Redirect />` component and active state attributes on `<Link>`.
+- Automatic scroll restoration on navigation, including scroll-to-top, `#hash` anchor scrolling, opt-out support, and Back/Forward position restoration.
+- Dynamic `<Head />` component and `useHead` hook for updating page titles, descriptions, OpenGraph, and Twitter Card metadata on client navigation.
+- Automatic discovery for custom loading, error, and not-found UI conventions, paired with a brief delay to prevent loading flashes on fast transitions.
+- Development error overlay showing error details and stack traces while keeping production error screens generic.
 
 ## [v0.5.1] - 2026-11-28
 
-### Core, Build & CLI Foundations
-- **Go CLI split config & flag parsing**: `LoadDexConfig` now parses and merges sibling `config/core/{server,build,api,router}.{ts,js,mjs,json}` files (including `spec`/`url`/`outTs`/`prefix` and `outDir`), and `ParseArgs` supports `--flag=value` syntax and `--no-watch`.
-- **`@dex/core` config normalization & SSG hydration**: Exported `normalizeConfig` with hoisting for `server.subdomains`, `server.fonts`, `build.mode`, and `build.renderStrategy`; normalized raw config passed to `createProdServer` / `startProdServer`; updated `mountApp` in `@dex/core/web` to use `hydrateRoot` when `#root` already contains prerendered SSG markup.
-- **`@dex/dev` build correctness**: `dexBuild` and `dexBuildClient` now inline `PUBLIC_*` / `NEXT_PUBLIC_*` / `VITE_*` env vars by default, honor `config.build.outDir` across prepare/prerender/CSS/client/server outputs, and invoke `DexPlugin.onGenerate` in both dev and build.
-- **CLI command fixes**: `dex start` now forwards `--no-watch` (`DEX_NO_WATCH=1`), port from `config/core/server.*`, and custom `build.outDir`; `dex --version -f` resolves the project root via `FindProjectRoot` from nested subdirectories; `dex tag` reports accurately when no `origin` remote exists.
+### Added
+- Support for `--flag=value` syntax and `--no-watch` forwarding in the CLI.
+- Automatic SSG hydration in client mounting when prerendered markup is already present.
+
+### Fixed
+- Fixed CLI configuration loading to read split configuration files alongside the index file.
+- Fixed production builds to inline public environment variables, respect custom build output directories, and invoke `onGenerate` plugin hooks.
+- Fixed nested server and build configuration options so they normalize consistently across dev, production, and prerendering.
+- Fixed `dex --version -f` to locate the project root from nested subdirectories, and fixed `dex tag` output when no `origin` remote is configured.
 
 ## [v0.5.0] - 2026-11-25
 
