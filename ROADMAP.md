@@ -118,16 +118,16 @@
 
 > **Goal:** Complete the core full-stack feature set before moving to `v0.6`.
 
-### Shipped in v0.5.1 – v0.5.6
+### Shipped in v0.5.1 – v0.5.7
 - [x] **Configuration & Build Pipeline — v0.5.1** — Full support for split configuration across the CLI and runtime, custom build output directories, automatic public environment variable injection in production builds, and seamless SSG hydration.
 - [x] **Navigation, UI Conventions & Error Handling — v0.5.2** — Built-in loading, error, and not-found page conventions, active link states, declarative redirects, dynamic head metadata, automatic scroll restoration, and a development error overlay.
 - [x] **Deployment Providers — v0.5.3** — Updated Docker, Railway, Render, Netlify, and Cloudflare deployment configurations for the `v0.5` project layout.
 - [x] **CLI Release Channels & Speed — v0.5.4** — Support for `latest` and `prerelease` GitHub release channels, faster concurrent package downloads, atomic version switching, and streamlined scaffolding.
 - [x] **Template Refresh — v0.5.5** — Updated all curated starter templates to the `v0.5` modular configuration layout and aligned rendering strategy options with supported modes.
 - [x] **Server Rendering & Caching — v0.5.6** — Full support for Server-Side Rendering, Incremental Static Regeneration, and Partial Prerendering.
+- [x] **Error Handling & Stability — v0.5.7** — Replaced silent fallbacks across the framework and CLI with explicit error reporting, moved Partial Prerendering and client routing onto native React 19 APIs, and retired the legacy TypeScript CLI.
 
 ### Up Next
-- [ ] **Error Handling & Stability — v0.5.7** — Reviewed unnecessary fallbacks across the framework and CLI in favor of explicit error handling.
 - [ ] **Full-Stack Adapters — v0.5.8** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 
 ---

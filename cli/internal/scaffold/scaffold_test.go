@@ -66,6 +66,7 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 	// Pre-populate cached packages so no network access is needed
 	pkgRepo := "testowner/dex"
 	pkgTag := "v0.1.0"
+	sums := make(map[string]string)
 	for _, pkg := range core.DefaultPackages {
 		asset := "dex-package-" + pkg + ".tgz"
 		dest := core.CachePathForTemplate(pkgRepo, pkgTag, asset)
@@ -79,6 +80,14 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 		if err := os.WriteFile(dest, tgz, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		sum := sha256.Sum256(tgz)
+		sums[asset] = hex.EncodeToString(sum[:])
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
 	}
 
 	projectDir := filepath.Join(tmpDir, "my-app")
@@ -159,6 +168,7 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 
 	pkgRepo := "testowner/dex"
 	pkgTag := "v0.2.0"
+	sums := make(map[string]string)
 	for _, pkg := range core.DefaultPackages {
 		asset := "dex-package-" + pkg + ".tgz"
 		dest := core.CachePathForTemplate(pkgRepo, pkgTag, asset)
@@ -171,6 +181,14 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 		if err := os.WriteFile(dest, tgz, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		sum := sha256.Sum256(tgz)
+		sums[asset] = hex.EncodeToString(sum[:])
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
 	}
 
 	projectDir := filepath.Join(tmpDir, "spa-app")
@@ -846,5 +864,57 @@ func TestCmdScaffold_TemplateSHA256MismatchAndPrereleaseSync(t *testing.T) {
 	meta, err = core.GetTemplateMetadata(goodDir)
 	if err != nil || meta == nil || meta.Version != "v0.6.0-rc.1" || meta.Channel != "prerelease" {
 		t.Fatalf("expected metadata updated to v0.6.0-rc.1 on prerelease channel, got %+v err=%v", meta, err)
+	}
+}
+
+func TestUpdateProjectPackageJSON_MalformedDoesNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	pkgPath := filepath.Join(dir, "package.json")
+	malformed := `{ "name": "broken", `
+	if err := os.WriteFile(pkgPath, []byte(malformed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := updateProjectPackageJSON(dir, []string{"core"}, map[string]string{"@dex/core": "0.5.7"}, true)
+	if err == nil {
+		t.Fatalf("expected error for malformed package.json, got nil")
+	}
+
+	got, readErr := os.ReadFile(pkgPath)
+	if readErr != nil {
+		t.Fatalf("failed to read package.json after error: %v", readErr)
+	}
+	if string(got) != malformed {
+		t.Fatalf("malformed package.json was overwritten! got %q, want %q", string(got), malformed)
+	}
+
+	// "null" JSON must also fail instead of silently overwriting with defaults.
+	if err := os.WriteFile(pkgPath, []byte("null\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateProjectPackageJSON(dir, []string{"core"}, map[string]string{"@dex/core": "0.5.7"}, true); err == nil {
+		t.Fatalf("expected error for null package.json, got nil")
+	}
+	gotNull, readErr := os.ReadFile(pkgPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(gotNull) != "null\n" {
+		t.Fatalf("null package.json was overwritten! got %q", string(gotNull))
+	}
+
+	// setPackageName must also return an error on malformed JSON without overwriting.
+	if err := os.WriteFile(pkgPath, []byte(malformed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := setPackageName(dir); err == nil {
+		t.Fatalf("expected setPackageName to return error for malformed package.json")
+	}
+	gotAfterSet, readErr := os.ReadFile(pkgPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(gotAfterSet) != malformed {
+		t.Fatalf("setPackageName overwrote malformed package.json! got %q, want %q", string(gotAfterSet), malformed)
 	}
 }

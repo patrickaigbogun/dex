@@ -50,6 +50,8 @@ type TemplateDiff struct {
 var (
 	// GitHubAPIBaseURL is the base URL for GitHub API requests (overridable in tests).
 	GitHubAPIBaseURL = "https://api.github.com"
+	// GitHubWebBaseURL is the base URL for GitHub web/release download requests (overridable in tests).
+	GitHubWebBaseURL = "https://github.com"
 
 	repoFormatRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
 	tagFormatRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -338,13 +340,14 @@ func ParseSHA256Sums(content string) map[string]string {
 }
 
 // FetchReleaseSHA256Sums downloads and parses SHA256SUMS for a release tag.
-// Returns (nil, nil) on 404 so older releases without SHA256SUMS still work cleanly.
+// Returns an error if SHA256SUMS is missing (404) or cannot be fetched.
 func FetchReleaseSHA256Sums(repo, tag string) (map[string]string, error) {
 	if err := ValidateTag(tag); err != nil {
 		return nil, err
 	}
 	escapedTag := url.PathEscape(tag)
-	reqURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/SHA256SUMS", repo, escapedTag)
+	base := strings.TrimRight(GitHubWebBaseURL, "/")
+	reqURL := fmt.Sprintf("%s/%s/releases/download/%s/SHA256SUMS", base, repo, escapedTag)
 
 	resp, err := doRequestWithTimeout(reqURL, nil)
 	if err != nil {
@@ -353,7 +356,7 @@ func FetchReleaseSHA256Sums(repo, tag string) (map[string]string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, fmt.Errorf("release %s@%s is missing SHA256SUMS (HTTP 404): checksum verification is required", repo, tag)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("failed to fetch SHA256SUMS (%d): %s", resp.StatusCode, reqURL)

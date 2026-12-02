@@ -153,8 +153,13 @@ async function resolveAppName(rootDir: string): Promise<string> {
 			if (typeof pkg?.name === 'string' && pkg.name.trim()) {
 				rawName = pkg.name.trim()
 			}
-		} catch {
-			// ignore
+		} catch (err) {
+			const cause = err instanceof Error ? err.message : String(err)
+			throw new Error(
+				`Failed to parse package.json at ${pkgPath}: ${cause}\n` +
+					`Fix: Ensure package.json contains valid JSON.`,
+				{ cause: err }
+			)
 		}
 	}
 	const sanitized = rawName

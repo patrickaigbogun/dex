@@ -480,3 +480,37 @@ export default { ...server, ...build, ...api }
 		t.Fatalf("unexpected split config: %+v", cfg)
 	}
 }
+
+func TestFetchReleaseSHA256Sums_MissingReturnsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/dex/releases/download/v0.5.7/SHA256SUMS":
+			http.NotFound(w, r)
+		case "/owner/dex/releases/download/v0.5.8/SHA256SUMS":
+			_, _ = w.Write([]byte("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90  dex-template-spa.tgz\n"))
+		default:
+			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	origWebBase := GitHubWebBaseURL
+	GitHubWebBaseURL = srv.URL
+	t.Cleanup(func() { GitHubWebBaseURL = origWebBase })
+
+	sums, err := FetchReleaseSHA256Sums("owner/dex", "v0.5.7")
+	if err == nil {
+		t.Fatalf("expected error on HTTP 404, got nil (sums=%v)", sums)
+	}
+	if !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "SHA256SUMS") {
+		t.Fatalf("expected 404 SHA256SUMS error, got: %v", err)
+	}
+
+	okSums, err := FetchReleaseSHA256Sums("owner/dex", "v0.5.8")
+	if err != nil {
+		t.Fatalf("expected valid SHA256SUMS fetch to succeed, got %v", err)
+	}
+	if okSums["dex-template-spa.tgz"] != "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" {
+		t.Fatalf("unexpected parsed sums: %v", okSums)
+	}
+}

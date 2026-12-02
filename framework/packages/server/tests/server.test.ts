@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import {
 	buildGoogleFontsUrl,
 	dexAssetsRoute,
+	dexDevReloadRouter,
 	dexSpaFallback,
 	generateFontThemeCss,
 	injectGoogleFonts,
@@ -267,6 +268,87 @@ describe('dexSpaFallback', () => {
 		)
 		expect(resTrusted.status).toBe(308)
 		expect(resTrusted.headers.get('location')).toBe('https://blog.proxy.example.com/post')
+	})
+
+	it('resolveHead throws loudly in dev and logs console.error while serving HTML in production', async () => {
+		const headErrApp = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath: indexPath,
+				resolveHead: async () => {
+					throw new Error('OG lookup failed')
+				},
+			})
+		)
+
+		const prevEnv = process.env.NODE_ENV
+		const origConsoleError = console.error
+		try {
+			process.env.NODE_ENV = 'development'
+			const devRes = await headErrApp.handle(
+				new Request('http://localhost/post/1', {
+					headers: { accept: 'text/html' },
+				})
+			)
+			expect(devRes.status).toBe(500)
+			expect(await devRes.text()).toContain('OG lookup failed')
+
+			const logged: unknown[][] = []
+			console.error = (...args: unknown[]) => {
+				logged.push(args)
+			}
+			process.env.NODE_ENV = 'production'
+			const prodRes = await headErrApp.handle(
+				new Request('http://localhost/post/1', {
+					headers: { accept: 'text/html' },
+				})
+			)
+			expect(prodRes.status).toBe(200)
+			expect(await prodRes.text()).toContain('<div id="root"></div>')
+			expect(logged.length).toBe(1)
+			expect(String(logged[0]![0])).toContain('dexSpaFallback resolveHead failed:')
+		} finally {
+			process.env.NODE_ENV = prevEnv
+			console.error = origConsoleError
+		}
+	})
+
+	it('returns 404 for /__dex/data when loadRouteData is omitted', async () => {
+		const res = await app.handle(
+			new Request('http://localhost/__dex/data?path=/dashboard', {
+				headers: { accept: 'application/json' },
+			})
+		)
+		expect(res.status).toBe(404)
+	})
+})
+
+describe('dexDevReloadRouter', () => {
+	it('handles missing watch paths cleanly and streams SSE in dev vs 404 in prod', async () => {
+		const prevEnv = process.env.NODE_ENV
+		try {
+			process.env.NODE_ENV = 'development'
+			const devApp = new Elysia().use(
+				dexDevReloadRouter({
+					watchDirs: ['/nonexistent/dex-watch-dir'],
+					watchFiles: ['/nonexistent/dex-watch-file.js'],
+					pollIntervalMs: 5000,
+				})
+			)
+			const devRes = await devApp.handle(new Request('http://localhost/__dev/reload'))
+			expect(devRes.status).toBe(200)
+			expect(devRes.headers.get('content-type')).toBe('text/event-stream')
+			const reader = devRes.body!.getReader()
+			const first = await reader.read()
+			expect(new TextDecoder().decode(first.value)).toContain('retry: 250')
+			await reader.cancel()
+
+			process.env.NODE_ENV = 'production'
+			const prodApp = new Elysia().use(dexDevReloadRouter())
+			const prodRes = await prodApp.handle(new Request('http://localhost/__dev/reload'))
+			expect(prodRes.status).toBe(404)
+		} finally {
+			process.env.NODE_ENV = prevEnv
+		}
 	})
 })
 

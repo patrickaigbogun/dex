@@ -315,3 +315,131 @@ export default function Page() {
 		expect(html2).not.toBe(html1)
 	})
 })
+
+describe('@dex/core explicit errors and dev error resilience', () => {
+	it('loadProjectConfig throws a descriptive error on broken config', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		const configPath = path.join(dir, 'config', 'core', 'index.ts')
+		await writeFile(configPath, `export default {\n\tport: 8080,\n\t// syntax error\n`, 'utf8')
+
+		let caught: unknown
+		try {
+			await loadProjectConfig(dir)
+		} catch (err) {
+			caught = err
+		}
+
+		expect(caught).toBeInstanceOf(Error)
+		const message = (caught as Error).message
+		expect(message).toContain(configPath)
+		expect(message).toContain('Fix:')
+		expect(message).toContain('https://dex.dev/docs/configuration')
+	})
+
+	it('createDevServer stays alive and serves a 500 dev error HTML page when config/core/index.ts is broken', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		const configPath = path.join(dir, 'config', 'core', 'index.ts')
+		await writeFile(configPath, `throw new Error('Broken dev config boom')\n`, 'utf8')
+
+		const loggedErrors: string[] = []
+		const origError = console.error
+		console.error = (...args: any[]) => {
+			loggedErrors.push(args.map((a) => String(a)).join(' '))
+		}
+		let app: any
+		try {
+			app = await createDevServer(dir)
+		} finally {
+			console.error = origError
+		}
+
+		expect(loggedErrors.some((l) => l.includes('Broken dev config boom'))).toBe(true)
+
+		const res = await app.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(res.status).toBe(500)
+		expect(res.headers.get('content-type')).toContain('text/html')
+		const html = await res.text()
+		expect(html).toContain('Broken dev config boom')
+		expect(html).toContain(configPath)
+		expect(html).toContain('Suggested Fix')
+		expect(html).toContain('https://dex.dev/docs/configuration')
+		expect(html).toContain('Stack Trace')
+	})
+
+	it('createDevServer stays alive and serves a 500 dev error HTML page when generated routes.ts is broken', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			'<!DOCTYPE html><html><head><title>App</title></head><body><div id="root"></div></body></html>',
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, '.dex', 'generated', 'routes.ts'),
+			`throw new Error('Broken routes module boom')\n`,
+			'utf8'
+		)
+
+		const loggedErrors: string[] = []
+		const origError = console.error
+		console.error = (...args: any[]) => {
+			loggedErrors.push(args.map((a) => String(a)).join(' '))
+		}
+		let app: any
+		try {
+			app = await createDevServer(dir)
+		} finally {
+			console.error = origError
+		}
+
+		expect(loggedErrors.some((l) => l.includes('Broken routes module boom'))).toBe(true)
+		const res = await app.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(res.status).toBe(500)
+		const html = await res.text()
+		expect(html).toContain('Broken routes module boom')
+		expect(html).toContain('https://dex.dev/docs/configuration')
+	})
+
+	it('createProdServer throws when renderStrategy is ssr and no routes are provided', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'build'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'build', 'index.html'),
+			'<!DOCTYPE html><html><head><title>Prod</title></head><body><div id="root"></div></body></html>',
+			'utf8'
+		)
+
+		await expect(
+			createProdServer({
+				rootDir: dir,
+				config: defineConfig({ renderStrategy: 'ssr' }),
+			})
+		).rejects.toThrow(/renderStrategy='ssr'/)
+	})
+
+	it('createProdServer throws when generated routes.ts exists and fails to import', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'build'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'build', 'index.html'),
+			'<!DOCTYPE html><html><head><title>Prod</title></head><body><div id="root"></div></body></html>',
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, '.dex', 'generated', 'routes.ts'),
+			`throw new Error('Corrupt prod routes')\n`,
+			'utf8'
+		)
+
+		await expect(
+			createProdServer({
+				rootDir: dir,
+				config: defineConfig({ renderStrategy: 'ssr' }),
+			})
+		).rejects.toThrow(/Corrupt prod routes/)
+	})
+})

@@ -3,9 +3,10 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import React from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { ensureGeneratedClientEntry } from '../../dev/src/tasks'
 import {
+	DelayedFallback,
 	FileRouter,
 	Head,
 	Link,
@@ -168,6 +169,291 @@ function mountHookComponent<P>(
 				cleanup()
 			}
 			cleanups.clear()
+		},
+	}
+}
+
+/**
+ * Recursive React 19 test tree runner supporting FunctionComponent hooks/effects,
+ * ClassComponent error boundaries, Context.Provider, React.Suspense, and React.lazy
+ * without depending on `react-dom/client` (which is mocked globally in `@dex/core` tests).
+ */
+function mountReactTree<P extends Record<string, any>>(
+	RootComponent: React.ComponentType<P>,
+	initialProps: P
+) {
+	const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
+	const FRAGMENT_TYPE = Symbol.for('react.fragment')
+	const CONTEXT_TYPE = Symbol.for('react.context')
+	const LAZY_TYPE = Symbol.for('react.lazy')
+	const SUSPENSE_TYPE = React.Suspense
+
+	type NodeRecord = {
+		hooks: any[]
+		cleanups: Map<number, () => void>
+		classInstance?: any
+	}
+
+	const nodes = new Map<string, NodeRecord>()
+	const pendingThenables = new WeakSet<PromiseLike<any>>()
+	const capturedContexts = new Map<React.Context<any>, any>()
+	let props = initialProps
+	let hostTree: React.ReactNode = null
+	let unmounted = false
+	let renderQueued = false
+
+	const depsEqual = (a?: any[], b?: any[]) => {
+		if (!a || !b || a.length !== b.length) return false
+		for (let i = 0; i < a.length; i++) {
+			if (!Object.is(a[i], b[i])) return false
+		}
+		return true
+	}
+
+	function scheduleRender() {
+		if (unmounted || renderQueued) return
+		renderQueued = true
+		queueMicrotask(() => {
+			renderQueued = false
+			if (!unmounted) render()
+		})
+	}
+
+	function render(): React.ReactNode {
+		if (unmounted) return hostTree
+		const activePaths = new Set<string>()
+		const pendingEffects: Array<{ path: string; index: number; fn: () => void | (() => void) }> = []
+		const contextValues = new Map<React.Context<any>, any[]>()
+
+		function renderElement(node: React.ReactNode, nodePath: string): React.ReactNode {
+			if (node === null || node === undefined || typeof node === 'boolean') return null
+			if (typeof node === 'string' || typeof node === 'number') return node
+			if (Array.isArray(node)) {
+				const rendered = node.map((child, idx) => renderElement(child, `${nodePath}.arr[${idx}]`))
+				return React.createElement(React.Fragment, null, ...rendered)
+			}
+			if (!React.isValidElement(node)) return node
+
+			const el = node as React.ReactElement<any>
+			const type: any = el.type
+			const elProps: any = el.props ?? {}
+			const keySuffix = el.key != null ? `#${String(el.key)}` : ''
+			const fullPath = `${nodePath}${keySuffix}`
+
+			if (type === FRAGMENT_TYPE) {
+				return renderElement(elProps.children, `${fullPath}.frag`)
+			}
+
+			if (type && typeof type === 'object' && type.$$typeof === CONTEXT_TYPE) {
+				const ctx = type as React.Context<any>
+				capturedContexts.set(ctx, elProps.value)
+				let stack = contextValues.get(ctx)
+				if (!stack) {
+					stack = []
+					contextValues.set(ctx, stack)
+				}
+				stack.push(elProps.value)
+				try {
+					return renderElement(elProps.children, `${fullPath}.ctx`)
+				} finally {
+					stack.pop()
+				}
+			}
+
+			if (type === SUSPENSE_TYPE) {
+				try {
+					return renderElement(elProps.children, `${fullPath}.suspense-content`)
+				} catch (thrown: any) {
+					if (thrown && typeof thrown.then === 'function') {
+						if (!pendingThenables.has(thrown)) {
+							pendingThenables.add(thrown)
+							thrown.then(
+								() => scheduleRender(),
+								() => scheduleRender()
+							)
+						}
+						return renderElement(elProps.fallback, `${fullPath}.suspense-fallback`)
+					}
+					throw thrown
+				}
+			}
+
+			if (type && typeof type === 'object' && type.$$typeof === LAZY_TYPE) {
+				const Resolved = type._init(type._payload)
+				return renderElement(React.createElement(Resolved, elProps), `${fullPath}.lazy`)
+			}
+
+			if (typeof type === 'string') {
+				if (elProps.children === undefined) return el
+				const renderedChildren = renderElement(elProps.children, `${fullPath}.${type}`)
+				return React.cloneElement(el, undefined, renderedChildren)
+			}
+
+			if (typeof type === 'function' && type.prototype && type.prototype.isReactComponent) {
+				activePaths.add(fullPath)
+				let rec = nodes.get(fullPath)
+				if (!rec) {
+					rec = { hooks: [], cleanups: new Map() }
+					nodes.set(fullPath, rec)
+				}
+				if (!rec.classInstance) {
+					rec.classInstance = new type(elProps)
+					rec.classInstance.setState = (partial: any) => {
+						const next = typeof partial === 'function' ? partial(rec!.classInstance.state, rec!.classInstance.props) : partial
+						rec!.classInstance.state = { ...rec!.classInstance.state, ...next }
+						scheduleRender()
+					}
+				}
+				rec.classInstance.props = elProps
+				if (typeof type.getDerivedStateFromProps === 'function') {
+					const derived = type.getDerivedStateFromProps(elProps, rec.classInstance.state)
+					if (derived) rec.classInstance.state = { ...rec.classInstance.state, ...derived }
+				}
+				try {
+					const out = rec.classInstance.render()
+					return renderElement(out, `${fullPath}.cls`)
+				} catch (err: any) {
+					if (err && typeof err.then === 'function') throw err
+					if (typeof type.getDerivedStateFromError === 'function') {
+						const derived = type.getDerivedStateFromError(err)
+						rec.classInstance.state = { ...rec.classInstance.state, ...derived }
+						if (typeof rec.classInstance.componentDidCatch === 'function') {
+							rec.classInstance.componentDidCatch(err, { componentStack: '' })
+						}
+						const fallbackOut = rec.classInstance.render()
+						return renderElement(fallbackOut, `${fullPath}.cls-err`)
+					}
+					throw err
+				}
+			}
+
+			if (typeof type === 'function') {
+				activePaths.add(fullPath)
+				let rec = nodes.get(fullPath)
+				if (!rec) {
+					rec = { hooks: [], cleanups: new Map() }
+					nodes.set(fullPath, rec)
+				}
+				let hookIndex = 0
+				const dispatcher = {
+					useContext<T>(ctx: React.Context<T>): T {
+						const stack = contextValues.get(ctx)
+						if (stack && stack.length > 0) return stack[stack.length - 1]
+						return (ctx as any)._currentValue
+					},
+					useState<S>(initial: S | (() => S)): [S, (next: S | ((prev: S) => S)) => void] {
+						const idx = hookIndex++
+						if (!(idx in rec!.hooks)) {
+							rec!.hooks[idx] = typeof initial === 'function' ? (initial as () => S)() : initial
+						}
+						const setState = (next: S | ((prev: S) => S)) => {
+							if (unmounted) return
+							const prev = rec!.hooks[idx]
+							const value = typeof next === 'function' ? (next as (prev: S) => S)(prev) : next
+							if (!Object.is(prev, value)) {
+								rec!.hooks[idx] = value
+								render()
+							}
+						}
+						return [rec!.hooks[idx], setState]
+					},
+					useRef<T>(initial: T): { current: T } {
+						const idx = hookIndex++
+						if (!(idx in rec!.hooks)) {
+							rec!.hooks[idx] = { current: initial }
+						}
+						return rec!.hooks[idx]
+					},
+					useMemo<T>(factory: () => T, deps?: any[]): T {
+						const idx = hookIndex++
+						const prev = rec!.hooks[idx]
+						if (!prev || !depsEqual(prev.deps, deps)) {
+							const value = factory()
+							rec!.hooks[idx] = { value, deps }
+							return value
+						}
+						return prev.value
+					},
+					useCallback<T extends Function>(cb: T, deps?: any[]): T {
+						return dispatcher.useMemo(() => cb, deps)
+					},
+					useTransition(): [boolean, (fn: () => void) => void] {
+						return [false, (fn: () => void) => fn()]
+					},
+					useEffect(fn: () => void | (() => void), deps?: any[]) {
+						const idx = hookIndex++
+						const prev = rec!.hooks[idx]
+						if (!prev || !depsEqual(prev.deps, deps)) {
+							rec!.hooks[idx] = { deps }
+							pendingEffects.push({ path: fullPath, index: idx, fn })
+						}
+					},
+				}
+
+				const prevDispatcher = internals.H
+				internals.H = dispatcher
+				let rendered: React.ReactNode
+				try {
+					rendered = type(elProps)
+				} finally {
+					internals.H = prevDispatcher
+				}
+				return renderElement(rendered, `${fullPath}.fn`)
+			}
+
+			return el
+		}
+
+		hostTree = renderElement(React.createElement(RootComponent, props), 'root')
+
+		// Clean up unmounted node effects
+		for (const [nodePath, rec] of nodes.entries()) {
+			if (!activePaths.has(nodePath)) {
+				for (const cleanup of rec.cleanups.values()) {
+					cleanup()
+				}
+				rec.cleanups.clear()
+				nodes.delete(nodePath)
+			}
+		}
+
+		// Run pending effects on active nodes
+		for (const eff of pendingEffects) {
+			if (!activePaths.has(eff.path)) continue
+			const rec = nodes.get(eff.path)
+			if (!rec) continue
+			const prevCleanup = rec.cleanups.get(eff.index)
+			if (prevCleanup) {
+				rec.cleanups.delete(eff.index)
+				prevCleanup()
+			}
+			const cleanup = eff.fn()
+			if (typeof cleanup === 'function') {
+				rec.cleanups.set(eff.index, cleanup)
+			}
+		}
+
+		return hostTree
+	}
+
+	render()
+
+	return {
+		getMarkup: () => renderToStaticMarkup(<>{hostTree}</>),
+		getContextValue: <T,>(ctx: React.Context<T>): T | undefined => capturedContexts.get(ctx),
+		rerender: (nextProps: P) => {
+			props = nextProps
+			return render()
+		},
+		unmount: () => {
+			unmounted = true
+			for (const rec of nodes.values()) {
+				for (const cleanup of rec.cleanups.values()) {
+					cleanup()
+				}
+				rec.cleanups.clear()
+			}
+			nodes.clear()
 		},
 	}
 }
@@ -526,7 +812,7 @@ describe('RouterErrorBoundary dev overlay & fallbacks', () => {
 	})
 })
 
-describe('FileRouter scroll restoration, #hash scrolling, and 150ms loading delay', () => {
+describe('FileRouter React 19 Suspense, scroll restoration, #hash scrolling, and 150ms loading delay', () => {
 	it('restores scroll position on popstate, scrolls #hash into view, and respects scroll: false', async () => {
 		const win = createMockWindow('/home')
 		const doc = createMockDocument()
@@ -547,16 +833,18 @@ describe('FileRouter scroll restoration, #hash scrolling, and 150ms loading dela
 			},
 		]
 
-		const mounted = mountHookComponent(FileRouter, { routes, loadingDelayMs: 0 })
-		// Wait for initial route module promise to resolve
-		await new Promise((r) => setTimeout(r, 10))
+		const mounted = mountReactTree(FileRouter, { routes, loadingDelayMs: 0 })
+		// Wait for initial React.lazy route module promise to resolve
+		await new Promise((r) => setTimeout(r, 15))
+		expect(mounted.getMarkup()).toContain('Home')
 
-		const getRouterState = (): RouterState => (mounted.getOutput()!.props as { value: RouterState }).value
+		const getRouterState = (): RouterState => mounted.getContextValue(RouterContext)!
 
 		// Scroll down on /home and navigate to /about
 		win.scrollY = 420
 		getRouterState().navigate('/about')
-		await new Promise((r) => setTimeout(r, 10))
+		await new Promise((r) => setTimeout(r, 15))
+		expect(mounted.getMarkup()).toContain('About')
 
 		// Forward navigation scrolls to (0, 0) after commit
 		expect(win._scrollCalls.at(-1)).toEqual([0, 0])
@@ -565,23 +853,24 @@ describe('FileRouter scroll restoration, #hash scrolling, and 150ms loading dela
 		const callsBeforeNoScroll = win._scrollCalls.length
 		win.scrollY = 180
 		getRouterState().navigate('/home', { scroll: false })
-		await new Promise((r) => setTimeout(r, 10))
+		await new Promise((r) => setTimeout(r, 15))
+		expect(mounted.getMarkup()).toContain('Home')
 		expect(win._scrollCalls.length).toBe(callsBeforeNoScroll)
 
 		// Navigate with #hash should scroll target element into view
 		getRouterState().navigate('/about#details')
-		await new Promise((r) => setTimeout(r, 10))
+		await new Promise((r) => setTimeout(r, 15))
 		expect(sectionEl.scrolled).toBe(1)
 
 		// Browser Back (popstate) to index 0 (/home where scrollY was 420)
 		win.dispatchPop(0)
-		await new Promise((r) => setTimeout(r, 10))
+		await new Promise((r) => setTimeout(r, 15))
 		expect(win._scrollCalls.at(-1)).toEqual([0, 420])
 
 		mounted.unmount()
 	})
 
-	it('delays showing initial loading fallback for 150ms to prevent flash on fast loads', async () => {
+	it('delays showing initial Suspense loading fallback for 150ms via DelayedFallback to prevent flash on fast loads', async () => {
 		createMockWindow('/slow')
 		createMockDocument()
 
@@ -599,26 +888,64 @@ describe('FileRouter scroll restoration, #hash scrolling, and 150ms loading dela
 		]
 
 		const LoadingUI = <div id="custom-loading">Loading slow page</div>
-		const mounted = mountHookComponent(FileRouter, {
+		const mounted = mountReactTree(FileRouter, {
 			routes,
 			loading: LoadingUI,
 		})
 
-		const getBodyMarkup = () => renderToStaticMarkup(mounted.getOutput()!)
+		// Immediately (<150ms): Suspense fallback DelayedFallback renders null so it does not flash
+		expect(mounted.getMarkup()).toBe('')
 
-		// Immediately (<150ms): loading fallback should not flash yet
-		expect(getBodyMarkup()).toBe('')
-
-		// After 170ms (>150ms): loading fallback should now be shown
+		// After 170ms (>150ms): Suspense fallback should now display custom loading UI
 		await new Promise((r) => setTimeout(r, 170))
-		expect(getBodyMarkup()).toContain('Loading slow page')
+		expect(mounted.getMarkup()).toContain('Loading slow page')
 
-		// Once page resolves, page renders instead of loading fallback
+		// Once React.lazy page resolves, page renders instead of loading fallback
 		resolvePage({ default: () => <main>Slow Page Loaded</main> })
-		await new Promise((r) => setTimeout(r, 10))
-		expect(getBodyMarkup()).toContain('Slow Page Loaded')
+		await new Promise((r) => setTimeout(r, 15))
+		expect(mounted.getMarkup()).toContain('Slow Page Loaded')
+		expect(mounted.getMarkup()).not.toContain('Loading slow page')
 
 		mounted.unmount()
+	})
+
+	it('DelayedFallback hides before delayMs, shows after delayMs, and cleans up timer on unmount', async () => {
+		const mounted = mountHookComponent(DelayedFallback, {
+			delayMs: 60,
+			children: <span>Spinner</span>,
+		})
+		expect(mounted.getOutput()).toBeNull()
+
+		await new Promise((r) => setTimeout(r, 80))
+		expect(renderToStaticMarkup(mounted.getOutput()!)).toBe('<span>Spinner</span>')
+		mounted.unmount()
+
+		const immediate = mountHookComponent(DelayedFallback, {
+			delayMs: 0,
+			children: <span>Immediate</span>,
+		})
+		expect(renderToStaticMarkup(immediate.getOutput()!)).toBe('<span>Immediate</span>')
+		immediate.unmount()
+	})
+
+	it('streams FileRouter with React 19 renderToReadableStream using React.lazy + Suspense', async () => {
+		const routes: Route[] = [
+			{
+				file: 'stream-home.tsx',
+				path: '/',
+				segments: [],
+				importPage: async () => ({
+					default: () => <section data-stream="true">Streamed Home</section>,
+				}),
+			},
+		]
+
+		const stream = await renderToReadableStream(
+			<FileRouter routes={routes} loading={<div>Loading shell...</div>} loadingDelayMs={0} />
+		)
+		await stream.allReady
+		const html = await new Response(stream).text()
+		expect(html).toContain('Streamed Home')
 	})
 })
 

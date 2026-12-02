@@ -33,7 +33,8 @@ function resolveProdRoot(explicitRootDir?: string): { rootDir: string; compiledB
 		if (
 			existsSync(path.join(exeDir, 'index.html')) ||
 			existsSync(path.join(exeDir, 'assets')) ||
-			existsSync(path.join(exeDir, '__ssg'))
+			existsSync(path.join(exeDir, '__ssg')) ||
+			existsSync(path.join(exeDir, '__ppr'))
 		) {
 			return { rootDir: path.dirname(exeDir), compiledBuildDir: exeDir }
 		}
@@ -96,6 +97,9 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 		app = app.use(dexAssetsRoute({ assetsDir }))
 	}
 
+	const requiresServerRoutes =
+		config.renderStrategy === 'ssr' || config.renderStrategy === 'isr' || config.renderStrategy === 'ppr'
+
 	if (!apiOnly && existsSync(indexHtmlPath)) {
 		let routes = opts.routes
 		let layouts = opts.layouts
@@ -106,8 +110,14 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				try {
 					const routesMod: any = await import(pathToFileURL(routesPath).href)
 					routes = routesMod?.routes
-				} catch {
-					// ignore
+				} catch (err) {
+					const cause = err instanceof Error ? err.message : String(err)
+					throw new Error(
+						`Failed to import production routes at ${routesPath}: ${cause}\n` +
+							`Fix: Re-run 'dex build' or check the generated routes file.\n` +
+							`Docs: https://dex.dev/docs/configuration`,
+						{ cause: err }
+					)
 				}
 			}
 		}
@@ -117,8 +127,14 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				try {
 					const layoutsMod: any = await import(pathToFileURL(layoutsPath).href)
 					layouts = layoutsMod?.layouts
-				} catch {
-					// ignore
+				} catch (err) {
+					const cause = err instanceof Error ? err.message : String(err)
+					throw new Error(
+						`Failed to import production layouts at ${layoutsPath}: ${cause}\n` +
+							`Fix: Re-run 'dex build' or check your web/layouts/ files.\n` +
+							`Docs: https://dex.dev/docs/configuration`,
+						{ cause: err }
+					)
 				}
 			}
 		}
@@ -129,15 +145,31 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 					try {
 						const glMod: any = await import(pathToFileURL(glPath).href)
 						GlobalLayout = glMod?.default ?? glMod
-					} catch {
-						// ignore
+					} catch (err) {
+						const cause = err instanceof Error ? err.message : String(err)
+						throw new Error(
+							`Failed to import global layout at ${glPath}: ${cause}\n` +
+								`Fix: Check ${rel} for syntax or import errors.\n` +
+								`Docs: https://dex.dev/docs/configuration`,
+							{ cause: err }
+						)
 					}
 					break
 				}
 			}
 		}
 
+		if (requiresServerRoutes && (!Array.isArray(routes) || routes.length === 0)) {
+			throw new Error(
+				`Production server configured with renderStrategy='${config.renderStrategy}', but no routes were found or loaded. ` +
+					`Refusing to fall back to SPA.\n` +
+					`Fix: Run 'dex build' to generate routes, or pass { routes } to createProdServer/startProdServer.\n` +
+					`Docs: https://dex.dev/docs/configuration`
+			)
+		}
+
 		let renderRoute: any = undefined
+		let loadRouteData: any = undefined
 		if (Array.isArray(routes) && routes.length > 0) {
 			const renderer = createDexRenderer({
 				routes,
@@ -146,8 +178,10 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				indexHtmlPath,
 				defaultStrategy: config.renderStrategy,
 				fonts: config.fonts,
+				pprDir: path.join(buildDir, '__ppr'),
 			})
 			renderRoute = renderer.renderRoute
+			loadRouteData = renderer.loadRouteData
 		}
 
 		app = app.use(
@@ -159,7 +193,22 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				trustProxy: config.server?.trustProxy,
 				allowedHosts: config.server?.allowedHosts,
 				renderRoute,
+				loadRouteData,
 			})
+		)
+	} else if (!apiOnly && requiresServerRoutes) {
+		if (!Array.isArray(opts.routes) || opts.routes.length === 0) {
+			throw new Error(
+				`Production server configured with renderStrategy='${config.renderStrategy}', but no routes or build HTML shell (${indexHtmlPath}) were found. ` +
+					`Refusing to fall back to SPA.\n` +
+					`Fix: Run 'dex build' before starting the production server, or pass { routes } to createProdServer/startProdServer.\n` +
+					`Docs: https://dex.dev/docs/configuration`
+			)
+		}
+		throw new Error(
+			`Production server configured with renderStrategy='${config.renderStrategy}', but build HTML shell is missing at ${indexHtmlPath}.\n` +
+				`Fix: Run 'dex build' before starting the production server.\n` +
+				`Docs: https://dex.dev/docs/configuration`
 		)
 	}
 

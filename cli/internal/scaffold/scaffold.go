@@ -59,12 +59,15 @@ func setPackageName(destDir string) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return nil
+		return fmt.Errorf("failed to read %s: %w", pkgPath, err)
 	}
 
 	var pkg map[string]any
-	if err := json.Unmarshal(data, &pkg); err != nil || pkg == nil {
-		return nil
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return fmt.Errorf("failed to parse %s: %w", pkgPath, err)
+	}
+	if pkg == nil {
+		return fmt.Errorf("failed to parse %s: expected JSON object", pkgPath)
 	}
 
 	name, _ := pkg["name"].(string)
@@ -74,25 +77,35 @@ func setPackageName(destDir string) error {
 
 	encoded, err := json.MarshalIndent(pkg, "", "  ")
 	if err != nil {
-		return nil
+		return fmt.Errorf("failed to encode %s: %w", pkgPath, err)
 	}
 	encoded = append(encoded, '\n')
-	_ = os.WriteFile(pkgPath, encoded, 0o644)
+	if err := os.WriteFile(pkgPath, encoded, 0o644); err != nil {
+		return fmt.Errorf("failed to write %s: %w", pkgPath, err)
+	}
 	return nil
 }
 
-func updateProjectPackageJSON(destDir string, packageDirs []string, versions map[string]string, addWorkspaceDeps bool) {
+func updateProjectPackageJSON(destDir string, packageDirs []string, versions map[string]string, addWorkspaceDeps bool) error {
 	pkgPath := filepath.Join(destDir, "package.json")
 	var pkg map[string]any
-	if data, err := os.ReadFile(pkgPath); err == nil {
-		_ = json.Unmarshal(data, &pkg)
-	}
-	if pkg == nil {
+	data, err := os.ReadFile(pkgPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("failed to read %s: %w", pkgPath, err)
+		}
 		pkg = map[string]any{
 			"name":       filepath.Base(destDir),
 			"private":    true,
 			"type":       "module",
 			"workspaces": []string{"packages/*"},
+		}
+	} else {
+		if err := json.Unmarshal(data, &pkg); err != nil {
+			return fmt.Errorf("failed to parse %s: %w", pkgPath, err)
+		}
+		if pkg == nil {
+			return fmt.Errorf("failed to parse %s: expected JSON object", pkgPath)
 		}
 	}
 
@@ -129,14 +142,17 @@ func updateProjectPackageJSON(destDir string, packageDirs []string, versions map
 
 	encoded, err := json.MarshalIndent(pkg, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("failed to encode %s: %w", pkgPath, err)
 	}
 	encoded = append(encoded, '\n')
-	_ = os.WriteFile(pkgPath, encoded, 0o644)
+	if err := os.WriteFile(pkgPath, encoded, 0o644); err != nil {
+		return fmt.Errorf("failed to write %s: %w", pkgPath, err)
+	}
+	return nil
 }
 
-func updateDexPackageVersions(destDir string, versions map[string]string) {
-	updateProjectPackageJSON(destDir, nil, versions, false)
+func updateDexPackageVersions(destDir string, versions map[string]string) error {
+	return updateProjectPackageJSON(destDir, nil, versions, false)
 }
 
 func writePackagesIndex(destDir string, packageDirs []string) error {
@@ -408,7 +424,9 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		if err := writePackagesIndex(destDir, core.DefaultPackages); err != nil {
 			return err
 		}
-		updateDexPackageVersions(destDir, versions)
+		if err := updateDexPackageVersions(destDir, versions); err != nil {
+			return err
+		}
 
 		templateVersion := "unknown"
 		if tmpl.source == "github" && tmpl.tag != "" {
@@ -907,7 +925,9 @@ Options:
 		if err := writePackagesIndex(found.Root, packages); err != nil {
 			return err
 		}
-		updateProjectPackageJSON(found.Root, packages, versions, true)
+		if err := updateProjectPackageJSON(found.Root, packages, versions, true); err != nil {
+			return err
+		}
 		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
 	}); err != nil {
 		return err
@@ -1068,7 +1088,9 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		if err := writePackagesIndex(found.Root, packages); err != nil {
 			return err
 		}
-		updateProjectPackageJSON(found.Root, packages, versions, true)
+		if err := updateProjectPackageJSON(found.Root, packages, versions, true); err != nil {
+			return err
+		}
 		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
 	}); err != nil {
 		return err
@@ -1299,8 +1321,7 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 			if err := writePackagesIndex(found.Root, packages); err != nil {
 				return err
 			}
-			updateProjectPackageJSON(found.Root, packages, versions, false)
-			return nil
+			return updateProjectPackageJSON(found.Root, packages, versions, false)
 		}); err != nil {
 			return err
 		}

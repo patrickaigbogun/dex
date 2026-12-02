@@ -2,6 +2,23 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.7] - 2026-12-02
+
+### Added
+- Native React 19 Partial Prerendering with build-time static shell generation and request-time streaming resumption.
+- Client-side route data refreshing on navigation so `useLoaderData` always reflects the active route.
+- Bounded least-recently-used eviction for the in-memory Incremental Static Regeneration cache.
+- Resilient development error handling that keeps the dev server running while displaying descriptive errors, suggested fixes, and documentation links in both the terminal and browser.
+
+### Changed
+- Refactored the client router onto native React 19 lazy loading and Suspense boundaries for seamless hydration with server-rendered and partially prerendered pages.
+- Bundled production routes, layouts, and global layouts directly into compiled production server binaries.
+- Replaced silent fallbacks across configuration loading, route and layout imports, prerendering, deployment preparation, and CLI package management with explicit, actionable errors.
+- Made release checksum verification strictly mandatory in the Go CLI.
+
+### Removed
+- Removed the legacy TypeScript CLI workspace package now that the native Go CLI is the sole supported CLI.
+
 ## [v0.5.6] - 2026-11-28
 
 ### Added

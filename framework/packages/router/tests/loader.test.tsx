@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { loadDexConfig } from '../src/config'
 import type { LoaderContext, Metadata, PageModule, RenderStrategy } from '../src/types'
 import {
 	LoaderDataContext,
@@ -9,6 +13,9 @@ import {
 } from '../src/client/router'
 
 const originalDocument = (globalThis as any).document
+const originalNodeEnv = process.env.NODE_ENV
+const originalConsoleError = console.error
+const tempDirs: string[] = []
 
 function withMockDocument(getElementByIdImpl: (id: string) => { textContent: string | null } | null, fn: () => void) {
 	;(globalThis as any).document = {
@@ -25,11 +32,21 @@ function withMockDocument(getElementByIdImpl: (id: string) => { textContent: str
 	}
 }
 
-afterEach(() => {
+afterEach(async () => {
 	if (originalDocument === undefined) {
 		delete (globalThis as any).document
 	} else {
 		;(globalThis as any).document = originalDocument
+	}
+	if (originalNodeEnv === undefined) {
+		delete process.env.NODE_ENV
+	} else {
+		process.env.NODE_ENV = originalNodeEnv
+	}
+	console.error = originalConsoleError
+	while (tempDirs.length > 0) {
+		const dir = tempDirs.pop()!
+		await rm(dir, { recursive: true, force: true })
 	}
 })
 
@@ -131,13 +148,89 @@ describe('readHydratedLoaderData', () => {
 		)
 	})
 
-	it('returns undefined on malformed JSON', () => {
+	it('throws a descriptive Error on malformed JSON in non-production', () => {
+		process.env.NODE_ENV = 'development'
+		withMockDocument(
+			(id) => (id === '__dex-loader-data' ? { textContent: '{invalid-json' } : null),
+			() => {
+				expect(() => readHydratedLoaderData()).toThrow(
+					/Failed to parse hydrated loader data from <script id="__dex-loader-data">/
+				)
+			}
+		)
+	})
+
+	it('logs console.error and returns undefined on malformed JSON in production', () => {
+		process.env.NODE_ENV = 'production'
+		const logged: any[][] = []
+		console.error = (...args: any[]) => {
+			logged.push(args)
+		}
 		withMockDocument(
 			(id) => (id === '__dex-loader-data' ? { textContent: '{invalid-json' } : null),
 			() => {
 				expect(readHydratedLoaderData()).toBeUndefined()
+				expect(logged.length).toBe(1)
+				expect(String(logged[0]![0])).toContain('__dex-loader-data')
 			}
 		)
+	})
+})
+
+describe('loadDexConfig error handling', () => {
+	it('throws a descriptive Error with file path, root cause, fix hint, and docs link on invalid JSON config', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-bad-json-'))
+		tempDirs.push(dir)
+		const cfgPath = path.join(dir, 'dex.config.json')
+		await writeFile(cfgPath, '{ invalid json ')
+
+		let caught: unknown
+		try {
+			await loadDexConfig(dir)
+		} catch (err) {
+			caught = err
+		}
+
+		expect(caught).toBeInstanceOf(Error)
+		const message = (caught as Error).message
+		expect(message).toContain(cfgPath)
+		expect(message).toContain('Verify the JSON syntax')
+		expect(message).toContain('https://dex.dev/docs/configuration')
+	})
+
+	it('throws a descriptive Error with file path, root cause, fix hint, and docs link when TS config throws on import', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-bad-ts-'))
+		tempDirs.push(dir)
+		const cfgPath = path.join(dir, 'dex.config.ts')
+		await writeFile(cfgPath, 'throw new Error("broken config boom")\n')
+
+		let caught: unknown
+		try {
+			await loadDexConfig(dir)
+		} catch (err) {
+			caught = err
+		}
+
+		expect(caught).toBeInstanceOf(Error)
+		const message = (caught as Error).message
+		expect(message).toContain(cfgPath)
+		expect(message).toContain('broken config boom')
+		expect(message).toContain('Verify the file has valid syntax')
+		expect(message).toContain('https://dex.dev/docs/configuration')
+	})
+
+	it('loads valid config and returns empty config when none exists', async () => {
+		const emptyDir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-empty-'))
+		tempDirs.push(emptyDir)
+		const emptyRes = await loadDexConfig(emptyDir)
+		expect(emptyRes).toEqual({ config: {}, root: path.resolve(emptyDir) })
+
+		const validDir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-valid-'))
+		tempDirs.push(validDir)
+		await writeFile(path.join(validDir, 'dex.config.json'), JSON.stringify({ server: { port: 4123 } }))
+		const validRes = await loadDexConfig(validDir)
+		expect(validRes.config.port).toBe(4123)
+		expect(validRes.root).toBe(path.resolve(validDir))
 	})
 })
 

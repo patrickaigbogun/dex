@@ -1,64 +1,17 @@
 import path from 'node:path'
-import { statSync, watch, watchFile, existsSync, readFileSync } from 'node:fs'
+import { statSync, watch, watchFile, existsSync } from 'node:fs'
 import { Elysia } from 'elysia'
 import { injectGoogleFonts, type DexFontsConfig } from './fonts'
 import { injectHeadMeta, type DexHeadMeta } from './render'
 
-const CONFIG_FILENAMES = [
-	'config/core/index.ts',
-	'config/core/index.js',
-	'config/core/index.mjs',
-	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
-]
-
-async function loadProjectRootAndConfig() {
-	let dir = path.resolve(process.cwd())
-	const seen = new Set<string>()
-
-	while (!seen.has(dir)) {
-		seen.add(dir)
-		for (const filename of CONFIG_FILENAMES) {
-			const candidate = path.join(dir, filename)
-			if (existsSync(candidate)) {
-				try {
-					let cfg: any
-					if (candidate.endsWith('.json')) {
-						cfg = JSON.parse(readFileSync(candidate, 'utf8'))
-					} else {
-						const mod = await import(candidate)
-						cfg = mod.default ?? mod ?? {}
-					}
-					return { root: dir, config: cfg }
-				} catch {}
-			}
-		}
-		const parent = path.dirname(dir)
-		if (parent === dir) break
-		dir = parent
-	}
-	return { root: path.resolve(process.cwd()), config: {} as any }
-}
-
-const { root: projectRoot, config: dexConfig } = await loadProjectRootAndConfig()
-
 const DEFAULT_DEV_WATCH_FILES = [
 	'web/public/assets/client.js',
 	'web/public/assets/styles.css',
-].map((p) => path.resolve(projectRoot, p))
+]
 
 const DEFAULT_DEV_WATCH_DIRS = [
 	'web/public/assets',
-].map((p) => path.resolve(projectRoot, p))
+]
 
 type PrettyLogLevel = 'info' | 'error'
 
@@ -115,21 +68,17 @@ type SSEClient = {
 	controller: ReadableStreamDefaultController<Uint8Array>
 }
 
-/**
- * Dev-only SSE endpoint for triggering a client reload.
- *
- * Resolution order for watch paths:
- *   1. Values passed in opts (highest)
- *   2. Values from dex.config.* (nearest to cwd, using its dir as project root)
- *   3. Built-in defaults (web/public/assets/* resolved relative to project root)
- *
- * Always has a fallback. Paths are relative to the dex.config location.
- */
 function resolveList(base: string, list?: string[]) {
 	if (!list || list.length === 0) return []
 	return list.map((p) => path.resolve(base, p))
 }
 
+/**
+ * Dev-only SSE endpoint for triggering a client reload.
+ *
+ * Callers may pass `watchFiles` and `watchDirs` explicitly; omitted values
+ * default to `web/public/assets/*` relative to `process.cwd()`.
+ */
 export function dexDevReloadRouter(opts?: {
 	watchFiles?: string[]
 	watchDirs?: string[]
@@ -137,22 +86,17 @@ export function dexDevReloadRouter(opts?: {
 }) {
 	const isProd = process.env.NODE_ENV === 'production'
 	const pollIntervalMs = opts?.pollIntervalMs ?? 250
+	const cwd = path.resolve(process.cwd())
 
-	// Precedence: explicit opts > values from dex.config > defaults (all relative to project root from config location)
-	const configWatchFiles = (dexConfig as any)?.watchFiles ?? (dexConfig as any)?.devWatchFiles ?? (dexConfig as any)?.server?.watchFiles
-	const configWatchDirs = (dexConfig as any)?.watchDirs ?? (dexConfig as any)?.devWatchDirs ?? (dexConfig as any)?.server?.watchDirs
-
-	const fromUserFiles = resolveList(projectRoot, opts?.watchFiles)
-	const fromConfigFiles = resolveList(projectRoot, configWatchFiles)
+	const fromUserFiles = resolveList(cwd, opts?.watchFiles)
 	const watchFiles = fromUserFiles.length > 0
 		? fromUserFiles
-		: (fromConfigFiles.length > 0 ? fromConfigFiles : DEFAULT_DEV_WATCH_FILES)
+		: resolveList(cwd, DEFAULT_DEV_WATCH_FILES)
 
-	const fromUserDirs = resolveList(projectRoot, opts?.watchDirs)
-	const fromConfigDirs = resolveList(projectRoot, configWatchDirs)
+	const fromUserDirs = resolveList(cwd, opts?.watchDirs)
 	const watchDirs = fromUserDirs.length > 0
 		? fromUserDirs
-		: (fromConfigDirs.length > 0 ? fromConfigDirs : DEFAULT_DEV_WATCH_DIRS)
+		: resolveList(cwd, DEFAULT_DEV_WATCH_DIRS)
 
 	const sseClients = new Set<SSEClient>()
 	let devWatcherStarted = false
@@ -171,6 +115,7 @@ export function dexDevReloadRouter(opts?: {
 			try {
 				c.controller.enqueue(payload)
 			} catch {
+				// Client stream is closed; clean up disconnected SSE client
 				sseClients.delete(c)
 			}
 		}
@@ -182,6 +127,7 @@ export function dexDevReloadRouter(opts?: {
 
 		// Directory watches - only from explicit or defaults (no hard-coded strings)
 		for (const dir of watchDirs) {
+			if (!existsSync(dir)) continue
 			try {
 				watch(dir, (_event, filename) => {
 					if (typeof filename !== 'string') {
@@ -190,34 +136,38 @@ export function dexDevReloadRouter(opts?: {
 					}
 					if (filename.endsWith('.js') || filename.endsWith('.css')) broadcastReload()
 				})
-			} catch {
-				// ignore
+			} catch (err) {
+				console.error(`[dex-dev-reload] failed to watch dir ${dir}:`, err)
 			}
 		}
 
 		for (const file of watchFiles) {
+			if (!existsSync(file)) continue
 			try {
 				watchFile(file, { interval: 200 }, () => broadcastReload())
-			} catch {
-				// ignore
+			} catch (err) {
+				console.error(`[dex-dev-reload] failed to watch file ${file}:`, err)
 			}
 		}
 
 		if (!devPollStarted && watchFiles.length > 0) {
 			devPollStarted = true
 			for (const file of watchFiles) {
+				if (!existsSync(file)) continue
 				try {
 					devMtimeMs.set(file, statSync(file).mtimeMs)
-				} catch {
-					// ignore
+				} catch (err) {
+					console.error(`[dex-dev-reload] failed to stat file ${file}:`, err)
 				}
 			}
 			setInterval(() => {
 				for (const file of watchFiles) {
+					if (!existsSync(file)) continue
 					let mtimeMs: number | undefined
 					try {
 						mtimeMs = statSync(file).mtimeMs
-					} catch {
+					} catch (err) {
+						console.error(`[dex-dev-reload] failed to stat file ${file}:`, err)
 						continue
 					}
 
@@ -309,8 +259,60 @@ function resolveSsgHtmlPath(
 	return { targetPath: indexHtmlPath, invalid: false }
 }
 
+function inspectPathname(pathname: string): { hasTraversal: boolean; lastDecodedSeg: string } {
+	const rawSegs = pathname.split('/').filter(Boolean)
+	let hasTraversal = pathname.includes('\0') || pathname.includes('\\')
+	let lastDecodedSeg = ''
+	for (const seg of rawSegs) {
+		try {
+			const dec = decodeURIComponent(seg)
+			if (dec === '.' || dec === '..' || dec.includes('\\') || dec.includes('\0') || dec.includes('/')) {
+				hasTraversal = true
+				break
+			}
+			lastDecodedSeg = dec
+		} catch {
+			hasTraversal = true
+			break
+		}
+	}
+	return { hasTraversal, lastDecodedSeg }
+}
+
+function resolveRequestHost(
+	request: Request,
+	url: URL,
+	trustProxy?: boolean
+): { proto: string; hostHeader: string; hostname: string } {
+	const rawProto = trustProxy === true
+		? (request.headers.get('x-forwarded-proto') || url.protocol).split(',')[0]!.trim().replace(/:$/, '').toLowerCase()
+		: url.protocol.replace(/:$/, '').toLowerCase()
+	const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https'
+
+	const rawHostHeader = trustProxy === true
+		? (request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host || '')
+		: (request.headers.get('host') || url.host || '')
+	const hostCandidate = rawHostHeader.split(',')[0]!.trim().toLowerCase()
+	const isValidHostHeader =
+		hostCandidate.length > 0 &&
+		/^[a-z0-9.:\-[\]]+$/.test(hostCandidate) &&
+		!hostCandidate.includes('@') &&
+		!hostCandidate.includes('/')
+	const hostHeader = isValidHostHeader ? hostCandidate : url.host.toLowerCase()
+
+	let hostname = url.hostname.toLowerCase()
+	if (isValidHostHeader) {
+		try {
+			hostname = new URL(`${proto}://${hostHeader}`).hostname.toLowerCase()
+		} catch {
+			hostname = url.hostname.toLowerCase()
+		}
+	}
+	return { proto, hostHeader, hostname }
+}
+
 /**
- * SPA fallback that serves prerendered SSG pages or the index HTML for non-asset GET requests.
+ * SPA fallback that serves prerendered SSG pages, SSR/ISR/PPR routes, `/__dex/data`, or index HTML.
  */
 export function dexSpaFallback(opts: {
 	indexHtmlPath: string
@@ -331,12 +333,55 @@ export function dexSpaFallback(opts: {
 		hostname: string
 		request: Request
 	}) => Promise<Response | null> | Response | null
+	loadRouteData?: (ctx: {
+		pathname: string
+		url: URL
+		hostname: string
+		request: Request
+	}) => Promise<Response | null> | Response | null
 }) {
-	const subdomains: Record<string, string> = opts.subdomains ?? (dexConfig as any)?.subdomains ?? {}
-	const fonts: DexFontsConfig | undefined = opts.fonts ?? (dexConfig as any)?.fonts
+	const subdomains: Record<string, string> = opts.subdomains ?? {}
+	const fonts: DexFontsConfig | undefined = opts.fonts
 	const allowedHostsLower = opts.allowedHosts?.map((h) => h.toLowerCase())
 
-	return new Elysia().get('*', async ({ request, set }) => {
+	const app = new Elysia()
+
+	if (opts.loadRouteData) {
+		app.get('/__dex/data', async ({ request, set }) => {
+			const url = new URL(request.url)
+			const { hostname } = resolveRequestHost(request, url, opts.trustProxy)
+			if (allowedHostsLower && allowedHostsLower.length > 0 && !allowedHostsLower.includes(hostname)) {
+				set.status = 403
+				return 'Forbidden'
+			}
+
+			const targetParam = url.searchParams.get('path')
+			if (!targetParam) {
+				set.status = 400
+				return Response.json({ error: 'Missing path query parameter' }, { status: 400 })
+			}
+
+			const targetPathname = targetParam.split(/[?#]/)[0] || '/'
+			if (inspectPathname(targetPathname).hasTraversal) {
+				set.status = 400
+				return 'Bad Path'
+			}
+
+			const res = await opts.loadRouteData!({
+				pathname: targetPathname,
+				url,
+				hostname,
+				request,
+			})
+			if (!res) {
+				set.status = 404
+				return Response.json({ hasLoader: false }, { status: 404 })
+			}
+			return res
+		})
+	}
+
+	return app.get('*', async ({ request, set }) => {
 		if (request.method !== 'GET') {
 			set.status = 405
 			return 'Method Not Allowed'
@@ -346,28 +391,14 @@ export function dexSpaFallback(opts: {
 		if (
 			url.pathname.startsWith('/api/') ||
 			url.pathname.startsWith('/assets/') ||
-			url.pathname.startsWith('/__dev/')
+			url.pathname.startsWith('/__dev/') ||
+			url.pathname.startsWith('/__dex/')
 		) {
 			set.status = 404
 			return 'Not Found'
 		}
 
-		const rawSegs = url.pathname.split('/').filter(Boolean)
-		let hasTraversal = url.pathname.includes('\0') || url.pathname.includes('\\')
-		let lastDecodedSeg = ''
-		for (const seg of rawSegs) {
-			try {
-				const dec = decodeURIComponent(seg)
-				if (dec === '.' || dec === '..' || dec.includes('\\') || dec.includes('\0') || dec.includes('/')) {
-					hasTraversal = true
-					break
-				}
-				lastDecodedSeg = dec
-			} catch {
-				hasTraversal = true
-				break
-			}
-		}
+		const { hasTraversal, lastDecodedSeg } = inspectPathname(url.pathname)
 		if (hasTraversal) {
 			set.status = 400
 			return 'Bad Path'
@@ -383,30 +414,7 @@ export function dexSpaFallback(opts: {
 			return 'Not Found'
 		}
 
-		const rawProto = opts.trustProxy === true
-			? (request.headers.get('x-forwarded-proto') || url.protocol).split(',')[0]!.trim().replace(/:$/, '').toLowerCase()
-			: url.protocol.replace(/:$/, '').toLowerCase()
-		const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https'
-
-		const rawHostHeader = opts.trustProxy === true
-			? (request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host || '')
-			: (request.headers.get('host') || url.host || '')
-		const hostCandidate = rawHostHeader.split(',')[0]!.trim().toLowerCase()
-		const isValidHostHeader =
-			hostCandidate.length > 0 &&
-			/^[a-z0-9.:\-[\]]+$/.test(hostCandidate) &&
-			!hostCandidate.includes('@') &&
-			!hostCandidate.includes('/')
-		const hostHeader = isValidHostHeader ? hostCandidate : url.host.toLowerCase()
-
-		let hostname = url.hostname.toLowerCase()
-		if (isValidHostHeader) {
-			try {
-				hostname = new URL(`${proto}://${hostHeader}`).hostname.toLowerCase()
-			} catch {
-				hostname = url.hostname.toLowerCase()
-			}
-		}
+		const { proto, hostHeader, hostname } = resolveRequestHost(request, url, opts.trustProxy)
 
 		if (allowedHostsLower && allowedHostsLower.length > 0 && !allowedHostsLower.includes(hostname)) {
 			set.status = 403
@@ -466,7 +474,10 @@ export function dexSpaFallback(opts: {
 					request,
 				})
 			} catch (err) {
-				console.warn('dexSpaFallback resolveHead failed:', err)
+				if (process.env.NODE_ENV !== 'production') {
+					throw err
+				}
+				console.error('dexSpaFallback resolveHead failed:', err)
 			}
 		}
 

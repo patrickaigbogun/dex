@@ -1,4 +1,5 @@
 import React, {
+	Suspense,
 	createContext,
 	useContext,
 	useEffect,
@@ -23,8 +24,8 @@ import type {
 } from '../types'
 
 // Module-level caches for instant route and layout resolution
-const pageModuleCache = new Map<string, PageModule | Promise<PageModule>>()
-const layoutModuleCache = new Map<string, LayoutModule | Promise<LayoutModule>>()
+const pageModuleCache = new WeakMap<() => Promise<PageModule>, PageModule | Promise<PageModule>>()
+const layoutModuleCache = new WeakMap<() => Promise<LayoutModule>, LayoutModule | Promise<LayoutModule>>()
 
 export type RouterState = RouteContext & {
 	navigate: (to: string, options?: NavigateOptions) => void
@@ -112,6 +113,7 @@ export function resolveMainDomainSubdomainRedirect(
 
 export const RouterContext = createContext<RouterState | null>(null)
 export const LoaderDataContext = createContext<any>(undefined)
+const LoaderNavigatedContext = createContext<boolean>(false)
 const OutletContext = createContext<any>(null)
 
 /**
@@ -411,16 +413,12 @@ export function Head(props: HeadProps) {
 	return null
 }
 
-function resolveLayoutName(sel: LayoutSelector | undefined): string | undefined {
+export function resolveLayoutName(sel: LayoutSelector | undefined): string | undefined {
 	if (!sel) return
 	if (typeof sel === 'string') return sel
 	if (typeof sel === 'function') {
-		try {
-			const v = sel()
-			if (typeof v === 'string') return v
-		} catch {
-			return
-		}
+		const v = sel()
+		if (typeof v === 'string') return v
 	}
 }
 
@@ -429,20 +427,20 @@ function getDefaultExport(mod: any) {
 }
 
 async function loadPageModule(route: Route): Promise<any> {
-	const cached = pageModuleCache.get(route.file)
+	const cached = pageModuleCache.get(route.importPage)
 	if (cached) return cached
 
 	const promise = route
 		.importPage()
 		.then((mod) => {
-			pageModuleCache.set(route.file, mod)
+			pageModuleCache.set(route.importPage, mod)
 			return mod
 		})
 		.catch((err) => {
-			pageModuleCache.delete(route.file)
+			pageModuleCache.delete(route.importPage)
 			throw err
 		})
-	pageModuleCache.set(route.file, promise)
+	pageModuleCache.set(route.importPage, promise)
 	return promise
 }
 
@@ -450,22 +448,22 @@ async function loadLayoutModule(
 	name: string,
 	layoutsMap?: Record<string, () => Promise<LayoutModule>>
 ): Promise<any> {
-	const cached = layoutModuleCache.get(name)
-	if (cached) return cached
-
 	if (!layoutsMap || !layoutsMap[name]) return undefined
 
 	const loader = layoutsMap[name]!
+	const cached = layoutModuleCache.get(loader)
+	if (cached) return cached
+
 	const promise = loader()
 		.then((mod) => {
-			layoutModuleCache.set(name, mod)
+			layoutModuleCache.set(loader, mod)
 			return mod
 		})
 		.catch((err) => {
-			layoutModuleCache.delete(name)
+			layoutModuleCache.delete(loader)
 			throw err
 		})
-	layoutModuleCache.set(name, promise)
+	layoutModuleCache.set(loader, promise)
 	return promise
 }
 
@@ -551,6 +549,46 @@ export function useOutletContext<T = any>(): T {
 }
 
 /**
+ * Clear the initial SSR/ISR/PPR `#__dex-loader-data` script tag on client-side navigation
+ * so stale loader data from the previous route is never reused.
+ */
+function clearHydratedLoaderDataScript(): void {
+	if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+		return
+	}
+	const script = document.getElementById('__dex-loader-data')
+	if (!script) return
+	script.textContent = ''
+	if (typeof script.remove === 'function') {
+		script.remove()
+	} else if (script.parentNode && typeof script.parentNode.removeChild === 'function') {
+		script.parentNode.removeChild(script)
+	}
+}
+
+async function fetchRouteLoaderData(pathWithSearch: string): Promise<any> {
+	if (typeof fetch !== 'function' || typeof window === 'undefined') {
+		return undefined
+	}
+	try {
+		const res = await fetch(`/__dex/data?path=${encodeURIComponent(pathWithSearch)}`, {
+			headers: { accept: 'application/json' },
+		})
+		const isOk = res && (typeof res.ok === 'boolean' ? res.ok : res.status >= 200 && res.status < 300)
+		if (!isOk) {
+			return undefined
+		}
+		const json = await res.json()
+		if (json && json.hasLoader === true) {
+			return json.data
+		}
+		return undefined
+	} catch {
+		return undefined
+	}
+}
+
+/**
  * Read hydrated loader JSON from `<script id="__dex-loader-data" type="application/json">` on the client.
  */
 export function readHydratedLoaderData<T = any>(): T | undefined {
@@ -564,18 +602,30 @@ export function readHydratedLoaderData<T = any>(): T | undefined {
 	}
 	try {
 		return JSON.parse(raw) as T
-	} catch {
+	} catch (err) {
+		if (!isProductionEnv()) {
+			const causeMsg = err instanceof Error ? err.message : String(err)
+			throw new Error(
+				`[dex-router] Failed to parse hydrated loader data from <script id="__dex-loader-data">: ${causeMsg}`,
+				{ cause: err }
+			)
+		}
+		console.error('[dex-router] Failed to parse hydrated loader data from <script id="__dex-loader-data">:', err)
 		return undefined
 	}
 }
 
 /**
- * Access route loader data from `LoaderDataContext` (SSR) or hydrated DOM script (client).
+ * Access route loader data from `LoaderDataContext` (SSR or client navigation fetch) or hydrated DOM script (initial client mount).
  */
 export function useLoaderData<T = any>(): T {
 	const ctxData = useContext(LoaderDataContext)
 	if (ctxData !== undefined) {
 		return ctxData as T
+	}
+	const hasNavigated = useContext(LoaderNavigatedContext)
+	if (hasNavigated) {
+		return undefined as T
 	}
 	return readHydratedLoaderData<T>() as T
 }
@@ -782,17 +832,13 @@ export function clientOnly<P extends {}>(Component: React.ComponentType<P>, fall
 	}
 }
 
-type LoadedRouteView = {
-	file: string
-	path: string
-	Page: React.ComponentType<any>
-	Layout?: React.ComponentType<{ children: React.ReactNode }>
-}
-
 export type RouterErrorBoundaryProps = {
 	children: React.ReactNode
-	fallback?: React.ComponentType<{ error: unknown; reset: () => void }>
+	fallback?:
+		| React.ComponentType<{ error: unknown; reset: () => void }>
+		| React.ComponentType<{ error: unknown; reset?: () => void }>
 	resetKey?: string
+	onReset?: () => void
 }
 
 type RouterErrorBoundaryState = {
@@ -996,6 +1042,40 @@ function DefaultLoading() {
 }
 
 /**
+ * Delays rendering a `<Suspense>` loading fallback until `delayMs` (default 150ms) elapses
+ * so fast route transitions or module resolutions do not flash a spinner.
+ */
+export function DelayedFallback(props: { delayMs?: number; children?: React.ReactNode }) {
+	const delayMs = props.delayMs ?? 150
+	const [show, setShow] = useState(() => delayMs <= 0)
+
+	useEffect(() => {
+		if (delayMs <= 0) {
+			setShow(true)
+			return
+		}
+		setShow(false)
+		const timer = setTimeout(() => {
+			setShow(true)
+		}, delayMs)
+		return () => clearTimeout(timer)
+	}, [delayMs])
+
+	return show ? <>{props.children ?? <DefaultLoading />}</> : null
+}
+
+function RouteCommitEffect(props: { locKey: string; onCommit: () => void }) {
+	const onCommitRef = useRef(props.onCommit)
+	onCommitRef.current = props.onCommit
+
+	useEffect(() => {
+		onCommitRef.current()
+	}, [props.locKey])
+
+	return null
+}
+
+/**
  * Error boundary wrapping rendered router views and layouts.
  */
 export class RouterErrorBoundary extends React.Component<RouterErrorBoundaryProps, RouterErrorBoundaryState> {
@@ -1024,12 +1104,13 @@ export class RouterErrorBoundary extends React.Component<RouterErrorBoundaryProp
 
 	reset = () => {
 		this.setState({ hasError: false, error: null })
+		this.props.onReset?.()
 	}
 
 	render() {
 		if (this.state.hasError) {
 			if (this.props.fallback) {
-				return React.createElement(this.props.fallback, {
+				return React.createElement(this.props.fallback as React.ComponentType<{ error: unknown; reset: () => void }>, {
 					error: this.state.error,
 					reset: this.reset,
 				})
@@ -1045,6 +1126,14 @@ type PendingScroll =
 	| { type: 'hash'; hash: string }
 	| { type: 'restore'; y: number }
 	| { type: 'none' }
+
+type RouterLocationState = {
+	pathname: string
+	search: string
+	hash: string
+	navId: number
+	hasNavigated: boolean
+}
 
 /**
  * Props for the file-based router runtime.
@@ -1062,29 +1151,27 @@ export type FileRouterProps = {
 }
 
 /**
- * File-based router that renders pages and layouts with zero-flicker concurrent transitions.
+ * File-based router that renders pages and layouts with React 19 `React.lazy` + `<Suspense>`
+ * concurrent transitions and client-side loader data refresh.
  */
 export function FileRouter(props: FileRouterProps) {
 	const subdomains = props.subdomains ?? DEFAULT_SUBDOMAINS
 	const mountPrefix = useMemo(() => resolveSubdomainMount(subdomains), [subdomains])
 	const loadingDelayMs = props.loadingDelayMs ?? 150
 
-	const [loc, setLoc] = useState(() => ({
+	const [routerLoc, setRouterLoc] = useState<RouterLocationState>(() => ({
 		pathname:
 			typeof window !== 'undefined'
 				? toInternalPathname(window.location.pathname, mountPrefix)
 				: '/',
 		search: typeof window !== 'undefined' ? (window.location.search ?? '') : '',
 		hash: typeof window !== 'undefined' ? (window.location.hash ?? '') : '',
+		navId: 0,
+		hasNavigated: false,
 	}))
 
 	const [isPending, startTransition] = useTransition?.() ?? [false, reactStartTransition]
-	const [isRouteLoading, setIsRouteLoading] = useState(false)
-	const [loadingDelayElapsed, setLoadingDelayElapsed] = useState(() => loadingDelayMs <= 0)
 	const [retryNonce, setRetryNonce] = useState(0)
-
-	const [loadedView, setLoadedView] = useState<LoadedRouteView | null>(null)
-	const [loadError, setLoadError] = useState<unknown>(null)
 
 	const scrollPositionsRef = useRef<Map<string, number>>(new Map())
 	const pendingScrollRef = useRef<PendingScroll | null>(null)
@@ -1095,10 +1182,12 @@ export function FileRouter(props: FileRouterProps) {
 			typeof window.history.state === 'object' &&
 			typeof window.history.state.__dexScrollKey === 'string'
 			? window.history.state.__dexScrollKey
-			: loc.pathname
+			: routerLoc.pathname
 	)
-	const latestPathnameRef = useRef(loc.pathname)
-	latestPathnameRef.current = loc.pathname
+	const latestPathnameRef = useRef(routerLoc.pathname)
+	latestPathnameRef.current = routerLoc.pathname
+	const latestPathWithSearchRef = useRef(`${routerLoc.pathname}${routerLoc.search}`)
+	latestPathWithSearchRef.current = `${routerLoc.pathname}${routerLoc.search}`
 
 	const saveCurrentScroll = (pathnameForFallback: string) => {
 		if (typeof window === 'undefined') return
@@ -1172,6 +1261,8 @@ export function FileRouter(props: FileRouterProps) {
 
 		const onPop = (e: PopStateEvent) => {
 			const nextInternalPath = toInternalPathname(window.location.pathname, mountPrefix)
+			const nextSearch = window.location.search ?? ''
+			const nextHash = window.location.hash ?? ''
 			const popKey =
 				e?.state && typeof e.state === 'object' && typeof (e.state as any).__dexScrollKey === 'string'
 					? ((e.state as any).__dexScrollKey as string)
@@ -1181,10 +1272,20 @@ export function FileRouter(props: FileRouterProps) {
 				scrollPositionsRef.current.get(nextInternalPath)
 			pendingScrollRef.current = savedY !== undefined ? { type: 'restore', y: savedY } : null
 			currentScrollKeyRef.current = popKey ?? nextInternalPath
-			setLoc({
-				pathname: nextInternalPath,
-				search: window.location.search ?? '',
-				hash: window.location.hash ?? '',
+
+			const pathChanged = `${nextInternalPath}${nextSearch}` !== latestPathWithSearchRef.current
+			if (pathChanged) {
+				clearHydratedLoaderDataScript()
+			}
+
+			startTransition(() => {
+				setRouterLoc((prev) => ({
+					pathname: nextInternalPath,
+					search: nextSearch,
+					hash: nextHash,
+					navId: pathChanged ? prev.navId + 1 : prev.navId,
+					hasNavigated: prev.hasNavigated || pathChanged,
+				}))
 			})
 		}
 		window.addEventListener?.('scroll', onScroll, { passive: true })
@@ -1232,7 +1333,9 @@ export function FileRouter(props: FileRouterProps) {
 
 		const internalPath = toInternalPathname(url.pathname, mountPrefix)
 		const externalPath = toExternalPathname(internalPath, mountPrefix)
-		const externalUrl = `${externalPath}${url.search ?? ''}${url.hash ?? ''}`
+		const nextSearch = url.search ?? ''
+		const nextHash = url.hash ?? ''
+		const externalUrl = `${externalPath}${nextSearch}${nextHash}`
 
 		if (options?.replace) {
 			const existingState =
@@ -1248,16 +1351,25 @@ export function FileRouter(props: FileRouterProps) {
 
 		if (options?.scroll === false) {
 			pendingScrollRef.current = { type: 'none' }
-		} else if (url.hash) {
-			pendingScrollRef.current = { type: 'hash', hash: url.hash }
+		} else if (nextHash) {
+			pendingScrollRef.current = { type: 'hash', hash: nextHash }
 		} else {
 			pendingScrollRef.current = { type: 'top' }
 		}
 
-		setLoc({
-			pathname: internalPath,
-			search: url.search ?? '',
-			hash: url.hash ?? '',
+		const pathChanged = `${internalPath}${nextSearch}` !== latestPathWithSearchRef.current
+		if (pathChanged) {
+			clearHydratedLoaderDataScript()
+		}
+
+		startTransition(() => {
+			setRouterLoc((prev) => ({
+				pathname: internalPath,
+				search: nextSearch,
+				hash: nextHash,
+				navId: pathChanged ? prev.navId + 1 : prev.navId,
+				hasNavigated: prev.hasNavigated || pathChanged,
+			}))
 		})
 	}
 
@@ -1279,87 +1391,72 @@ export function FileRouter(props: FileRouterProps) {
 	}
 
 	const match = useMemo(() => {
-		return findMatchingRoute(props.routes, loc.pathname)
-	}, [loc.pathname, props.routes])
+		return findMatchingRoute(props.routes, routerLoc.pathname)
+	}, [routerLoc.pathname, props.routes])
 
-	// Asynchronously load route & layout without clearing the previous screen
-	useEffect(() => {
-		let cancelled = false
-		if (!match) {
-			setLoadError(null)
-			return
-		}
+	const LazyRouteView = useMemo(() => {
+		if (!match) return null
 
-		setIsRouteLoading(true)
+		const targetRoute = match.route
+		const layoutsMap = props.layouts
+		const shouldFetchLoader = routerLoc.hasNavigated
+		const pathWithSearch = `${routerLoc.pathname}${routerLoc.search}`
 
-		;(async () => {
-			try {
-				const pageMod = await loadPageModule(match.route)
-				applyMetadata(pageMod.metadata)
-				const layoutName = resolveLayoutName(pageMod.layout)
+		return React.lazy(async () => {
+			const loaderPromise = shouldFetchLoader
+				? fetchRouteLoaderData(pathWithSearch)
+				: Promise.resolve(undefined)
 
-				let Layout: LoadedRouteView['Layout']
-				if (layoutName && props.layouts) {
-					const layoutMod = await loadLayoutModule(layoutName, props.layouts)
-					if (layoutMod) {
-						Layout = getDefaultExport(layoutMod)
-					} else {
-						console.warn(`[dex-router] unknown layout: ${layoutName}`)
-					}
-				}
+			const pageMod = await loadPageModule(targetRoute)
+			const layoutName = resolveLayoutName(pageMod.layout)
 
-				const Page = pageMod.default
-				if (!Page) throw new Error(`Route module missing default export: ${match.route.file}`)
-
-				if (!cancelled) {
-					// Use startTransition to commit the new route view concurrently
-					startTransition(() => {
-						setLoadedView({
-							file: match.route.file,
-							path: match.route.path,
-							Page,
-							Layout,
-						})
-						setLoadError(null)
-						setIsRouteLoading(false)
-					})
-				}
-			} catch (err) {
-				if (!cancelled) {
-					setLoadError(err)
-					setIsRouteLoading(false)
-					console.error('[dex-router] failed to load route', err)
+			let Layout: React.ComponentType<{ children: React.ReactNode }> | undefined
+			if (layoutName && layoutsMap) {
+				const layoutMod = await loadLayoutModule(layoutName, layoutsMap)
+				if (layoutMod) {
+					Layout = getDefaultExport(layoutMod)
+				} else {
+					console.warn(`[dex-router] unknown layout: ${layoutName}`)
 				}
 			}
-		})()
 
-		return () => {
-			cancelled = true
-		}
-	}, [match?.route.file, props.layouts, retryNonce])
+			const Page = pageMod.default
+			if (!Page) {
+				throw new Error(`Route module missing default export: ${targetRoute.file}`)
+			}
 
-	// Avoid flashing the initial loading fallback for fast (<150ms) loads
-	useEffect(() => {
-		if (loadedView || !match || loadError) return
-		if (loadingDelayMs <= 0) {
-			setLoadingDelayElapsed(true)
-			return
-		}
-		const timer = setTimeout(() => {
-			setLoadingDelayElapsed(true)
-		}, loadingDelayMs)
-		return () => clearTimeout(timer)
-	}, [loadedView, match, loadError, loadingDelayMs])
+			const loaderData = await loaderPromise
 
-	// Perform scroll restoration or #hash / top scrolling after the route view commits
-	useEffect(() => {
+			function ResolvedRouteView() {
+				useEffect(() => {
+					applyMetadata(pageMod.metadata)
+				}, [])
+
+				const pageContent = <Page />
+				const view = Layout ? <Layout>{pageContent}</Layout> : pageContent
+
+				if (shouldFetchLoader) {
+					return <LoaderDataContext.Provider value={loaderData}>{view}</LoaderDataContext.Provider>
+				}
+				return view
+			}
+
+			return { default: ResolvedRouteView }
+		})
+	}, [
+		match?.route.file,
+		props.layouts,
+		routerLoc.navId,
+		routerLoc.hasNavigated,
+		routerLoc.pathname,
+		routerLoc.search,
+		retryNonce,
+	])
+
+	const flushPendingScroll = () => {
 		if (typeof window === 'undefined') return
 		const action = pendingScrollRef.current
 		if (!action) return
-
-		if (match && (isRouteLoading || !loadedView || loadedView.file !== match.route.file)) {
-			return
-		}
 
 		pendingScrollRef.current = null
 		if (action.type === 'none') return
@@ -1386,52 +1483,61 @@ export function FileRouter(props: FileRouterProps) {
 		}
 
 		window.scrollTo?.(0, 0)
-	}, [loadedView, loc, isRouteLoading, match])
+	}
 
 	const ctxValue: RouterState = useMemo(
 		() => ({
-			pathname: loc.pathname,
-			search: loc.search,
-			hash: loc.hash,
+			pathname: routerLoc.pathname,
+			search: routerLoc.search,
+			hash: routerLoc.hash,
 			params: match?.params ?? {},
-			query: new URLSearchParams(loc.search),
-			isNavigating: isPending || isRouteLoading,
+			query: new URLSearchParams(routerLoc.search),
+			isNavigating: isPending,
 			navigate,
 			prefetch,
 			resolveHref,
 		}),
-		[loc.pathname, loc.search, loc.hash, match?.params, isPending, isRouteLoading, mountPrefix]
+		[routerLoc.pathname, routerLoc.search, routerLoc.hash, match?.params, isPending, mountPrefix]
 	)
 
 	const GlobalLayout = props.GlobalLayout
+	const locKey = `${routerLoc.pathname}${routerLoc.search}${routerLoc.hash}`
 
 	const resetLoadError = () => {
-		setLoadError(null)
+		if (match) {
+			pageModuleCache.delete(match.route.importPage)
+		}
 		setRetryNonce((n) => n + 1)
 	}
 
-	let body: React.ReactNode
-
-	if (!match) {
-		body = props.notFound ?? <DefaultNotFound />
-	} else if (loadError) {
-		body = props.error
-			? React.createElement(props.error, { error: loadError, reset: resetLoadError })
-			: <DefaultErrorView error={loadError} reset={resetLoadError} />
-	} else if (!loadedView) {
-		// Initial mount only: render loading placeholder only after loadingDelayMs has elapsed
-		body = loadingDelayElapsed ? (props.loading ?? <DefaultLoading />) : null
-	} else {
-		const { Page, Layout } = loadedView
-		const pageContent = <Page />
-		body = Layout ? <Layout>{pageContent}</Layout> : pageContent
-	}
+	const body =
+		!match || !LazyRouteView ? (
+			<>
+				{props.notFound ?? <DefaultNotFound />}
+				<RouteCommitEffect locKey={locKey} onCommit={flushPendingScroll} />
+			</>
+		) : (
+			<Suspense
+				fallback={
+					<DelayedFallback delayMs={loadingDelayMs}>{props.loading ?? <DefaultLoading />}</DelayedFallback>
+				}
+			>
+				<LazyRouteView />
+				<RouteCommitEffect locKey={locKey} onCommit={flushPendingScroll} />
+			</Suspense>
+		)
 
 	return (
 		<RouterContext.Provider value={ctxValue}>
-			<RouterErrorBoundary fallback={props.errorBoundary} resetKey={loc.pathname}>
-				{GlobalLayout ? <GlobalLayout>{body}</GlobalLayout> : body}
-			</RouterErrorBoundary>
+			<LoaderNavigatedContext.Provider value={routerLoc.hasNavigated}>
+				<RouterErrorBoundary
+					fallback={props.errorBoundary ?? props.error}
+					resetKey={`${routerLoc.pathname}${routerLoc.search}`}
+					onReset={resetLoadError}
+				>
+					{GlobalLayout ? <GlobalLayout>{body}</GlobalLayout> : body}
+				</RouterErrorBoundary>
+			</LoaderNavigatedContext.Provider>
 		</RouterContext.Provider>
 	)
 }

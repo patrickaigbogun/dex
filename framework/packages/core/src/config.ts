@@ -218,7 +218,13 @@ export async function loadProjectConfig(rootDir = process.cwd()): Promise<DexCor
 			const raw: DexCoreConfig = mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod ?? {}
 			return normalizeConfig(raw)
 		} catch (err) {
-			console.warn(`[@dex/core] failed to load config at ${candidate}:`, err)
+			const cause = err instanceof Error ? err.message : String(err)
+			throw new Error(
+				`Failed to load Dex configuration at ${candidate}: ${cause}\n` +
+					`Fix: Check the syntax and exports of ${rel} (it should export a valid config object or valid JSON).\n` +
+					`Docs: https://dex.dev/docs/configuration`,
+				{ cause: err }
+			)
 		}
 	}
 

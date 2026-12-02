@@ -22,13 +22,17 @@ export declare function injectHeadMeta(html: string, meta: DexHeadMeta): string;
 export declare function escapeJsonForScript(data: unknown): string;
 /**
  * In-memory Incremental Static Regeneration (ISR) cache with stale-while-revalidate
- * tracking and single-flight background revalidation deduplication.
+ * tracking, single-flight background revalidation deduplication, and LRU eviction.
  */
 export declare class IsrCache {
     private entries;
     private inFlight;
     private versions;
     private globalVersion;
+    private readonly maxEntries;
+    constructor(opts?: {
+        maxEntries?: number;
+    });
     get(key: string): {
         html: string;
         status: 'HIT' | 'STALE';
@@ -48,6 +52,7 @@ export type DexRendererOptions = {
         children: React.ReactNode;
     }>;
     indexHtmlPath: string;
+    pprDir?: string;
     defaultStrategy?: DexRenderStrategy;
     defaultRevalidate?: number;
     fonts?: DexFontsConfig;
@@ -60,9 +65,10 @@ export type DexRenderRouteContext = {
     request: Request;
 };
 /**
- * Create a server-side renderer supporting SSR, ISR, and PPR routes.
+ * Create a server-side renderer supporting SSR, ISR, PPR, and `/__dex/data` loading.
  */
 export declare function createDexRenderer(opts: DexRendererOptions): {
     renderRoute: (ctx: DexRenderRouteContext) => Promise<Response | null>;
+    loadRouteData: (ctx: DexRenderRouteContext) => Promise<Response>;
     isrCache: IsrCache;
 };

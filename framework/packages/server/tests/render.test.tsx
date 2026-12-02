@@ -1,10 +1,17 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import React, { Suspense, createContext, use, useContext } from 'react'
+import React, { Suspense, use } from 'react'
+import { prerender } from 'react-dom/static'
 import { Elysia } from 'elysia'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { useParams } from '@dex/router/client'
+import {
+	LoaderDataContext,
+	RouterContext,
+	createStaticRouterState,
+	useLoaderData,
+	useParams,
+} from '@dex/router/client'
 import {
 	IsrCache,
 	createDexRenderer,
@@ -39,7 +46,6 @@ describe('SSR / ISR / PPR server rendering', () => {
 	})
 
 	it('SSR: runs per-request loader, escapes XSS payload, injects metadata, and sets x-dex-render: ssr', async () => {
-		const LoaderDataContext = createContext<any>(undefined)
 		let counter = 0
 
 		function ShellLayout({ children }: { children: React.ReactNode }) {
@@ -47,7 +53,7 @@ describe('SSR / ISR / PPR server rendering', () => {
 		}
 
 		function SsrPage() {
-			const data = useContext(LoaderDataContext)
+			const data = useLoaderData<{ count: number }>()
 			const params = useParams<{ id: string }>()
 			return (
 				<section>
@@ -87,7 +93,6 @@ describe('SSR / ISR / PPR server rendering', () => {
 			routes,
 			indexHtmlPath,
 			GlobalLayout: ShellLayout,
-			LoaderDataContext,
 		})
 
 		const app = new Elysia().use(
@@ -124,12 +129,11 @@ describe('SSR / ISR / PPR server rendering', () => {
 	})
 
 	it('ISR: handles MISS -> HIT -> STALE (background regen) -> HIT -> revalidatePath -> MISS', async () => {
-		const LoaderDataContext = createContext<any>(undefined)
 		const isrCache = new IsrCache()
 		let version = 0
 
 		function PostsPage() {
-			const data = useContext(LoaderDataContext)
+			const data = useLoaderData<{ version: string }>()
 			return <article data-version={data.version}>Version {data.version}</article>
 		}
 
@@ -157,7 +161,6 @@ describe('SSR / ISR / PPR server rendering', () => {
 			routes,
 			indexHtmlPath,
 			isrCache,
-			LoaderDataContext,
 		})
 
 		const app = new Elysia().use(
@@ -352,5 +355,362 @@ describe('SSR / ISR / PPR server rendering', () => {
 		expect(res.status).toBe(200)
 		expect(res.headers.get('x-dex-render')).toBeNull()
 		expect(await res.text()).toContain('<div id="root"></div>')
+	})
+
+	it('IsrCache enforces maxEntries with LRU eviction and refreshes order on get hit', () => {
+		const cache = new IsrCache({ maxEntries: 2 })
+		cache.set('/a', '<html>A</html>', 60)
+		cache.set('/b', '<html>B</html>', 60)
+
+		// Access /a so /b becomes the least recently used entry
+		expect(cache.get('/a')).toEqual({ html: '<html>A</html>', status: 'HIT' })
+
+		// Adding /c evicts /b while keeping /a and /c
+		cache.set('/c', '<html>C</html>', 60)
+		expect(cache.get('/b')).toBeNull()
+		expect(cache.get('/a')?.html).toBe('<html>A</html>')
+		expect(cache.get('/c')?.html).toBe('<html>C</html>')
+
+		// Updating an existing key refreshes it without evicting /a
+		cache.set('/c', '<html>C2</html>', 60)
+		expect(cache.get('/a')?.html).toBe('<html>A</html>')
+		expect(cache.get('/c')?.html).toBe('<html>C2</html>')
+	})
+
+	it('PPR (build-time shell): streams prelude.html and resumes Suspense holes via React 19.2 resume()', async () => {
+		function DynamicGreeting() {
+			const loaderPromise = useLoaderData<Promise<{ user: string }>>()
+			const data = use(loaderPromise)
+			return <div data-resumed="true">Welcome back, {data.user}</div>
+		}
+
+		function PrerenderedPprPage() {
+			return (
+				<div>
+					<header>Build-time Static Shell</header>
+					<Suspense fallback={<div>Loading greeting...</div>}>
+						<DynamicGreeting />
+					</Suspense>
+				</div>
+			)
+		}
+
+		// Simulate build-time React 19.2 prerender() with aborted unresolved Suspense
+		const pprDir = path.join(tmpDir, 'ppr-shells')
+		const routeShellDir = path.join(pprDir, 'ppr-resume')
+		mkdirSync(routeShellDir, { recursive: true })
+
+		const ac = new AbortController()
+		setTimeout(() => ac.abort(), 5)
+		const buildTree = (
+			<RouterContext.Provider value={createStaticRouterState('/ppr-resume', {})}>
+				<LoaderDataContext.Provider value={new Promise(() => {})}>
+					<PrerenderedPprPage />
+				</LoaderDataContext.Provider>
+			</RouterContext.Provider>
+		)
+		const { prelude, postponed } = await prerender(buildTree, {
+			signal: ac.signal,
+			onError(err) {
+				if ((err as any)?.name !== 'AbortError') console.error(err)
+			},
+		})
+		expect(postponed).not.toBeNull()
+		const preludeHtml = await new Response(prelude).text()
+		writeFileSync(path.join(routeShellDir, 'prelude.html'), preludeHtml)
+		writeFileSync(path.join(routeShellDir, 'postponed.json'), JSON.stringify(postponed))
+
+		let reqCount = 0
+		const routes = [
+			{
+				file: 'ppr-resume.tsx',
+				path: '/ppr-resume',
+				segments: [{ kind: 'static', value: 'ppr-resume' }],
+				importPage: async () => ({
+					default: PrerenderedPprPage,
+					metadata: {
+						title: 'PPR Resumed Page',
+						renderStrategy: 'ppr',
+					},
+					loader: async () => {
+						reqCount += 1
+						await Bun.sleep(20)
+						return { user: `Alice#${reqCount}` }
+					},
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({
+			routes,
+			indexHtmlPath,
+			pprDir,
+		})
+
+		const app = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath,
+				renderRoute: renderer.renderRoute,
+			})
+		)
+
+		const res = await app.handle(
+			new Request('http://localhost/ppr-resume', { headers: { accept: 'text/html' } })
+		)
+		expect(res.status).toBe(200)
+		expect(res.headers.get('x-dex-render')).toBe('ppr')
+		expect(res.headers.get('x-dex-ppr')).toBe('resume')
+
+		const reader = res.body!.getReader()
+		const decoder = new TextDecoder()
+		const chunks: string[] = []
+		while (true) {
+			const { done, value } = await reader.read()
+			if (done) break
+			chunks.push(decoder.decode(value, { stream: true }))
+		}
+		chunks.push(decoder.decode())
+		const fullHtml = chunks.join('')
+
+		expect(chunks.length).toBeGreaterThanOrEqual(2)
+		expect(chunks[0]).toContain('Build-time Static Shell')
+		expect(chunks[0]).toContain('Loading greeting...')
+		expect(fullHtml).toContain('<title>PPR Resumed Page</title>')
+		expect(fullHtml).toContain('Welcome back, <!-- -->Alice#1')
+		expect(fullHtml).toContain('$RC(')
+		expect(fullHtml).toContain('__dex-loader-data')
+	})
+
+	it('PPR (dev mode without pprDir): does not block static shell on slow loader()', async () => {
+		function SlowHole() {
+			const data = use(useLoaderData<Promise<{ text: string }>>())
+			return <p>{data.text}</p>
+		}
+
+		function DevPprPage() {
+			return (
+				<div>
+					<header>Immediate Dev Shell</header>
+					<Suspense fallback={<span>Skeleton</span>}>
+						<SlowHole />
+					</Suspense>
+				</div>
+			)
+		}
+
+		const routes = [
+			{
+				file: 'ppr-dev.tsx',
+				path: '/ppr-dev',
+				segments: [{ kind: 'static', value: 'ppr-dev' }],
+				importPage: async () => ({
+					default: DevPprPage,
+					metadata: { renderStrategy: 'ppr' },
+					loader: async () => {
+						await Bun.sleep(60)
+						return { text: 'Loaded After Shell' }
+					},
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath })
+		const startedAt = performance.now()
+		const res = await renderer.renderRoute({
+			pathname: '/ppr-dev',
+			url: new URL('http://localhost/ppr-dev'),
+			request: new Request('http://localhost/ppr-dev'),
+		})
+		const headersElapsedMs = performance.now() - startedAt
+		expect(res).not.toBeNull()
+		expect(headersElapsedMs).toBeLessThan(45)
+
+		const html = await res!.text()
+		expect(html).toContain('Immediate Dev Shell')
+		expect(html).toContain('Skeleton')
+		expect(html).toContain('Loaded After Shell')
+	})
+
+	it('/__dex/data?path=... returns loader JSON, handles no-loader routes, and rejects missing path', async () => {
+		const routes = [
+			{
+				file: 'items/[id].tsx',
+				path: '/items/:id',
+				segments: [
+					{ kind: 'static', value: 'items' },
+					{ kind: 'param', name: 'id' },
+				],
+				importPage: async () => ({
+					default: () => <div>Item</div>,
+					metadata: { renderStrategy: 'ssr' },
+					loader: async ({ params, query }: any) => ({
+						id: params.id,
+						tab: query.get('tab'),
+					}),
+				}),
+			},
+			{
+				file: 'static-page.tsx',
+				path: '/static-page',
+				segments: [{ kind: 'static', value: 'static-page' }],
+				importPage: async () => ({
+					default: () => <div>Static</div>,
+					metadata: { renderStrategy: 'ssr' },
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath })
+		const app = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath,
+				renderRoute: renderer.renderRoute,
+				loadRouteData: renderer.loadRouteData,
+			})
+		)
+
+		const resWithLoader = await app.handle(
+			new Request('http://localhost/__dex/data?path=%2Fitems%2F99%3Ftab%3Dspecs', {
+				headers: { accept: 'application/json' },
+			})
+		)
+		expect(resWithLoader.status).toBe(200)
+		expect(await resWithLoader.json()).toEqual({
+			hasLoader: true,
+			data: { id: '99', tab: 'specs' },
+		})
+
+		const resNoLoader = await app.handle(
+			new Request('http://localhost/__dex/data?path=/static-page', {
+				headers: { accept: 'application/json' },
+			})
+		)
+		expect(resNoLoader.status).toBe(200)
+		expect(await resNoLoader.json()).toEqual({ hasLoader: false })
+
+		const resMissingRoute = await app.handle(
+			new Request('http://localhost/__dex/data?path=/nonexistent')
+		)
+		expect(resMissingRoute.status).toBe(404)
+		expect(await resMissingRoute.json()).toEqual({ hasLoader: false })
+
+		const resMissingQuery = await app.handle(new Request('http://localhost/__dex/data'))
+		expect(resMissingQuery.status).toBe(400)
+	})
+
+	it('throws explicit errors on unknown renderStrategy, missing default export, dynamic layout error, and loader failure', async () => {
+		const routes = [
+			{
+				file: 'bad-strategy.tsx',
+				path: '/bad-strategy',
+				segments: [{ kind: 'static', value: 'bad-strategy' }],
+				importPage: async () => ({
+					default: () => <div />,
+					metadata: { renderStrategy: 'unknown-mode' },
+				}),
+			},
+			{
+				file: 'no-default.tsx',
+				path: '/no-default',
+				segments: [{ kind: 'static', value: 'no-default' }],
+				importPage: async () => ({
+					metadata: { renderStrategy: 'ssr' },
+				}),
+			},
+			{
+				file: 'bad-layout.tsx',
+				path: '/bad-layout',
+				segments: [{ kind: 'static', value: 'bad-layout' }],
+				importPage: async () => ({
+					default: () => <div />,
+					metadata: { renderStrategy: 'ssr' },
+					layout: () => {
+						throw new Error('layout selector exploded')
+					},
+				}),
+			},
+			{
+				file: 'boom-ssr.tsx',
+				path: '/boom-ssr',
+				segments: [{ kind: 'static', value: 'boom-ssr' }],
+				importPage: async () => ({
+					default: () => <div />,
+					metadata: { renderStrategy: 'ssr' },
+					loader: async () => {
+						throw new Error('SSR loader failed')
+					},
+				}),
+			},
+			{
+				file: 'boom-isr.tsx',
+				path: '/boom-isr',
+				segments: [{ kind: 'static', value: 'boom-isr' }],
+				importPage: async () => ({
+					default: () => <div />,
+					metadata: { renderStrategy: 'isr' },
+					loader: async () => {
+						throw new Error('ISR loader failed')
+					},
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath })
+		const app = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath,
+				renderRoute: renderer.renderRoute,
+			})
+		)
+
+		await expect(
+			renderer.renderRoute({
+				pathname: '/bad-strategy',
+				url: new URL('http://localhost/bad-strategy'),
+				request: new Request('http://localhost/bad-strategy'),
+			})
+		).rejects.toThrow('Unknown renderStrategy "unknown-mode"')
+
+		const badStrategyRes = await app.handle(
+			new Request('http://localhost/bad-strategy', { headers: { accept: 'text/html' } })
+		)
+		expect(badStrategyRes.status).toBe(500)
+
+		await expect(
+			renderer.renderRoute({
+				pathname: '/no-default',
+				url: new URL('http://localhost/no-default'),
+				request: new Request('http://localhost/no-default'),
+			})
+		).rejects.toThrow('Missing default component export')
+
+		const noDefaultRes = await app.handle(
+			new Request('http://localhost/no-default', { headers: { accept: 'text/html' } })
+		)
+		expect(noDefaultRes.status).toBe(500)
+
+		await expect(
+			renderer.renderRoute({
+				pathname: '/bad-layout',
+				url: new URL('http://localhost/bad-layout'),
+				request: new Request('http://localhost/bad-layout'),
+			})
+		).rejects.toThrow('layout selector exploded')
+
+		await expect(
+			renderer.renderRoute({
+				pathname: '/boom-ssr',
+				url: new URL('http://localhost/boom-ssr'),
+				request: new Request('http://localhost/boom-ssr'),
+			})
+		).rejects.toThrow('SSR loader failed')
+
+		await expect(
+			renderer.renderRoute({
+				pathname: '/boom-isr',
+				url: new URL('http://localhost/boom-isr'),
+				request: new Request('http://localhost/boom-isr'),
+			})
+		).rejects.toThrow('ISR loader failed')
 	})
 })

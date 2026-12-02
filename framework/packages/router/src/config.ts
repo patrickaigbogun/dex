@@ -89,7 +89,15 @@ export async function loadDexConfig(startDir = process.cwd()): Promise<{ config:
 					cachedConfigs.set(resolvedStartDir, result)
 					return result
 				} catch (err) {
-					console.warn(`[dex-router] failed to load config at ${candidate}:`, err)
+					const causeMessage = err instanceof Error ? err.message : String(err)
+					const isJson = candidate.endsWith('.json')
+					const suggestedFix = isJson
+						? 'Verify the JSON syntax in this configuration file.'
+						: 'Verify the file has valid syntax, all imports resolve, and it exports a valid config object.'
+					throw new Error(
+						`[dex-router] Failed to load config at "${candidate}": ${causeMessage}. ${suggestedFix} Docs: https://dex.dev/docs/configuration`,
+						{ cause: err }
+					)
 				}
 			}
 		}

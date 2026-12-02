@@ -28,48 +28,165 @@ function resolveApiEntry(rootDir: string): string | null {
 	return null
 }
 
+function escapeHtml(val: string): string {
+	return val
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;')
+}
+
+function formatDevError(err: unknown): {
+	message: string
+	stack: string
+	fix: string
+	docsUrl: string
+	logText: string
+} {
+	const rawMessage = err instanceof Error ? err.message : String(err)
+	const lines = rawMessage.split('\n')
+	const fixLine = lines.find((l) => l.startsWith('Fix:'))
+	const docsLine = lines.find((l) => l.startsWith('Docs:'))
+
+	const docsMatch = rawMessage.match(/https:\/\/dex\.dev\/[^\s)]+/)
+	const docsUrl = docsLine ? docsLine.replace(/^Docs:\s*/, '').trim() : (docsMatch?.[0] ?? 'https://dex.dev/docs/configuration')
+	const fix = fixLine
+		? fixLine.replace(/^Fix:\s*/, '').trim()
+		: 'Check the file shown in the error details below, fix the syntax or export issue, and save to reload.'
+
+	const message = lines
+		.filter((l) => !l.startsWith('Fix:') && !l.startsWith('Docs:'))
+		.join('\n')
+		.trim()
+
+	const stackParts: string[] = []
+	if (err instanceof Error && err.stack) {
+		stackParts.push(err.stack)
+		const cause = (err as Error & { cause?: unknown }).cause
+		if (cause instanceof Error && cause.stack) {
+			stackParts.push(`Caused by: ${cause.stack}`)
+		} else if (cause !== undefined) {
+			stackParts.push(`Caused by: ${String(cause)}`)
+		}
+	} else {
+		stackParts.push(rawMessage)
+	}
+	const stack = stackParts.join('\n\n')
+	const logText = `[dex-dev] Initialization error:\n${rawMessage}\n${stack}\nFix: ${fix}\nDocs: ${docsUrl}`
+
+	return { message, stack, fix, docsUrl, logText }
+}
+
+function buildDevErrorApp(err: unknown) {
+	const info = formatDevError(err)
+	console.error(info.logText)
+
+	const html = `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Dex Dev Error</title>
+	<style>
+		body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: #111827; color: #f9fafb; margin: 0; padding: 2rem; line-height: 1.5; }
+		.card { max-width: 860px; margin: 0 auto; background: #1f2937; border: 1px solid #ef4444; border-radius: 10px; padding: 1.5rem; }
+		.badge { display: inline-block; background: #7f1d1d; color: #fecaca; font-size: 0.75rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 999px; letter-spacing: 0.04em; text-transform: uppercase; }
+		h1 { margin: 0.75rem 0 1rem; font-size: 1.35rem; color: #fca5a5; }
+		.box { background: #111827; border: 1px solid #374151; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+		.label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #9ca3af; margin-bottom: 0.35rem; font-weight: 600; }
+		pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.875rem; color: #e5e7eb; }
+		a { color: #60a5fa; text-decoration: underline; }
+	</style>
+</head>
+<body>
+	<div class="card">
+		<span class="badge">500 · Dev Server Error</span>
+		<h1>Failed to initialize Dex dev server</h1>
+		<div class="box">
+			<div class="label">Error</div>
+			<pre>${escapeHtml(info.message)}</pre>
+		</div>
+		<div class="box">
+			<div class="label">Suggested Fix</div>
+			<p style="margin:0">${escapeHtml(info.fix)}</p>
+			<p style="margin:0.5rem 0 0">Docs: <a href="${escapeHtml(info.docsUrl)}" target="_blank" rel="noreferrer">${escapeHtml(info.docsUrl)}</a></p>
+		</div>
+		<div class="box">
+			<div class="label">Stack Trace</div>
+			<pre>${escapeHtml(info.stack)}</pre>
+		</div>
+	</div>
+	<script>
+		(() => {
+			try {
+				const es = new EventSource('/__dev/reload')
+				es.addEventListener('reload', () => location.reload())
+			} catch {}
+		})()
+	</script>
+</body>
+</html>`
+
+	return new Elysia()
+		.use(dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' }))
+		.use(dexDevReloadRouter({ watchFiles: [], watchDirs: [] }))
+		.all('*', ({ set }) => {
+			set.status = 500
+			return new Response(html, {
+				status: 500,
+				headers: {
+					'content-type': 'text/html; charset=utf-8',
+					'cache-control': 'no-store',
+				},
+			})
+		})
+}
+
 /**
  * Compose the Elysia dev server for a Dex project with opt-in API and frontend mounting.
  */
 export async function createDevServer(rootDir = process.cwd()): Promise<any> {
 	const resolvedRoot = path.resolve(rootDir)
-	const config = await loadProjectConfig(resolvedRoot)
 
-	let app: any = new Elysia().use(dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' }))
+	try {
+		const config = await loadProjectConfig(resolvedRoot)
 
-	const apiEntry = resolveApiEntry(resolvedRoot)
-	if (apiEntry) {
-		const apiMod: any = await import(pathToFileURL(apiEntry).href)
-		const apiRoutes = apiMod?.apiRoutes ?? apiMod?.default
-		const apiPrefix = config.apiPrefix ?? config.api?.prefix ?? '/api'
-		if (typeof apiRoutes === 'function') {
-			app = app.group(apiPrefix, (api: any) => api.use(apiRoutes()))
-		} else if (apiRoutes) {
-			app = app.group(apiPrefix, (api: any) => api.use(apiRoutes))
+		let app: any = new Elysia().use(dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' }))
+
+		const apiEntry = resolveApiEntry(resolvedRoot)
+		if (apiEntry) {
+			const apiMod: any = await import(pathToFileURL(apiEntry).href)
+			const apiRoutes = apiMod?.apiRoutes ?? apiMod?.default
+			const apiPrefix = config.apiPrefix ?? config.api?.prefix ?? '/api'
+			if (typeof apiRoutes === 'function') {
+				app = app.group(apiPrefix, (api: any) => api.use(apiRoutes()))
+			} else if (apiRoutes) {
+				app = app.group(apiPrefix, (api: any) => api.use(apiRoutes))
+			}
 		}
-	}
 
-	const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'
-	const indexHtmlPath = path.join(resolvedRoot, 'web', 'public', 'index.html')
-	const assetsDir = path.join(resolvedRoot, 'web', 'public', 'assets')
+		const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'
+		const indexHtmlPath = path.join(resolvedRoot, 'web', 'public', 'index.html')
+		const assetsDir = path.join(resolvedRoot, 'web', 'public', 'assets')
 
-	if (!apiOnly && existsSync(indexHtmlPath)) {
-		const watchFiles = (
-			config.watchFiles && config.watchFiles.length > 0
-				? config.watchFiles
-				: ['web/public/assets/client.js', 'web/public/assets/styles.css']
-		).map((p) => path.resolve(resolvedRoot, p))
+		if (!apiOnly && existsSync(indexHtmlPath)) {
+			const watchFiles = (
+				config.watchFiles && config.watchFiles.length > 0
+					? config.watchFiles
+					: ['web/public/assets/client.js', 'web/public/assets/styles.css']
+			).map((p) => path.resolve(resolvedRoot, p))
 
-		const watchDirs = (
-			config.watchDirs && config.watchDirs.length > 0
-				? config.watchDirs
-				: ['web/public/assets']
-		).map((p) => path.resolve(resolvedRoot, p))
+			const watchDirs = (
+				config.watchDirs && config.watchDirs.length > 0
+					? config.watchDirs
+					: ['web/public/assets']
+			).map((p) => path.resolve(resolvedRoot, p))
 
-		let renderRoute: any = undefined
-		const routesPath = path.join(resolvedRoot, config.outRoutesTs ?? '.dex/generated/routes.ts')
-		if (existsSync(routesPath)) {
-			try {
+			let renderRoute: any = undefined
+			let loadRouteData: any = undefined
+			const routesPath = path.join(resolvedRoot, config.outRoutesTs ?? '.dex/generated/routes.ts')
+			if (existsSync(routesPath)) {
 				const routesMod: any = await import(`${pathToFileURL(routesPath).href}?t=${Date.now()}`)
 				const routes = routesMod?.routes
 				if (Array.isArray(routes) && routes.length > 0) {
@@ -97,29 +214,31 @@ export async function createDevServer(rootDir = process.cwd()): Promise<any> {
 						fonts: config.fonts,
 					})
 					renderRoute = renderer.renderRoute
+					loadRouteData = renderer.loadRouteData
 				}
-			} catch {
-				// Fallback to SPA/SSG when generated routes cannot be imported
 			}
+
+			app = app
+				.use(dexAssetsRoute({ assetsDir }))
+				.use(dexDevReloadRouter({ watchFiles, watchDirs }))
+				.use(
+					dexSpaFallback({
+						indexHtmlPath,
+						subdomains: config.subdomains ?? {},
+						fonts: config.fonts ?? {},
+						trustProxy: config.server?.trustProxy,
+						allowedHosts: config.server?.allowedHosts,
+						renderRoute,
+						loadRouteData,
+					})
+				)
 		}
 
-		app = app
-			.use(dexAssetsRoute({ assetsDir }))
-			.use(dexDevReloadRouter({ watchFiles, watchDirs }))
-			.use(
-				dexSpaFallback({
-					indexHtmlPath,
-					subdomains: config.subdomains ?? {},
-					fonts: config.fonts ?? {},
-					trustProxy: config.server?.trustProxy,
-					allowedHosts: config.server?.allowedHosts,
-					renderRoute,
-				})
-			)
+		app = await runPluginHook(config.plugins, 'onServer', app, { rootDir: resolvedRoot, mode: 'dev' })
+		return app
+	} catch (err) {
+		return buildDevErrorApp(err)
 	}
-
-	app = await runPluginHook(config.plugins, 'onServer', app, { rootDir: resolvedRoot, mode: 'dev' })
-	return app
 }
 
 /**
@@ -127,7 +246,12 @@ export async function createDevServer(rootDir = process.cwd()): Promise<any> {
  */
 export async function startDevServer(rootDir = process.cwd()): Promise<any> {
 	const resolvedRoot = path.resolve(rootDir)
-	const config = await loadProjectConfig(resolvedRoot)
+	let config: any = {}
+	try {
+		config = await loadProjectConfig(resolvedRoot)
+	} catch {
+		// createDevServer logs the config error and serves a dev error page while staying alive
+	}
 	const app = await createDevServer(resolvedRoot)
 
 	const basePort = Number(process.env.PORT ?? config.port ?? config.server?.port ?? 7990)

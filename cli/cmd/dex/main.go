@@ -15,7 +15,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.5.6"
+var Version = "0.5.7"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -142,7 +142,7 @@ func cmdPieGenerate(args core.ParsedArgs) error {
 
 	cfg, err := core.LoadDexConfig(found)
 	if err != nil {
-		cfg = &core.DexConfig{}
+		return fmt.Errorf("failed to load Dex config (%s): %w", found.ConfigPath, err)
 	}
 
 	var spec string
@@ -321,7 +321,10 @@ func run(argv []string) error {
 		if found == nil {
 			return errors.New("Not in a Dex project (missing config/core/index.* or dex.config.*)")
 		}
-		cfg, _ := core.LoadDexConfig(found)
+		cfg, err := core.LoadDexConfig(found)
+		if err != nil {
+			return fmt.Errorf("failed to load Dex config (%s): %w", found.ConfigPath, err)
+		}
 		port := 0
 		buildOutDir := ""
 		if cfg != nil {

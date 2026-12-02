@@ -1,5 +1,5 @@
 import React from 'react';
-import type { LayoutModule, Metadata, NavigateOptions, Params, PrefetchStrategy, Route, RouteContext, RouteSegment } from '../types';
+import type { LayoutModule, LayoutSelector, Metadata, NavigateOptions, Params, PrefetchStrategy, Route, RouteContext, RouteSegment } from '../types';
 export type RouterState = RouteContext & {
     navigate: (to: string, options?: NavigateOptions) => void;
     prefetch: (to: string) => Promise<void>;
@@ -37,6 +37,7 @@ export declare function useHead(meta?: Metadata): void;
  * Declarative head metadata component that updates `<title>` and `<meta>` tags on mount/update.
  */
 export declare function Head(props: HeadProps): null;
+export declare function resolveLayoutName(sel: LayoutSelector | undefined): string | undefined;
 /**
  * Access route params from the current match.
  */
@@ -84,7 +85,7 @@ export declare function useOutletContext<T = any>(): T;
  */
 export declare function readHydratedLoaderData<T = any>(): T | undefined;
 /**
- * Access route loader data from `LoaderDataContext` (SSR) or hydrated DOM script (client).
+ * Access route loader data from `LoaderDataContext` (SSR or client navigation fetch) or hydrated DOM script (initial client mount).
  */
 export declare function useLoaderData<T = any>(): T;
 export type LinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {
@@ -126,14 +127,26 @@ export type RouterErrorBoundaryProps = {
     fallback?: React.ComponentType<{
         error: unknown;
         reset: () => void;
+    }> | React.ComponentType<{
+        error: unknown;
+        reset?: () => void;
     }>;
     resetKey?: string;
+    onReset?: () => void;
 };
 type RouterErrorBoundaryState = {
     hasError: boolean;
     error: unknown;
     prevResetKey?: string;
 };
+/**
+ * Delays rendering a `<Suspense>` loading fallback until `delayMs` (default 150ms) elapses
+ * so fast route transitions or module resolutions do not flash a spinner.
+ */
+export declare function DelayedFallback(props: {
+    delayMs?: number;
+    children?: React.ReactNode;
+}): import("react/jsx-runtime").JSX.Element | null;
 /**
  * Error boundary wrapping rendered router views and layouts.
  */
@@ -168,7 +181,8 @@ export type FileRouterProps = {
     subdomains?: Record<string, string>;
 };
 /**
- * File-based router that renders pages and layouts with zero-flicker concurrent transitions.
+ * File-based router that renders pages and layouts with React 19 `React.lazy` + `<Suspense>`
+ * concurrent transitions and client-side loader data refresh.
  */
 export declare function FileRouter(props: FileRouterProps): import("react/jsx-runtime").JSX.Element;
 export {};

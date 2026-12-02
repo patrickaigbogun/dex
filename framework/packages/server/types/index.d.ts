@@ -61,6 +61,12 @@ export declare function dexAssetsRoute(opts: {
     standaloneSchema: {};
     response: {};
 }>;
+/**
+ * Dev-only SSE endpoint for triggering a client reload.
+ *
+ * Callers may pass `watchFiles` and `watchDirs` explicitly; omitted values
+ * default to `web/public/assets/*` relative to `process.cwd()`.
+ */
 export declare function dexDevReloadRouter(opts?: {
     watchFiles?: string[];
     watchDirs?: string[];
@@ -108,7 +114,7 @@ export declare function dexDevReloadRouter(opts?: {
     response: {};
 }>;
 /**
- * SPA fallback that serves prerendered SSG pages or the index HTML for non-asset GET requests.
+ * SPA fallback that serves prerendered SSG pages, SSR/ISR/PPR routes, `/__dex/data`, or index HTML.
  */
 export declare function dexSpaFallback(opts: {
     indexHtmlPath: string;
@@ -124,6 +130,12 @@ export declare function dexSpaFallback(opts: {
         request: Request;
     }) => Promise<DexHeadMeta | null> | DexHeadMeta | null;
     renderRoute?: (ctx: {
+        pathname: string;
+        url: URL;
+        hostname: string;
+        request: Request;
+    }) => Promise<Response | null> | Response | null;
+    loadRouteData?: (ctx: {
         pathname: string;
         url: URL;
         hostname: string;
@@ -154,7 +166,7 @@ export declare function dexSpaFallback(opts: {
             query: unknown;
             headers: unknown;
             response: {
-                200: Response | Bun.BunFile | "Method Not Allowed" | "Not Found" | "Bad Path" | "Forbidden";
+                200: Response | Bun.BunFile | "Forbidden" | "Bad Path" | "Method Not Allowed" | "Not Found";
                 422: {
                     type: "validation";
                     on: string;

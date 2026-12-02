@@ -2,22 +2,31 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
+	FileRouter,
 	Link,
 	RouterContext,
 	RouterErrorBoundary,
 	createStaticRouterState,
 	hasUnsafeScheme,
+	resolveLayoutName,
 	resolveMainDomainSubdomainRedirect,
 	resolveSubdomainMount,
 	toExternalHref,
 	toExternalPathname,
 	toInternalPathname,
+	useLoaderData,
 	useLocation,
 	useParams,
 	useQuery,
+	type RouterState,
 } from '../src/client/router'
+import type { Route } from '../src/types'
 
 const originalWindow = (globalThis as any).window
+const originalDocument = (globalThis as any).document
+const originalFetch = globalThis.fetch
+const originalNodeEnv = process.env.NODE_ENV
+const originalConsoleError = console.error
 
 function withMockWindow(loc: Partial<Location>, fn: () => void) {
 	;(globalThis as any).window = {
@@ -49,6 +58,18 @@ afterEach(() => {
 	} else {
 		;(globalThis as any).window = originalWindow
 	}
+	if (originalDocument === undefined) {
+		delete (globalThis as any).document
+	} else {
+		;(globalThis as any).document = originalDocument
+	}
+	globalThis.fetch = originalFetch
+	if (originalNodeEnv === undefined) {
+		delete process.env.NODE_ENV
+	} else {
+		process.env.NODE_ENV = originalNodeEnv
+	}
+	console.error = originalConsoleError
 })
 
 describe('Subdomain routing helpers', () => {
@@ -201,5 +222,563 @@ describe('RouterErrorBoundary', () => {
 			{ hasError: true, error: new Error('boom'), prevResetKey: '/old' }
 		)
 		expect(unchangedState).toBeNull()
+	})
+})
+
+function mountClientTree<P extends Record<string, any>>(
+	RootComponent: React.ComponentType<P>,
+	initialProps: P
+) {
+	const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
+	const FRAGMENT_TYPE = Symbol.for('react.fragment')
+	const CONTEXT_TYPE = Symbol.for('react.context')
+	const LAZY_TYPE = Symbol.for('react.lazy')
+	const SUSPENSE_TYPE = React.Suspense
+
+	type NodeRecord = {
+		hooks: any[]
+		cleanups: Map<number, () => void>
+		classInstance?: any
+	}
+
+	const nodes = new Map<string, NodeRecord>()
+	const pendingThenables = new WeakSet<PromiseLike<any>>()
+	const capturedContexts = new Map<React.Context<any>, any>()
+	let hostTree: React.ReactNode = null
+	let unmounted = false
+	let renderQueued = false
+
+	const depsEqual = (a?: any[], b?: any[]) => {
+		if (!a || !b || a.length !== b.length) return false
+		for (let i = 0; i < a.length; i++) {
+			if (!Object.is(a[i], b[i])) return false
+		}
+		return true
+	}
+
+	function scheduleRender() {
+		if (unmounted || renderQueued) return
+		renderQueued = true
+		queueMicrotask(() => {
+			renderQueued = false
+			if (!unmounted) render()
+		})
+	}
+
+	function render(): React.ReactNode {
+		if (unmounted) return hostTree
+		const activePaths = new Set<string>()
+		const pendingEffects: Array<{ path: string; index: number; fn: () => void | (() => void) }> = []
+		const contextValues = new Map<React.Context<any>, any[]>()
+
+		function renderElement(node: React.ReactNode, nodePath: string): React.ReactNode {
+			if (node === null || node === undefined || typeof node === 'boolean') return null
+			if (typeof node === 'string' || typeof node === 'number') return node
+			if (Array.isArray(node)) {
+				const rendered = node.map((child, idx) => renderElement(child, `${nodePath}.arr[${idx}]`))
+				return React.createElement(React.Fragment, null, ...rendered)
+			}
+			if (!React.isValidElement(node)) return node
+
+			const el = node as React.ReactElement<any>
+			const type: any = el.type
+			const elProps: any = el.props ?? {}
+			const keySuffix = el.key != null ? `#${String(el.key)}` : ''
+			const fullPath = `${nodePath}${keySuffix}`
+
+			if (type === FRAGMENT_TYPE) {
+				return renderElement(elProps.children, `${fullPath}.frag`)
+			}
+
+			if (type && typeof type === 'object' && type.$$typeof === CONTEXT_TYPE) {
+				const ctx = type as React.Context<any>
+				capturedContexts.set(ctx, elProps.value)
+				let stack = contextValues.get(ctx)
+				if (!stack) {
+					stack = []
+					contextValues.set(ctx, stack)
+				}
+				stack.push(elProps.value)
+				try {
+					return renderElement(elProps.children, `${fullPath}.ctx`)
+				} finally {
+					stack.pop()
+				}
+			}
+
+			if (type === SUSPENSE_TYPE) {
+				try {
+					return renderElement(elProps.children, `${fullPath}.suspense-content`)
+				} catch (thrown: any) {
+					if (thrown && typeof thrown.then === 'function') {
+						if (!pendingThenables.has(thrown)) {
+							pendingThenables.add(thrown)
+							thrown.then(
+								() => scheduleRender(),
+								() => scheduleRender()
+							)
+						}
+						return renderElement(elProps.fallback, `${fullPath}.suspense-fallback`)
+					}
+					throw thrown
+				}
+			}
+
+			if (type && typeof type === 'object' && type.$$typeof === LAZY_TYPE) {
+				const Resolved = type._init(type._payload)
+				return renderElement(React.createElement(Resolved, elProps), `${fullPath}.lazy`)
+			}
+
+			if (typeof type === 'string') {
+				if (elProps.children === undefined) return el
+				const renderedChildren = renderElement(elProps.children, `${fullPath}.${type}`)
+				return React.cloneElement(el, undefined, renderedChildren)
+			}
+
+			if (typeof type === 'function' && type.prototype && type.prototype.isReactComponent) {
+				activePaths.add(fullPath)
+				let rec = nodes.get(fullPath)
+				if (!rec) {
+					rec = { hooks: [], cleanups: new Map() }
+					nodes.set(fullPath, rec)
+				}
+				if (!rec.classInstance) {
+					rec.classInstance = new type(elProps)
+					rec.classInstance.setState = (partial: any) => {
+						const next =
+							typeof partial === 'function'
+								? partial(rec!.classInstance.state, rec!.classInstance.props)
+								: partial
+						rec!.classInstance.state = { ...rec!.classInstance.state, ...next }
+						scheduleRender()
+					}
+				}
+				rec.classInstance.props = elProps
+				if (typeof type.getDerivedStateFromProps === 'function') {
+					const derived = type.getDerivedStateFromProps(elProps, rec.classInstance.state)
+					if (derived) rec.classInstance.state = { ...rec.classInstance.state, ...derived }
+				}
+				try {
+					const out = rec.classInstance.render()
+					return renderElement(out, `${fullPath}.cls`)
+				} catch (err: any) {
+					if (err && typeof err.then === 'function') throw err
+					if (typeof type.getDerivedStateFromError === 'function') {
+						const derived = type.getDerivedStateFromError(err)
+						rec.classInstance.state = { ...rec.classInstance.state, ...derived }
+						if (typeof rec.classInstance.componentDidCatch === 'function') {
+							rec.classInstance.componentDidCatch(err, { componentStack: '' })
+						}
+						const fallbackOut = rec.classInstance.render()
+						return renderElement(fallbackOut, `${fullPath}.cls-err`)
+					}
+					throw err
+				}
+			}
+
+			if (typeof type === 'function') {
+				activePaths.add(fullPath)
+				let rec = nodes.get(fullPath)
+				if (!rec) {
+					rec = { hooks: [], cleanups: new Map() }
+					nodes.set(fullPath, rec)
+				}
+				let hookIndex = 0
+				const dispatcher = {
+					useContext<T>(ctx: React.Context<T>): T {
+						const stack = contextValues.get(ctx)
+						if (stack && stack.length > 0) return stack[stack.length - 1]
+						return (ctx as any)._currentValue
+					},
+					useState<S>(initial: S | (() => S)): [S, (next: S | ((prev: S) => S)) => void] {
+						const idx = hookIndex++
+						if (!(idx in rec!.hooks)) {
+							rec!.hooks[idx] = typeof initial === 'function' ? (initial as () => S)() : initial
+						}
+						const setState = (next: S | ((prev: S) => S)) => {
+							if (unmounted) return
+							const prev = rec!.hooks[idx]
+							const value = typeof next === 'function' ? (next as (prev: S) => S)(prev) : next
+							if (!Object.is(prev, value)) {
+								rec!.hooks[idx] = value
+								render()
+							}
+						}
+						return [rec!.hooks[idx], setState]
+					},
+					useRef<T>(initial: T): { current: T } {
+						const idx = hookIndex++
+						if (!(idx in rec!.hooks)) {
+							rec!.hooks[idx] = { current: initial }
+						}
+						return rec!.hooks[idx]
+					},
+					useMemo<T>(factory: () => T, deps?: any[]): T {
+						const idx = hookIndex++
+						const prev = rec!.hooks[idx]
+						if (!prev || !depsEqual(prev.deps, deps)) {
+							const value = factory()
+							rec!.hooks[idx] = { value, deps }
+							return value
+						}
+						return prev.value
+					},
+					useCallback<T extends Function>(cb: T, deps?: any[]): T {
+						return dispatcher.useMemo(() => cb, deps)
+					},
+					useTransition(): [boolean, (fn: () => void) => void] {
+						return [false, (fn: () => void) => fn()]
+					},
+					useEffect(fn: () => void | (() => void), deps?: any[]) {
+						const idx = hookIndex++
+						const prev = rec!.hooks[idx]
+						if (!prev || !depsEqual(prev.deps, deps)) {
+							rec!.hooks[idx] = { deps }
+							pendingEffects.push({ path: fullPath, index: idx, fn })
+						}
+					},
+				}
+
+				const prevDispatcher = internals.H
+				internals.H = dispatcher
+				let rendered: React.ReactNode
+				try {
+					rendered = type(elProps)
+				} finally {
+					internals.H = prevDispatcher
+				}
+				return renderElement(rendered, `${fullPath}.fn`)
+			}
+
+			return el
+		}
+
+		hostTree = renderElement(React.createElement(RootComponent, initialProps), 'root')
+
+		for (const [nodePath, rec] of nodes.entries()) {
+			if (!activePaths.has(nodePath)) {
+				for (const cleanup of rec.cleanups.values()) {
+					cleanup()
+				}
+				rec.cleanups.clear()
+				nodes.delete(nodePath)
+			}
+		}
+
+		for (const eff of pendingEffects) {
+			if (!activePaths.has(eff.path)) continue
+			const rec = nodes.get(eff.path)
+			if (!rec) continue
+			const prevCleanup = rec.cleanups.get(eff.index)
+			if (prevCleanup) {
+				rec.cleanups.delete(eff.index)
+				prevCleanup()
+			}
+			const cleanup = eff.fn()
+			if (typeof cleanup === 'function') {
+				rec.cleanups.set(eff.index, cleanup)
+			}
+		}
+
+		return hostTree
+	}
+
+	render()
+
+	return {
+		getHostTree: () => hostTree,
+		getMarkup: () => renderToStaticMarkup(<>{hostTree}</>),
+		getContextValue: <T,>(ctx: React.Context<T>): T | undefined => capturedContexts.get(ctx),
+		unmount: () => {
+			unmounted = true
+			for (const rec of nodes.values()) {
+				for (const cleanup of rec.cleanups.values()) {
+					cleanup()
+				}
+				rec.cleanups.clear()
+			}
+			nodes.clear()
+		},
+	}
+}
+
+function setupBrowserEnv(initialPath: string, initialLoaderJson?: string) {
+	const listeners = new Map<string, Set<(e?: any) => void>>()
+	const parseUrl = (raw: string) => {
+		const u = new URL(raw, 'https://example.com')
+		return { pathname: u.pathname, search: u.search, hash: u.hash }
+	}
+
+	const win: any = {
+		scrollY: 0,
+		location: {
+			protocol: 'https:',
+			hostname: 'example.com',
+			port: '',
+			origin: 'https://example.com',
+			...parseUrl(initialPath),
+			assign(url: string) {
+				win.location.href = url
+			},
+			replace(url: string) {
+				win.location.href = url
+			},
+		},
+		history: {
+			state: null as any,
+			pushState(state: any, _title: string, url: string) {
+				win.history.state = state
+				Object.assign(win.location, parseUrl(url))
+			},
+			replaceState(state: any, _title: string, url: string) {
+				win.history.state = state
+				Object.assign(win.location, parseUrl(url))
+			},
+		},
+		scrollTo() {},
+		addEventListener(type: string, fn: (e?: any) => void) {
+			let set = listeners.get(type)
+			if (!set) {
+				set = new Set()
+				listeners.set(type, set)
+			}
+			set.add(fn)
+		},
+		removeEventListener(type: string, fn: (e?: any) => void) {
+			listeners.get(type)?.delete(fn)
+		},
+	}
+	;(globalThis as any).window = win
+
+	let scriptRemoved = false
+	const scriptEl =
+		initialLoaderJson !== undefined
+			? {
+					id: '__dex-loader-data',
+					textContent: initialLoaderJson,
+					remove() {
+						scriptRemoved = true
+					},
+				}
+			: null
+
+	;(globalThis as any).document = {
+		title: '',
+		getElementById(id: string) {
+			if (id === '__dex-loader-data' && scriptEl && !scriptRemoved) {
+				return scriptEl
+			}
+			return null
+		},
+	}
+
+	return {
+		win,
+		scriptEl,
+		wasScriptRemoved: () => scriptRemoved,
+	}
+}
+
+describe('resolveLayoutName error propagation', () => {
+	it('resolves valid layout selectors and propagates thrown errors instead of stripping the layout', () => {
+		expect(resolveLayoutName('admin')).toBe('admin')
+		expect(resolveLayoutName(() => 'dashboard')).toBe('dashboard')
+		expect(resolveLayoutName(undefined)).toBeUndefined()
+
+		expect(() =>
+			resolveLayoutName(() => {
+				throw new Error('Layout selector crashed')
+			})
+		).toThrow('Layout selector crashed')
+	})
+
+	it('propagates LayoutSelector errors inside FileRouter to RouterErrorBoundary', async () => {
+		process.env.NODE_ENV = 'development'
+		console.error = () => {}
+		setupBrowserEnv('/broken-layout')
+
+		const routes: Route[] = [
+			{
+				file: 'broken-layout.tsx',
+				path: '/broken-layout',
+				segments: [{ kind: 'static', value: 'broken-layout' }],
+				importPage: async () => ({
+					layout: () => {
+						throw new Error('Dynamic layout failure')
+					},
+					default: () => <div>Should not render without layout</div>,
+				}),
+			},
+		]
+
+		const mounted = mountClientTree(FileRouter, {
+			routes,
+			loadingDelayMs: 0,
+			layouts: {
+				global: async () => ({ default: ({ children }) => <div data-layout="global">{children}</div> }),
+			},
+		})
+
+		await new Promise((r) => setTimeout(r, 20))
+		const html = mounted.getMarkup()
+		expect(html).toContain('Dynamic layout failure')
+		expect(html).toContain('data-dex-error-overlay="true"')
+		expect(html).not.toContain('Should not render without layout')
+
+		mounted.unmount()
+	})
+})
+
+describe('Client-side navigation loader refresh', () => {
+	it('clears stale #__dex-loader-data and fetches /__dex/data on client navigation', async () => {
+		const env = setupBrowserEnv('/posts/1', JSON.stringify({ title: 'Initial SSR Post 1' }))
+		const fetchCalls: string[] = []
+
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input)
+			fetchCalls.push(url)
+			if (url === '/__dex/data?path=%2Fposts%2F2%3Ftab%3Dcomments') {
+				return new Response(
+					JSON.stringify({ hasLoader: true, data: { title: 'Fetched Post 2' } }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)
+			}
+			if (url === '/__dex/data?path=%2Fno-loader') {
+				return new Response(JSON.stringify({ hasLoader: false }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' },
+				})
+			}
+			if (url === '/__dex/data?path=%2Ffalsy') {
+				return new Response(JSON.stringify({ hasLoader: true, data: 0 }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' },
+				})
+			}
+			return new Response('Not Found', { status: 404 })
+		}) as any
+
+		function PostPage() {
+			const data = useLoaderData<{ title: string } | undefined>()
+			return (
+				<main>
+					<span>{data ? data.title : 'NO_LOADER_DATA'}</span>
+					<Link to="/posts/2?tab=comments">Next Post</Link>
+				</main>
+			)
+		}
+
+		function findAnchorByHref(node: React.ReactNode, href: string): React.ReactElement<any> | null {
+			if (!node || typeof node !== 'object') return null
+			if (Array.isArray(node)) {
+				for (const item of node) {
+					const found = findAnchorByHref(item, href)
+					if (found) return found
+				}
+				return null
+			}
+			if (React.isValidElement(node)) {
+				const el = node as React.ReactElement<any>
+				if (el.type === 'a' && el.props?.href === href) return el
+				return findAnchorByHref(el.props?.children, href)
+			}
+			return null
+		}
+
+		function NoLoaderPage() {
+			const data = useLoaderData<{ title: string } | undefined>()
+			return <section>{data ? data.title : 'CLEAN_NO_LOADER'}</section>
+		}
+
+		function FalsyPage() {
+			const count = useLoaderData<number>()
+			return <p>{`COUNT:${String(count)}`}</p>
+		}
+
+		const routes: Route[] = [
+			{
+				file: 'posts/[id].tsx',
+				path: '/posts/:id',
+				segments: [
+					{ kind: 'static', value: 'posts' },
+					{ kind: 'param', name: 'id' },
+				],
+				importPage: async () => ({ default: PostPage }),
+			},
+			{
+				file: 'no-loader.tsx',
+				path: '/no-loader',
+				segments: [{ kind: 'static', value: 'no-loader' }],
+				importPage: async () => ({ default: NoLoaderPage }),
+			},
+			{
+				file: 'missing-loader.tsx',
+				path: '/missing-loader',
+				segments: [{ kind: 'static', value: 'missing-loader' }],
+				importPage: async () => ({ default: NoLoaderPage }),
+			},
+			{
+				file: 'falsy.tsx',
+				path: '/falsy',
+				segments: [{ kind: 'static', value: 'falsy' }],
+				importPage: async () => ({ default: FalsyPage }),
+			},
+		]
+
+		const mounted = mountClientTree(FileRouter, { routes, loadingDelayMs: 0 })
+		await new Promise((r) => setTimeout(r, 15))
+
+		// Initial SSR hydration reads #__dex-loader-data without fetching /__dex/data
+		expect(mounted.getMarkup()).toContain('Initial SSR Post 1')
+		expect(fetchCalls).toEqual([])
+		expect(env.wasScriptRemoved()).toBe(false)
+
+		const routerState = mounted.getContextValue(RouterContext)!
+
+		// Clicking <Link to="/posts/2?tab=comments"> clears #__dex-loader-data and fetches /__dex/data
+		const nextLink = findAnchorByHref(mounted.getHostTree(), '/posts/2?tab=comments')
+		expect(nextLink).not.toBeNull()
+		let prevented = false
+		nextLink!.props.onClick({
+			defaultPrevented: false,
+			preventDefault() {
+				prevented = true
+			},
+			metaKey: false,
+			ctrlKey: false,
+			shiftKey: false,
+			altKey: false,
+		})
+		expect(prevented).toBe(true)
+		await new Promise((r) => setTimeout(r, 20))
+		expect(env.wasScriptRemoved()).toBe(true)
+		expect(env.scriptEl?.textContent).toBe('')
+		expect(fetchCalls).toEqual(['/__dex/data?path=%2Fposts%2F2%3Ftab%3Dcomments'])
+		expect(mounted.getMarkup()).toContain('Fetched Post 2')
+		expect(mounted.getMarkup()).not.toContain('Initial SSR Post 1')
+
+		// Even if a stubborn DOM mock kept returning stale #__dex-loader-data, hasLoader: false returns undefined
+		;(globalThis as any).document.getElementById = (id: string) =>
+			id === '__dex-loader-data' ? { textContent: JSON.stringify({ title: 'STALE_GHOST' }) } : null
+
+		routerState.navigate('/no-loader')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(fetchCalls).toContain('/__dex/data?path=%2Fno-loader')
+		expect(mounted.getMarkup()).toContain('CLEAN_NO_LOADER')
+		expect(mounted.getMarkup()).not.toContain('STALE_GHOST')
+
+		// 404 from /__dex/data also provides undefined
+		routerState.navigate('/missing-loader')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(fetchCalls).toContain('/__dex/data?path=%2Fmissing-loader')
+		expect(mounted.getMarkup()).toContain('CLEAN_NO_LOADER')
+		expect(mounted.getMarkup()).not.toContain('STALE_GHOST')
+
+		// Falsy loader data (e.g. 0) is preserved via LoaderDataContext.Provider
+		routerState.navigate('/falsy')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(mounted.getMarkup()).toContain('COUNT:0')
+
+		mounted.unmount()
 	})
 })

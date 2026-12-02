@@ -5,7 +5,7 @@ import { mkdir, rm, copyFile, readFile, writeFile, cp as fsCp, readdir } from 'n
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import React from 'react'
-import { renderToString } from 'react-dom/server'
+import { prerender } from 'react-dom/static'
 import { getPublicEnvDefines, injectHeadMeta, injectGoogleFonts, type DexFontsConfig } from '@dex/server'
 import type { RenderStrategy } from '@dex/router'
 
@@ -109,8 +109,14 @@ async function loadDevProjectConfig(rootDir: string): Promise<Record<string, any
 			}
 			const mod: any = await import(`${pathToFileURL(candidate).href}?t=${Date.now()}`)
 			return mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod ?? {}
-		} catch {
-			return {}
+		} catch (err) {
+			const cause = err instanceof Error ? err.message : String(err)
+			throw new Error(
+				`Failed to load Dex configuration at ${candidate}: ${cause}\n` +
+					`Fix: Check the syntax and exports of ${rel} (it should export a valid config object or valid JSON).\n` +
+					`Docs: https://dex.dev/docs/configuration`,
+				{ cause: err }
+			)
 		}
 	}
 	return {}
@@ -217,13 +223,19 @@ async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> 
 	const entryDir = path.dirname(entryAbs)
 	await mkdir(entryDir, { recursive: true })
 
+	const cfg = await loadDevProjectConfig(rootDir)
+	const paths = resolveProjectPaths(rootDir)
 	const serverProdSpecifier = resolveCoreServerProdSpecifier(rootDir, entryDir)
+
+	const toRelImport = (relFromRoot: string): string => {
+		const rel = path.relative(entryDir, path.join(rootDir, relFromRoot)).split(path.sep).join('/')
+		return rel.startsWith('.') ? rel : `./${rel}`
+	}
 
 	let configRel: string | null = null
 	for (const rel of CONFIG_CANDIDATES) {
 		if (existsSync(path.join(rootDir, rel))) {
-			configRel = path.relative(entryDir, path.join(rootDir, rel)).split(path.sep).join('/')
-			if (!configRel.startsWith('.')) configRel = `./${configRel}`
+			configRel = toRelImport(rel)
 			break
 		}
 	}
@@ -231,8 +243,20 @@ async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> 
 	let apiRel: string | null = null
 	for (const rel of API_ENTRY_CANDIDATES) {
 		if (existsSync(path.join(rootDir, rel))) {
-			apiRel = path.relative(entryDir, path.join(rootDir, rel)).split(path.sep).join('/')
-			if (!apiRel.startsWith('.')) apiRel = `./${apiRel}`
+			apiRel = toRelImport(rel)
+			break
+		}
+	}
+
+	const outRoutesTs = cfg?.outRoutesTs ?? cfg?.router?.outRoutesTs ?? paths.outRoutesTs
+	const outLayoutsTs = cfg?.outLayoutsTs ?? cfg?.router?.outLayoutsTs ?? paths.outLayoutsTs
+	const routesRel = existsSync(path.join(rootDir, outRoutesTs)) ? toRelImport(outRoutesTs) : null
+	const layoutsRel = existsSync(path.join(rootDir, outLayoutsTs)) ? toRelImport(outLayoutsTs) : null
+
+	let globalLayoutRel: string | null = null
+	for (const rel of ['web/layouts/global.tsx', 'web/layouts/global.ts']) {
+		if (existsSync(path.join(rootDir, rel))) {
+			globalLayoutRel = toRelImport(rel)
 			break
 		}
 	}
@@ -262,8 +286,27 @@ async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> 
 		lines.push(`const apiModule = undefined`)
 	}
 
+	if (routesRel) {
+		lines.push(`import { routes } from ${JSON.stringify(routesRel)}`)
+	} else {
+		lines.push(`const routes = undefined`)
+	}
+
+	if (layoutsRel) {
+		lines.push(`import { layouts } from ${JSON.stringify(layoutsRel)}`)
+	} else {
+		lines.push(`const layouts = undefined`)
+	}
+
+	if (globalLayoutRel) {
+		lines.push(`import * as globalLayoutMod from ${JSON.stringify(globalLayoutRel)}`)
+		lines.push(`const GlobalLayout = (globalLayoutMod as any)?.default ?? globalLayoutMod`)
+	} else {
+		lines.push(`const GlobalLayout = undefined`)
+	}
+
 	lines.push(``)
-	lines.push(`await startProdServer({ config, apiModule })`)
+	lines.push(`await startProdServer({ config, apiModule, routes, layouts, GlobalLayout })`)
 	lines.push(``)
 
 	await writeFile(entryAbs, lines.join('\n'), 'utf8')
@@ -697,44 +740,70 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 	}
 	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(rawCfg))
 	const ssgDir = path.join(buildDir, '__ssg')
+	const pprDir = path.join(buildDir, '__ppr')
 	const VALID_STRATEGIES = new Set<string>(['spa', 'ssg', 'ssr', 'isr', 'ppr'])
 	const appDefaultRaw: string = cfg.renderStrategy ?? 'spa'
-	let appDefault: RenderStrategy = 'spa'
-	if (VALID_STRATEGIES.has(appDefaultRaw)) {
-		appDefault = appDefaultRaw as RenderStrategy
-	} else {
-		console.warn(
-			`⚠ prerender: renderStrategy='${String(appDefaultRaw)}' is unknown; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'. Falling back to 'spa'.`
+	if (!VALID_STRATEGIES.has(appDefaultRaw)) {
+		throw new Error(
+			`Prerender error: unknown renderStrategy='${String(appDefaultRaw)}'; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'.\n` +
+				`Fix: Set renderStrategy in your Dex config to one of the supported strategies.\n` +
+				`Docs: https://dex.dev/docs/rendering`
 		)
 	}
+	const appDefault = appDefaultRaw as RenderStrategy
 
-	if (appDefault !== 'ssg') {
+	if (appDefault !== 'ssg' && appDefault !== 'ppr') {
 		process.stdout.write(
-			`ℹ prerender: renderStrategy=${appDefaultRaw}; prerendering routes whose final strategy resolves to ssg\n`
+			`ℹ prerender: renderStrategy=${appDefaultRaw}; prerendering routes whose final strategy resolves to ssg or ppr\n`
 		)
 	}
 
 	const indexHtmlPath = path.join(buildDir, 'index.html')
-	let indexHtml: string
-	try {
-		indexHtml = await readFile(indexHtmlPath, 'utf8')
-	} catch (e) {
-		console.warn(`prerender: missing build/index.html at ${indexHtmlPath}; skipping prerender`)
-		return
+	if (!existsSync(indexHtmlPath)) {
+		throw new Error(
+			`Prerender error: missing build HTML shell at ${indexHtmlPath}.\n` +
+				`Fix: Run dexPrepareBuild (or ensure web/public/index.html exists) before prerendering.\n` +
+				`Docs: https://dex.dev/docs/building`
+		)
+	}
+	const indexHtml = await readFile(indexHtmlPath, 'utf8')
+
+	const routesPath = path.join(rootDir, paths.outRoutesTs)
+	if (!existsSync(routesPath)) {
+		throw new Error(
+			`Prerender error: missing generated routes at ${routesPath}.\n` +
+				`Fix: Run route generation before prerendering.\n` +
+				`Docs: https://dex.dev/docs/routing`
+		)
+	}
+	const routesMod: any = await import(pathToFileURL(routesPath).href + `?t=${Date.now()}`)
+	const routes: any[] = routesMod?.routes ?? []
+
+	const layoutsPath = path.join(rootDir, paths.outLayoutsTs)
+	let layouts: Record<string, () => Promise<any>> = {}
+	if (existsSync(layoutsPath)) {
+		const layoutsMod: any = await import(pathToFileURL(layoutsPath).href + `?t=${Date.now()}`)
+		layouts = layoutsMod?.layouts ?? {}
 	}
 
-	const routesMod: any = await import(pathToFileURL(path.join(rootDir, paths.outRoutesTs)).href + `?t=${Date.now()}`)
-	const layoutsMod: any = await import(pathToFileURL(path.join(rootDir, paths.outLayoutsTs)).href + `?t=${Date.now()}`)
-
-	const routes: any[] = routesMod?.routes ?? []
-	const layouts: Record<string, () => Promise<any>> = layoutsMod?.layouts ?? {}
-
 	let GlobalLayout: any
-	try {
-		const glMod: any = await import(pathToFileURL(path.join(rootDir, 'web/layouts/global.tsx')).href + `?t=${Date.now()}`)
-		GlobalLayout = getDefaultExport(glMod)
-	} catch {
-		GlobalLayout = undefined
+	for (const rel of ['web/layouts/global.tsx', 'web/layouts/global.ts']) {
+		const glPath = path.join(rootDir, rel)
+		if (existsSync(glPath)) {
+			try {
+				const glMod: any = await import(pathToFileURL(glPath).href + `?t=${Date.now()}`)
+				GlobalLayout = getDefaultExport(glMod)
+			} catch (err) {
+				const cause = err instanceof Error ? err.message : String(err)
+				throw new Error(
+					`Prerender error: failed to import global layout at ${glPath}: ${cause}\n` +
+						`Fix: Check ${rel} for syntax or import errors.\n` +
+						`Docs: https://dex.dev/docs/routing`,
+					{ cause: err }
+				)
+			}
+			break
+		}
 	}
 
 	let RouterContext: any
@@ -777,68 +846,54 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			continue
 		}
 
-		// Check if page overrides strategy
 		let strategy: string = appDefault
-		// For simplicity, we assume we can import the page to check metadata.
-        // Wait, routes.ts imports everything lazily? 
-        // In starter/core/router/.generated/routes.ts:
-        // export const routes = [ { path: '/', component: () => import(...) }, ... ]
-        // The generator output structure matters.
-        // I will assume standard Dex router structure.
-        
-        // However, I need to fetch the component to read metadata.
 		let pageMod: any
-        try {
-            const importer = r.importPage ?? r.component
-            if (importer) {
-               pageMod = await importer()
-            }
-        } catch (e) {
-            console.warn(`Failed to load component for ${routePath}`, e)
-            continue
-        }
+		const importer = r.importPage ?? r.component
+		if (importer) {
+			try {
+				pageMod = await importer()
+			} catch (err) {
+				const cause = err instanceof Error ? err.message : String(err)
+				throw new Error(
+					`Prerender error: failed to import page for route '${routePath}' (${r?.file ?? 'unknown'}): ${cause}\n` +
+						`Fix: Check the page module for syntax, missing dependencies, or top-level runtime errors.\n` +
+						`Docs: https://dex.dev/docs/rendering`,
+					{ cause: err }
+				)
+			}
+		}
 
 		const pageMeta = pageMod?.metadata || {}
-		if (pageMeta.renderStrategy) {
+		if (pageMeta.renderStrategy !== undefined) {
 			strategy = pageMeta.renderStrategy
 		}
 
 		if (!VALID_STRATEGIES.has(strategy)) {
-			console.warn(
-				`⚠ prerender: route '${routePath}' specifies unknown renderStrategy='${String(strategy)}'; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'. Falling back to 'spa'.`
+			throw new Error(
+				`Prerender error: route '${routePath}' specifies unknown renderStrategy='${String(strategy)}'; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'.\n` +
+					`Fix: Update metadata.renderStrategy in ${r?.file ?? routePath} to a supported strategy.\n` +
+					`Docs: https://dex.dev/docs/rendering`
 			)
-			strategy = 'spa'
 		}
 
-		if (strategy !== 'ssg') {
+		if (strategy !== 'ssg' && strategy !== 'ppr') {
 			skipped++
 			continue
 		}
 
-		// RENDER
 		const PageComponent = getDefaultExport(pageMod)
+		if (!PageComponent) {
+			throw new Error(
+				`Prerender error: route '${routePath}' (${r?.file ?? 'unknown'}) does not export a default React component.`
+			)
+		}
+
 		let PageLayout: any = undefined
-		
-        // Resolve layout
-        // This logic mimics router runtime but minimal
-        // Layout resolution is tricky without full router logic.
-        // But for SSG of static pages, we can just grab the layout if defined.
-        
-        // Wait, layouts in Dex are hierarchical?
-        // Let's assume simplifed layout resolution for now or just render PageComponent wrapped in GlobalLayout.
-        // The original prerender.ts likely had more logic.
-
-        // Actually, the original `prerender.ts` code I read earlier didn't show the layout wrapping logic completely (it was cut off or I didn't read all).
-        // I will implement a basic version that wraps Page in GlobalLayout if present.
-
-        // Re-reading `prerender.ts` would help if I hadn't already decided to copy logic.
-        // I'll stick to a sensible default: GlobalLayout > PageLayout > Page.
-
-        const layoutName = resolveLayoutName(pageMod?.layout)
-        if (layoutName && layouts[layoutName]) {
-            const mod = await layouts[layoutName]()
-            PageLayout = getDefaultExport(mod)
-        }
+		const layoutName = resolveLayoutName(pageMod?.layout)
+		if (layoutName && layouts[layoutName]) {
+			const mod = await layouts[layoutName]()
+			PageLayout = getDefaultExport(mod)
+		}
 
 		let content: any = React.createElement(PageComponent)
 		if (PageLayout) {
@@ -865,47 +920,79 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			content = React.createElement(RouterContext.Provider, { value: staticState }, content)
 		}
 
-		const html = renderToString(content)
-		let cleanHtml = injectIntoIndexHtml(indexHtml, html)
-
-		const hasHeadMeta = Boolean(
-			pageMeta.title ||
-				pageMeta.description ||
-				pageMeta.ogTitle ||
-				pageMeta.ogDescription ||
-				pageMeta.ogImage ||
-				pageMeta.ogVideo ||
-				pageMeta.ogType ||
-				pageMeta.url ||
-				pageMeta.twitterCard
-		)
-		if (hasHeadMeta) {
-			cleanHtml = injectHeadMeta(cleanHtml, pageMeta)
+		const finalizeHtml = (renderedBody: string): string => {
+			let cleanHtml = injectIntoIndexHtml(indexHtml, renderedBody)
+			const hasHeadMeta = Boolean(
+				pageMeta.title ||
+					pageMeta.description ||
+					pageMeta.ogTitle ||
+					pageMeta.ogDescription ||
+					pageMeta.ogImage ||
+					pageMeta.ogVideo ||
+					pageMeta.ogType ||
+					pageMeta.url ||
+					pageMeta.twitterCard
+			)
+			if (hasHeadMeta) {
+				cleanHtml = injectHeadMeta(cleanHtml, pageMeta)
+			}
+			if (cfg.fonts) {
+				cleanHtml = injectGoogleFonts(cleanHtml, cfg.fonts)
+			}
+			return cleanHtml
 		}
-		if (cfg.fonts) {
-			cleanHtml = injectGoogleFonts(cleanHtml, cfg.fonts)
+
+		if (strategy === 'ppr') {
+			const controller = new AbortController()
+			const abortTimer = setTimeout(() => controller.abort(), 25)
+			let prelude: ReadableStream<Uint8Array>
+			let postponed: unknown
+			try {
+				const result = await prerender(content, {
+					signal: controller.signal,
+					onError(err) {
+						if (controller.signal.aborted) return
+						console.error(`[dex-prerender] PPR error for route '${routePath}':`, err)
+					},
+				})
+				prelude = result.prelude
+				postponed = result.postponed
+			} finally {
+				clearTimeout(abortTimer)
+			}
+
+			const preludeBody = await new Response(prelude).text()
+			const preludeHtml = finalizeHtml(preludeBody)
+			const routeSegRel = routePath.replace(/^\/+|\/+$/g, '')
+			const pprRouteDir = routeSegRel ? path.join(pprDir, routeSegRel) : pprDir
+			await mkdir(pprRouteDir, { recursive: true })
+			await writeFile(path.join(pprRouteDir, 'prelude.html'), preludeHtml, 'utf8')
+			if (postponed !== null && postponed !== undefined) {
+				await writeFile(path.join(pprRouteDir, 'postponed.json'), JSON.stringify(postponed), 'utf8')
+			}
+			wrote++
+			continue
 		}
 
-		// write file
+		const { prelude } = await prerender(content, {
+			onError(err) {
+				console.error(`[dex-prerender] SSG error for route '${routePath}':`, err)
+			},
+		})
+		const html = await new Response(prelude).text()
+		const cleanHtml = finalizeHtml(html)
+
 		const outPath = routePath === '/' ? 'index.html' : routePath.endsWith('/') ? routePath + 'index.html' : routePath + '/index.html'
-        const fullOutPath = path.join(ssgDir, outPath)
+		const fullOutPath = path.join(ssgDir, outPath)
 		await mkdir(path.dirname(fullOutPath), { recursive: true })
-		await writeFile(fullOutPath, cleanHtml)
+		await writeFile(fullOutPath, cleanHtml, 'utf8')
 		wrote++
 	}
 
 	console.log(`Pre-rendered ${wrote} pages (skipped ${skipped}).`)
 
 	// Copy ssgDir contents to buildDir while keeping ssgDir intact for prod server lookup.
-	try {
-		if (typeof fsCp === 'function') {
-			await fsCp(ssgDir + '/.', buildDir, { recursive: true, force: true })
-		} else {
-			throw new Error('fs.cp not available')
-		}
-	} catch (e) {
-		// Fallback to shell copy for environments where fs.cp isn't available.
-		const cpProc = Bun.spawn(['cp', '-r', ssgDir + '/.', buildDir], { stdout: 'ignore', stderr: 'inherit' })
-		await cpProc.exited
+	if (existsSync(ssgDir)) {
+		await fsCp(ssgDir + '/.', buildDir, { recursive: true, force: true })
 	}
 }

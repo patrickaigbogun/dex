@@ -1,7 +1,9 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import React from 'react'
-import { renderToReadableStream } from 'react-dom/server'
-import * as routerClient from '@dex/router/client'
+import { renderToReadableStream, resume as serverResume } from 'react-dom/server'
 import {
+	LoaderDataContext as DefaultLoaderDataContext,
 	createStaticRouterState,
 	findMatchingRoute,
 	normalizePathname,
@@ -118,22 +120,39 @@ type IsrCacheEntry = {
 
 /**
  * In-memory Incremental Static Regeneration (ISR) cache with stale-while-revalidate
- * tracking and single-flight background revalidation deduplication.
+ * tracking, single-flight background revalidation deduplication, and LRU eviction.
  */
 export class IsrCache {
 	private entries = new Map<string, IsrCacheEntry>()
 	private inFlight = new Map<string, Promise<void>>()
 	private versions = new Map<string, number>()
 	private globalVersion = 0
+	private readonly maxEntries: number
+
+	constructor(opts?: { maxEntries?: number }) {
+		const raw = opts?.maxEntries ?? 500
+		this.maxEntries = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 500
+	}
 
 	get(key: string): { html: string; status: 'HIT' | 'STALE' } | null {
 		const entry = this.entries.get(key)
 		if (!entry) return null
+		// Refresh LRU key order on cache hit
+		this.entries.delete(key)
+		this.entries.set(key, entry)
 		const status = Date.now() >= entry.expiresAt ? 'STALE' : 'HIT'
 		return { html: entry.html, status }
 	}
 
 	set(key: string, html: string, revalidateSec: number): void {
+		if (this.entries.has(key)) {
+			this.entries.delete(key)
+		} else if (this.entries.size >= this.maxEntries) {
+			const oldestKey = this.entries.keys().next().value
+			if (oldestKey !== undefined) {
+				this.entries.delete(oldestKey)
+			}
+		}
 		const ttlMs = Math.max(0, revalidateSec) * 1000
 		this.entries.set(key, {
 			html,
@@ -198,6 +217,7 @@ export type DexRendererOptions = {
 	layouts?: Record<string, () => Promise<any>>
 	GlobalLayout?: React.ComponentType<{ children: React.ReactNode }>
 	indexHtmlPath: string
+	pprDir?: string
 	defaultStrategy?: DexRenderStrategy
 	defaultRevalidate?: number
 	fonts?: DexFontsConfig
@@ -215,12 +235,8 @@ function resolveLayoutName(sel: unknown): string | undefined {
 	if (!sel) return undefined
 	if (typeof sel === 'string') return sel
 	if (typeof sel === 'function') {
-		try {
-			const val = (sel as () => unknown)()
-			if (typeof val === 'string') return val
-		} catch {
-			return undefined
-		}
+		const val = (sel as () => unknown)()
+		if (typeof val === 'string') return val
 	}
 	return undefined
 }
@@ -266,17 +282,83 @@ function splitIndexHtml(indexHtml: string): { prefix: string; suffix: string } {
 	throw new Error('Could not find <div id="root"> in index.html')
 }
 
+function injectLoaderDataScript(suffix: string, loaderData: unknown): string {
+	if (loaderData === undefined) return suffix
+	const loaderScript = `<script id="__dex-loader-data" type="application/json">${escapeJsonForScript(loaderData)}</script>`
+	if (/<\/body>/i.test(suffix)) {
+		return suffix.replace(/<\/body>/i, () => `\t${loaderScript}\n\t</body>`)
+	}
+	return `${suffix}${loaderScript}`
+}
+
+let cachedResume: typeof serverResume | null = null
+
+async function getReactResume(): Promise<typeof serverResume> {
+	if (cachedResume) return cachedResume
+	if (typeof serverResume === 'function') {
+		cachedResume = serverResume
+		return cachedResume
+	}
+	// react-dom@19.2.3 server.bun.js leaves `resume` undefined; server.edge exports the Web Streams `resume()`.
+	const edgeMod = (await import('react-dom/server.edge' as string)) as {
+		resume?: typeof serverResume
+	}
+	if (typeof edgeMod.resume === 'function') {
+		cachedResume = edgeMod.resume
+		return cachedResume
+	}
+	throw new Error('[dex-server] React DOM `resume()` is unavailable in this react-dom build.')
+}
+
+function resolvePprArtifacts(
+	pprDir: string | undefined,
+	pathname: string,
+	routePath?: string
+): { preludePath: string; postponedPath: string } | null {
+	if (!pprDir) return null
+	const resolvedBase = path.resolve(pprDir)
+
+	const candidates: string[] = []
+	const normPathname = normalizePathname(pathname).replace(/^\/+|\/+$/g, '')
+	candidates.push(normPathname)
+	if (normPathname === '') {
+		candidates.push('index')
+	}
+	if (routePath) {
+		const normRoute = normalizePathname(routePath).replace(/^\/+|\/+$/g, '')
+		if (!candidates.includes(normRoute)) {
+			candidates.push(normRoute)
+		}
+	}
+
+	for (const rel of candidates) {
+		const candidateDir = rel ? path.resolve(resolvedBase, rel) : resolvedBase
+		if (candidateDir !== resolvedBase && !candidateDir.startsWith(resolvedBase + path.sep)) {
+			continue
+		}
+		const preludePath = path.join(candidateDir, 'prelude.html')
+		const postponedPath = path.join(candidateDir, 'postponed.json')
+		if (existsSync(preludePath) && existsSync(postponedPath)) {
+			return { preludePath, postponedPath }
+		}
+	}
+	return null
+}
+
 function createSplicedHtmlStream(
 	prefix: string,
 	reactStream: ReadableStream<Uint8Array>,
-	suffix: string
+	suffix: string,
+	getTrailingLoaderData?: () => unknown
 ): ReadableStream<Uint8Array> {
 	const encoder = new TextEncoder()
 	let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
 	return new ReadableStream<Uint8Array>({
 		start(controller) {
-			controller.enqueue(encoder.encode(prefix))
+			if (prefix) {
+				controller.enqueue(encoder.encode(prefix))
+			}
 			reader = reactStream.getReader()
 		},
 		async pull(controller) {
@@ -286,8 +368,15 @@ function createSplicedHtmlStream(
 			}
 			const { done, value } = await reader.read()
 			if (done) {
-				if (suffix) {
-					controller.enqueue(encoder.encode(suffix))
+				let finalSuffix = suffix
+				if (getTrailingLoaderData) {
+					const trailingData = getTrailingLoaderData()
+					if (trailingData !== undefined) {
+						finalSuffix = injectLoaderDataScript(finalSuffix, trailingData)
+					}
+				}
+				if (finalSuffix) {
+					controller.enqueue(encoder.encode(finalSuffix))
 				}
 				controller.close()
 				return
@@ -305,13 +394,13 @@ function createSplicedHtmlStream(
 }
 
 /**
- * Create a server-side renderer supporting SSR, ISR, and PPR routes.
+ * Create a server-side renderer supporting SSR, ISR, PPR, and `/__dex/data` loading.
  */
 export function createDexRenderer(opts: DexRendererOptions) {
 	const isrCache = opts.isrCache ?? new IsrCache()
 	const defaultRevalidate = opts.defaultRevalidate ?? 60
 	const EffectiveLoaderDataContext: React.Context<any> | undefined =
-		opts.LoaderDataContext ?? (routerClient as any).LoaderDataContext
+		opts.LoaderDataContext ?? DefaultLoaderDataContext
 
 	const renderRoute = async (ctx: DexRenderRouteContext): Promise<Response | null> => {
 		const { pathname, url, request } = ctx
@@ -329,11 +418,17 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			return null
 		}
 		if (strategy !== 'ssr' && strategy !== 'isr' && strategy !== 'ppr') {
-			return null
+			throw new Error(
+				`[dex-server] Unknown renderStrategy "${String(strategy)}" for route "${pathname}" (file: "${match.route.file ?? 'unknown'}"). Expected one of: spa, ssg, ssr, isr, ppr.`
+			)
 		}
 
-		const PageComponent = pageMod?.default ?? pageMod
-		if (!PageComponent) return null
+		const PageComponent = typeof pageMod === 'function' ? pageMod : pageMod?.default
+		if (!PageComponent) {
+			throw new Error(
+				`[dex-server] Missing default component export for route "${pathname}" (file: "${match.route.file ?? 'unknown'}").`
+			)
+		}
 
 		const layoutName = resolveLayoutName(pageMod?.layout)
 		let PageLayout: React.ComponentType<{ children: React.ReactNode }> | undefined
@@ -373,15 +468,7 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				html = injectGoogleFonts(html, opts.fonts)
 			}
 			const { prefix, suffix: rawSuffix } = splitIndexHtml(html)
-			let suffix = rawSuffix
-			if (loaderData !== undefined) {
-				const loaderScript = `<script id="__dex-loader-data" type="application/json">${escapeJsonForScript(loaderData)}</script>`
-				if (/<\/body>/i.test(suffix)) {
-					suffix = suffix.replace(/<\/body>/i, () => `\t${loaderScript}\n\t</body>`)
-				} else {
-					suffix = `${suffix}${loaderScript}`
-				}
-			}
+			const suffix = injectLoaderDataScript(rawSuffix, loaderData)
 			return { prefix, suffix }
 		}
 
@@ -451,13 +538,115 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			})
 		}
 
-		// SSR or PPR: stream HTML using React 19 renderToReadableStream
+		if (strategy === 'ppr') {
+			// Do not block the static shell on `await runLoader()` before starting the stream.
+			let loaderFailed = false
+			let loaderError: unknown = null
+			let hasResolvedLoaderData = false
+			let resolvedLoaderData: unknown = undefined
+
+			const loaderPromise = typeof pageMod.loader === 'function' ? runLoader() : undefined
+			if (loaderPromise) {
+				loaderPromise.then(
+					(data) => {
+						hasResolvedLoaderData = true
+						resolvedLoaderData = data
+					},
+					(err) => {
+						loaderFailed = true
+						loaderError = err
+						console.error('[dex-ppr] loader error:', err)
+					}
+				)
+			}
+
+			const element = buildElement(loaderPromise)
+			let reactSawError = false
+			const trailingDataHook = () => {
+				if (!reactSawError && loaderFailed) {
+					throw loaderError
+				}
+				return hasResolvedLoaderData ? resolvedLoaderData : undefined
+			}
+
+			const pprArtifacts = resolvePprArtifacts(opts.pprDir, pathname, match.route.path)
+			if (pprArtifacts) {
+				const [preludeHtml, postponedRaw] = await Promise.all([
+					Bun.file(pprArtifacts.preludePath).text(),
+					Bun.file(pprArtifacts.postponedPath).text(),
+				])
+				const postponed = JSON.parse(postponedRaw)
+				const isFullHtml = /^\s*(?:<!doctype\b|<html\b)/i.test(preludeHtml)
+
+				let preStream: string
+				let postStream: string
+				if (isFullHtml) {
+					const bodyCloseIdx = preludeHtml.lastIndexOf('</body>')
+					if (bodyCloseIdx !== -1) {
+						preStream = preludeHtml.slice(0, bodyCloseIdx)
+						postStream = preludeHtml.slice(bodyCloseIdx)
+					} else {
+						preStream = preludeHtml
+						postStream = ''
+					}
+				} else {
+					const shell = await prepareShell(undefined)
+					preStream = `${shell.prefix}${preludeHtml}`
+					postStream = shell.suffix
+				}
+
+				if (postponed == null) {
+					return new Response(`${preStream}${postStream}`, {
+						headers: {
+							'content-type': 'text/html; charset=utf-8',
+							'cache-control': 'no-store',
+							'x-dex-render': 'ppr',
+						},
+					})
+				}
+
+				const resumeFn = await getReactResume()
+				const resumedStream = await resumeFn(element, postponed, {
+					onError(err) {
+						reactSawError = true
+						console.error('[dex-ppr] resume error:', err)
+					},
+				})
+				const stream = createSplicedHtmlStream(preStream, resumedStream, postStream, trailingDataHook)
+				return new Response(stream, {
+					headers: {
+						'content-type': 'text/html; charset=utf-8',
+						'cache-control': 'no-store',
+						'x-dex-render': 'ppr',
+						'x-dex-ppr': 'resume',
+					},
+				})
+			}
+
+			const { prefix, suffix } = await prepareShell(undefined)
+			const reactStream = await renderToReadableStream(element, {
+				onError(err) {
+					reactSawError = true
+					console.error('[dex-ppr] render error:', err)
+				},
+			})
+			const stream = createSplicedHtmlStream(prefix, reactStream, suffix, trailingDataHook)
+			return new Response(stream, {
+				headers: {
+					'content-type': 'text/html; charset=utf-8',
+					'cache-control': 'no-store',
+					'x-dex-render': 'ppr',
+				},
+			})
+		}
+
+		// SSR: await loader, render HTML stream using React 19 renderToReadableStream
 		const loaderData = await runLoader()
 		const element = buildElement(loaderData)
 		const { prefix, suffix } = await prepareShell(loaderData)
 		const reactStream = await renderToReadableStream(element, {
 			onError(err) {
-				console.error(`[dex-${strategy}] render error:`, err)
+				console.error('[dex-ssr] render error:', err)
 			},
 		})
 
@@ -466,13 +655,54 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			headers: {
 				'content-type': 'text/html; charset=utf-8',
 				'cache-control': 'no-store',
-				'x-dex-render': strategy,
+				'x-dex-render': 'ssr',
 			},
 		})
 	}
 
+	const loadRouteData = async (ctx: DexRenderRouteContext): Promise<Response> => {
+		const rawTarget = ctx.url.searchParams.get('path') ?? ctx.pathname
+		const targetUrl = new URL(rawTarget, ctx.url.origin)
+		const match = findMatchingRoute(opts.routes, targetUrl.pathname)
+		if (!match) {
+			return Response.json(
+				{ hasLoader: false },
+				{ status: 404, headers: { 'cache-control': 'no-store' } }
+			)
+		}
+
+		const importer = match.route.importPage ?? (match.route as any).component
+		if (typeof importer !== 'function') {
+			return Response.json(
+				{ hasLoader: false },
+				{ status: 404, headers: { 'cache-control': 'no-store' } }
+			)
+		}
+
+		const pageMod: any = await importer()
+		if (typeof pageMod?.loader !== 'function') {
+			return Response.json(
+				{ hasLoader: false },
+				{ headers: { 'cache-control': 'no-store' } }
+			)
+		}
+
+		const data = await pageMod.loader({
+			params: match.params,
+			query: targetUrl.searchParams,
+			request: ctx.request,
+			url: targetUrl,
+		})
+
+		return Response.json(
+			{ hasLoader: true, data },
+			{ headers: { 'cache-control': 'no-store' } }
+		)
+	}
+
 	return {
 		renderRoute,
+		loadRouteData,
 		isrCache,
 	}
 }

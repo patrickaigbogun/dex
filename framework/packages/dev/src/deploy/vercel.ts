@@ -115,19 +115,27 @@ async function loadSubdomainsConfig(rootDir: string): Promise<Record<string, str
 		try {
 			if (filename.endsWith('.json')) {
 				const raw = JSON.parse(await readFile(cfgPath, 'utf8'))
-				if (raw?.subdomains && typeof raw.subdomains === 'object') {
-					return raw.subdomains as Record<string, string>
+				const subdomains = raw?.subdomains ?? raw?.server?.subdomains
+				if (subdomains && typeof subdomains === 'object') {
+					return subdomains as Record<string, string>
 				}
 				return {}
 			}
 			const mod: any = await import(pathToFileURL(cfgPath).href + `?t=${Date.now()}`)
-			const cfg = mod?.default ?? mod?.dexConfig ?? mod
-			if (cfg?.subdomains && typeof cfg.subdomains === 'object') {
-				return cfg.subdomains as Record<string, string>
+			const cfg = mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod
+			const subdomains = cfg?.subdomains ?? cfg?.server?.subdomains
+			if (subdomains && typeof subdomains === 'object') {
+				return subdomains as Record<string, string>
 			}
 			return {}
-		} catch {
-			return {}
+		} catch (err) {
+			const cause = err instanceof Error ? err.message : String(err)
+			throw new Error(
+				`Failed to load Dex configuration at ${cfgPath}: ${cause}\n` +
+					`Fix: Check the syntax and exports of ${filename}.\n` +
+					`Docs: https://dex.dev/docs/configuration`,
+				{ cause: err }
+			)
 		}
 	}
 	return {}
