@@ -1,5 +1,5 @@
-import { readdir, mkdir } from 'node:fs/promises'
-import { existsSync, watch } from 'node:fs'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import * as fs from 'node:fs'
 import path from 'node:path'
 
 import { DEFAULT_PATHS, loadDexConfig, resolveFromRoot } from './config'
@@ -149,6 +149,102 @@ function stripTsOrTsxExtension(relPosix: string) {
 	return relPosix.replace(/\.(tsx|ts)$/i, '')
 }
 
+type RouteCacheEntry = {
+	mtimeMs: number
+	size: number
+	route: RouteRecord
+}
+
+type RouteCache = {
+	version: 1
+	pagesDir: string
+	entries: Record<string, RouteCacheEntry>
+}
+
+function isValidRouteSegment(seg: unknown): seg is RouteSegment {
+	if (!seg || typeof seg !== 'object') return false
+	const s = seg as Record<string, unknown>
+	if (s.kind === 'static') return typeof s.value === 'string'
+	if (s.kind === 'param' || s.kind === 'catchAll') return typeof s.name === 'string'
+	return false
+}
+
+function isValidRouteRecord(route: unknown): route is RouteRecord {
+	if (!route || typeof route !== 'object') return false
+	const r = route as Record<string, unknown>
+	return (
+		typeof r.file === 'string' &&
+		typeof r.path === 'string' &&
+		typeof r.importPath === 'string' &&
+		Array.isArray(r.segments) &&
+		r.segments.every(isValidRouteSegment)
+	)
+}
+
+function resolveRouteCachePath(root: string, outTsAbs: string, cacheFileOpt?: string): string {
+	if (cacheFileOpt) {
+		return resolveFromRoot(root, cacheFileOpt)
+	}
+	const outDir = path.dirname(outTsAbs)
+	if (path.basename(outDir) === 'generated' && path.basename(path.dirname(outDir)) === '.dex') {
+		return path.resolve(outDir, '../cache/routes-cache.json')
+	}
+	return path.join(outDir, '.routes-cache.json')
+}
+
+async function loadRouteCache(cachePath: string, pagesDirAbs: string): Promise<RouteCache> {
+	const empty: RouteCache = { version: 1, pagesDir: pagesDirAbs, entries: {} }
+	try {
+		const raw = await readFile(cachePath, 'utf8')
+		const parsed = JSON.parse(raw)
+		if (
+			!parsed ||
+			typeof parsed !== 'object' ||
+			parsed.version !== 1 ||
+			parsed.pagesDir !== pagesDirAbs ||
+			!parsed.entries ||
+			typeof parsed.entries !== 'object' ||
+			Array.isArray(parsed.entries)
+		) {
+			return empty
+		}
+		return {
+			version: 1,
+			pagesDir: pagesDirAbs,
+			entries: parsed.entries as Record<string, RouteCacheEntry>,
+		}
+	} catch {
+		return empty
+	}
+}
+
+async function writeFileIfChanged(filePath: string, content: string): Promise<boolean> {
+	try {
+		const existing = await readFile(filePath, 'utf8')
+		if (existing === content) {
+			return false
+		}
+	} catch {
+		// Target does not exist or could not be read; write it
+	}
+	await mkdir(path.dirname(filePath), { recursive: true })
+	await writeFile(filePath, content, 'utf8')
+	return true
+}
+
+function warnWatchError(err: any, dirAbs: string) {
+	const code = err?.code
+	if (code === 'EMFILE' || code === 'ENOSPC') {
+		console.warn(
+			`[dex-router] watch warning: file watcher limit reached (${code}) on ${dirAbs}. ` +
+				`On Linux, increase fs.inotify.max_user_watches (e.g. sudo sysctl -w fs.inotify.max_user_watches=524288) ` +
+				`or run with --no-watch in CI.`
+		)
+	} else {
+		console.warn('[dex-router] watch warning: failed to watch directory', dirAbs, err)
+	}
+}
+
 /**
  * Generate layout loader map from the layouts directory.
  */
@@ -183,13 +279,11 @@ export async function generateLayouts(opts?: {
 
 	layouts.sort((a, b) => a.name.localeCompare(b.name))
 
-	await mkdir(path.dirname(outTsAbs), { recursive: true })
-
-	const ts = `/* eslint-disable */\n// AUTO-GENERATED. DO NOT EDIT.\n// Source: ${toPosix(path.relative(root, layoutsDirAbs))}\n// Generated at: ${new Date().toISOString()}\n\nimport type { LayoutModule } from '@dex/router'\n\nexport const layouts: Record<string, () => Promise<LayoutModule>> = {\n${layouts
+	const ts = `/* eslint-disable */\n// AUTO-GENERATED. DO NOT EDIT.\n// Source: ${toPosix(path.relative(root, layoutsDirAbs))}\n\nimport type { LayoutModule } from '@dex/router'\n\nexport const layouts: Record<string, () => Promise<LayoutModule>> = {\n${layouts
 		.map((l) => `  ${JSON.stringify(l.name)}: () => import(${JSON.stringify(l.importPath)}),`)
 		.join('\n')}\n}\n`
 
-	await Bun.write(outTsAbs, ts)
+	await writeFileIfChanged(outTsAbs, ts)
 }
 
 /**
@@ -199,6 +293,8 @@ export async function generateFsRoutes(opts?: {
 	pagesDir?: string
 	outTs?: string
 	outJson?: string
+	cache?: boolean
+	cacheFile?: string
 }) {
 	const { config, root } = await loadDexConfig()
 
@@ -209,28 +305,71 @@ export async function generateFsRoutes(opts?: {
 	const pagesDirAbs = resolveFromRoot(root, pagesDirInput)
 	const outTsAbs = resolveFromRoot(root, outTsInput)
 	const outJsonAbs = resolveFromRoot(root, outJsonInput)
+	const cacheEnabled = opts?.cache !== false
+	const cachePathAbs = cacheEnabled ? resolveRouteCachePath(root, outTsAbs, opts?.cacheFile) : undefined
 
 	const filesAbs = (await walk(pagesDirAbs)).filter((f) => f.endsWith('.tsx'))
+	const prevCache = cachePathAbs ? await loadRouteCache(cachePathAbs, pagesDirAbs) : undefined
 
-	const routes: RouteRecord[] = []
+	const candidateFiles: Array<{ abs: string; rel: string }> = []
 	for (const abs of filesAbs) {
 		const rel = toPosix(path.relative(pagesDirAbs, abs))
 		if (isIgnoredRouteFile(rel)) continue
+		candidateFiles.push({ abs, rel })
+	}
 
-		const relNoExt = rel.replace(/\.tsx$/i, '')
-		const { path: routePath, segments } = fileToRoute(relNoExt)
+	const stats = cacheEnabled
+		? await Promise.all(
+				candidateFiles.map(async ({ abs }) => {
+					try {
+						return await stat(abs)
+					} catch (err: any) {
+						if (err?.code === 'ENOENT') return null
+						throw err
+					}
+				})
+			)
+		: undefined
 
-		const importPath = toPosix(path.relative(path.dirname(outTsAbs), abs))
-		const importPathNormalized = importPath.startsWith('.') ? importPath : './' + importPath
+	const routes: RouteRecord[] = []
+	const nextEntries: Record<string, RouteCacheEntry> = {}
+	const outTsDirAbs = path.dirname(outTsAbs)
 
-		routes.push({ file: rel, path: routePath, segments, importPath: importPathNormalized })
+	for (let i = 0; i < candidateFiles.length; i++) {
+		const { abs, rel } = candidateFiles[i]!
+		const fileStat = stats ? stats[i] : undefined
+		if (cacheEnabled && !fileStat) continue
+
+		const cached = prevCache?.entries[rel]
+		let route: RouteRecord
+		if (
+			cacheEnabled &&
+			fileStat &&
+			cached &&
+			typeof cached.mtimeMs === 'number' &&
+			typeof cached.size === 'number' &&
+			cached.mtimeMs === fileStat.mtimeMs &&
+			cached.size === fileStat.size &&
+			isValidRouteRecord(cached.route)
+		) {
+			route = cached.route
+		} else {
+			const relNoExt = rel.replace(/\.tsx$/i, '')
+			const { path: routePath, segments } = fileToRoute(relNoExt)
+			const importPath = toPosix(path.relative(outTsDirAbs, abs))
+			const importPathNormalized = importPath.startsWith('.') ? importPath : './' + importPath
+			route = { file: rel, path: routePath, segments, importPath: importPathNormalized }
+		}
+
+		if (cacheEnabled && fileStat) {
+			nextEntries[rel] = { mtimeMs: fileStat.mtimeMs, size: fileStat.size, route }
+		}
+		routes.push(route)
 	}
 
 	sortRoutesByPrecedence(routes)
 
-	await mkdir(path.dirname(outTsAbs), { recursive: true })
-
-	const ts = `/* eslint-disable */\n// AUTO-GENERATED. DO NOT EDIT.\n// Source: ${toPosix(path.relative(root, pagesDirAbs))}\n// Generated at: ${new Date().toISOString()}\n\nimport type { Route } from '@dex/router'\n\nexport const routes: Route[] = [\n${routes
+	const ts = `/* eslint-disable */\n// AUTO-GENERATED. DO NOT EDIT.\n// Source: ${toPosix(path.relative(root, pagesDirAbs))}\n\nimport type { Route } from '@dex/router'\n\nexport const routes: Route[] = [\n${routes
 		.map(
 			(r) => `  {\n    file: ${JSON.stringify(r.file)},\n    path: ${JSON.stringify(r.path)},\n    segments: ${JSON.stringify(r.segments)},\n    importPage: () => import(${JSON.stringify(r.importPath)}),\n  }`
 		)
@@ -239,28 +378,42 @@ export async function generateFsRoutes(opts?: {
 	const json = JSON.stringify(
 		{
 			source: toPosix(path.relative(root, pagesDirAbs)),
-			generatedAt: new Date().toISOString(),
 			routes: routes.map(({ file, path, segments }) => ({ file, path, segments })),
 		},
 		null,
 		2
 	)
 
-	await Bun.write(outTsAbs, ts)
-	await Bun.write(outJsonAbs, json)
+	await writeFileIfChanged(outTsAbs, ts)
+	await writeFileIfChanged(outJsonAbs, json)
+
+	if (cachePathAbs) {
+		const nextCache: RouteCache = {
+			version: 1,
+			pagesDir: pagesDirAbs,
+			entries: nextEntries,
+		}
+		await writeFileIfChanged(cachePathAbs, JSON.stringify(nextCache, null, 2))
+	}
 }
 
-/**
- * Watch pages/layouts and regenerate routes on change.
- */
-export async function watchAndGenerate(opts?: {
+export type WatchFsRoutesOptions = {
 	pagesDir?: string
 	layoutsDir?: string
 	outRoutesTs?: string
 	outRoutesJson?: string
 	outLayoutsTs?: string
+	outTs?: string
+	outJson?: string
+	cache?: boolean
+	cacheFile?: string
 	signal?: AbortSignal
-}): Promise<{ stop: () => void }> {
+}
+
+/**
+ * Watch pages/layouts and regenerate routes on change.
+ */
+export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ stop: () => void }> {
 	if (opts?.signal?.aborted) {
 		return { stop: () => {} }
 	}
@@ -270,12 +423,18 @@ export async function watchAndGenerate(opts?: {
 	let needsRerun = false
 	let pendingRescan = false
 	let stopped = false
-	const watchers = new Map<string, ReturnType<typeof watch>>()
+	const watchers = new Map<string, fs.FSWatcher>()
+	const fallbackRoots = new Set<string>()
 
 	const { config, root } = await loadDexConfig()
+	if (opts?.signal?.aborted) {
+		return { stop: () => {} }
+	}
 
 	const pagesDirInput = opts?.pagesDir ?? config.pagesDir ?? DEFAULT_PATHS.pagesDir
 	const layoutsDirInput = opts?.layoutsDir ?? config.layoutsDir ?? DEFAULT_PATHS.layoutsDir
+	const outRoutesTs = opts?.outRoutesTs ?? opts?.outTs
+	const outRoutesJson = opts?.outRoutesJson ?? opts?.outJson
 
 	const pagesRoot = resolveFromRoot(root, pagesDirInput)
 	const layoutsRoot = resolveFromRoot(root, layoutsDirInput)
@@ -309,6 +468,34 @@ export async function watchAndGenerate(opts?: {
 	process.on('SIGTERM', onSignal)
 	opts?.signal?.addEventListener('abort', stop, { once: true })
 
+	const attachWatcher = (dirAbs: string, w: fs.FSWatcher) => {
+		w.on('error', (err) => {
+			console.warn('[dex-router] watcher error on', dirAbs, err)
+			try {
+				w.close()
+			} catch {
+				// ignore
+			}
+			watchers.delete(dirAbs)
+		})
+		watchers.set(dirAbs, w)
+	}
+
+	const onWatchEvent = (isFallback: boolean) => (_event: string, filename: string | Buffer | null) => {
+		if (stopped) return
+		if (typeof filename === 'string') {
+			const normalized = toPosix(filename)
+			if (normalized.split('/').some((part) => part.startsWith('.'))) {
+				return
+			}
+			if (!/\.(tsx|ts)$/i.test(normalized) || normalized.endsWith('.d.ts')) {
+				schedule(isFallback)
+				return
+			}
+		}
+		schedule()
+	}
+
 	const ensureWatched = async () => {
 		if (stopped) return
 		const seen = new Set<string>()
@@ -318,37 +505,10 @@ export async function watchAndGenerate(opts?: {
 			seen.add(dirAbs)
 			if (!watchers.has(dirAbs)) {
 				try {
-					const w = watch(dirAbs, (_event, filename) => {
-						if (stopped) return
-						if (typeof filename === 'string') {
-							if (!/\.(tsx|ts)$/i.test(filename) || filename.endsWith('.d.ts')) {
-								schedule(true)
-								return
-							}
-						}
-						schedule()
-					})
-					w.on('error', (err) => {
-						console.warn('[dex-router] watcher error on', dirAbs, err)
-						try {
-							w.close()
-						} catch {
-							// ignore
-						}
-						watchers.delete(dirAbs)
-					})
-					watchers.set(dirAbs, w)
+					const w = fs.watch(dirAbs, onWatchEvent(true))
+					attachWatcher(dirAbs, w)
 				} catch (err: any) {
-					const code = err?.code
-					if (code === 'EMFILE' || code === 'ENOSPC') {
-						console.warn(
-							`[dex-router] watch warning: file watcher limit reached (${code}) on ${dirAbs}. ` +
-								`On Linux, increase fs.inotify.max_user_watches (e.g. sudo sysctl -w fs.inotify.max_user_watches=524288) ` +
-								`or run with --no-watch in CI.`
-						)
-					} else {
-						console.warn('[dex-router] watch warning: failed to watch directory', dirAbs, err)
-					}
+					warnWatchError(err, dirAbs)
 				}
 			}
 
@@ -369,16 +529,40 @@ export async function watchAndGenerate(opts?: {
 
 		for (const rootDir of [pagesRoot, layoutsRoot]) {
 			if (stopped) return
-			if (!existsSync(rootDir)) {
+			if (!fs.existsSync(rootDir)) {
 				if (rootDir === pagesRoot) {
 					console.warn(`[dex-router] watch warning: pages directory does not exist: ${rootDir}`)
 				}
 				continue
 			}
-			try {
-				await walkDirs(rootDir)
-			} catch (err) {
-				console.warn('[dex-router] watch warning: failed to scan directory', rootDir, err)
+
+			if (fallbackRoots.has(rootDir)) {
+				try {
+					await walkDirs(rootDir)
+				} catch (err) {
+					console.warn('[dex-router] watch warning: failed to scan directory', rootDir, err)
+				}
+				continue
+			}
+
+			seen.add(rootDir)
+			if (!watchers.has(rootDir)) {
+				try {
+					const w = fs.watch(rootDir, { recursive: true }, onWatchEvent(false))
+					attachWatcher(rootDir, w)
+				} catch (err: any) {
+					const code = err?.code
+					if (code === 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' || code === 'EINVAL') {
+						fallbackRoots.add(rootDir)
+						try {
+							await walkDirs(rootDir)
+						} catch (scanErr) {
+							console.warn('[dex-router] watch warning: failed to scan directory', rootDir, scanErr)
+						}
+					} else {
+						warnWatchError(err, rootDir)
+					}
+				}
 			}
 		}
 
@@ -410,11 +594,13 @@ export async function watchAndGenerate(opts?: {
 			try {
 				if (shouldRescan) await ensureWatched()
 				if (stopped) return
-				if (existsSync(pagesRoot)) {
+				if (fs.existsSync(pagesRoot)) {
 					await generateFsRoutes({
 						pagesDir: opts?.pagesDir,
-						outTs: opts?.outRoutesTs,
-						outJson: opts?.outRoutesJson,
+						outTs: outRoutesTs,
+						outJson: outRoutesJson,
+						cache: opts?.cache,
+						cacheFile: opts?.cacheFile,
 					})
 				}
 				if (stopped) return
@@ -441,8 +627,14 @@ export async function watchAndGenerate(opts?: {
 			stop()
 			return { stop }
 		}
-		if (existsSync(pagesRoot)) {
-			await generateFsRoutes({ pagesDir: opts?.pagesDir, outTs: opts?.outRoutesTs, outJson: opts?.outRoutesJson })
+		if (fs.existsSync(pagesRoot)) {
+			await generateFsRoutes({
+				pagesDir: opts?.pagesDir,
+				outTs: outRoutesTs,
+				outJson: outRoutesJson,
+				cache: opts?.cache,
+				cacheFile: opts?.cacheFile,
+			})
 		}
 		await generateLayouts({ layoutsDir: opts?.layoutsDir, outTs: opts?.outLayoutsTs })
 		if (stopped) {
@@ -457,3 +649,8 @@ export async function watchAndGenerate(opts?: {
 
 	return { stop }
 }
+
+/**
+ * Watch pages/layouts and regenerate routes on change.
+ */
+export const watchFsRoutes = watchAndGenerate

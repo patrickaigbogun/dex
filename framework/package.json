@@ -6,6 +6,7 @@
   ],
   "scripts": {
     "test": "bun test",
+    "test:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov",
     "bench": "bun benchmarks/run.ts",
     "bench:check": "bun benchmarks/run.ts --check",
     "changeset": "bunx changeset",

@@ -2,6 +2,20 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.8] - 2026-12-02
+
+### Added
+- Persistent route caching for file-system route generation to reuse parsed route metadata across runs and skip rewriting generated route and manifest files when output is unchanged.
+- Automated test coverage reporting for both framework packages and the Go CLI in continuous integration.
+- Published benchmark comparison tables in CI job summaries and downloadable benchmark result artifacts on every run.
+
+### Changed
+- Switched the development route and layout file watcher to recursive watching to reduce file descriptor and memory overhead, with automatic fallback when recursive watching is unavailable.
+- Updated the continuous integration Go toolchain to match the current release environment.
+
+### Fixed
+- Fixed Partial Prerendering build-time static shell generation so Suspense boundaries that read `useLoaderData` postpone cleanly for request-time resumption.
+
 ## [v0.5.7] - 2026-12-02
 
 ### Added

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { runRouterBench, type RouterBenchResult } from './router.bench'
@@ -27,6 +27,36 @@ export type BenchmarkReport = {
 }
 
 const BASELINE_PATH = path.join(import.meta.dir, 'baseline.json')
+const LATEST_PATH = path.join(import.meta.dir, 'latest.json')
+
+type MetricSpec = {
+	label: string
+	unit: string
+	getValue: (report: BenchmarkReport) => number
+	higherIsBetter?: boolean
+	maxRatio?: number
+}
+
+const METRICS: MetricSpec[] = [
+	{ label: 'router.generate100Ms', unit: 'ms', getValue: (r) => r.router.generate100Ms },
+	{ label: 'router.generate1000Ms', unit: 'ms', getValue: (r) => r.router.generate1000Ms, maxRatio: 3.0 },
+	{ label: 'router.match1000RoutesOpsPerSec', unit: 'ops/s', getValue: (r) => r.router.match1000RoutesOpsPerSec, higherIsBetter: true },
+	{ label: 'router.matchP50Us', unit: 'µs', getValue: (r) => r.router.matchP50Us },
+	{ label: 'router.matchP99Us', unit: 'µs', getValue: (r) => r.router.matchP99Us, maxRatio: 3.0 },
+	{ label: 'ssg.totalMs', unit: 'ms', getValue: (r) => r.ssg.totalMs },
+	{ label: 'ssg.pagesPerSec', unit: 'pages/s', getValue: (r) => r.ssg.pagesPerSec, higherIsBetter: true, maxRatio: 3.0 },
+	{ label: 'ssg.peakRssMb', unit: 'MB', getValue: (r) => r.ssg.peakRssMb },
+	{ label: 'bundle.clientBuildMs', unit: 'ms', getValue: (r) => r.bundle.clientBuildMs },
+	{ label: 'bundle.clientJsGzipBytes', unit: 'bytes', getValue: (r) => r.bundle.clientJsGzipBytes, maxRatio: 1.25 },
+	{ label: 'server.spaReqPerSec', unit: 'req/s', getValue: (r) => r.server.spaReqPerSec, higherIsBetter: true },
+	{ label: 'server.ssgReqPerSec', unit: 'req/s', getValue: (r) => r.server.ssgReqPerSec, higherIsBetter: true },
+	{ label: 'server.assetReqPerSec', unit: 'req/s', getValue: (r) => r.server.assetReqPerSec, higherIsBetter: true },
+	{ label: 'server.sseBroadcastLatencyMs', unit: 'ms', getValue: (r) => r.server.sseBroadcastLatencyMs },
+	{ label: 'watcher.avgRegenMs', unit: 'ms', getValue: (r) => r.watcher.avgRegenMs },
+	{ label: 'cli.binarySizeMb', unit: 'MB', getValue: (r) => r.cli.binarySizeMb, maxRatio: 1.25 },
+	{ label: 'cli.startupMedianMs', unit: 'ms', getValue: (r) => r.cli.startupMedianMs, maxRatio: 3.0 },
+	{ label: 'cli.pieGenerate100EndpointsMs', unit: 'ms', getValue: (r) => r.cli.pieGenerate100EndpointsMs },
+]
 
 function checkRegression(
 	label: string,
@@ -48,11 +78,57 @@ function checkRegression(
 	return null
 }
 
+function formatMetricValue(value: number, unit: string): string {
+	const formatted = Number.isInteger(value) ? value.toLocaleString('en-US') : String(value)
+	return `${formatted} ${unit}`
+}
+
+function formatDelta(current: number, baseline: number): string {
+	if (baseline <= 0) return '—'
+	const pct = ((current - baseline) / baseline) * 100
+	const sign = pct > 0 ? '+' : ''
+	return `${sign}${pct.toFixed(1)}%`
+}
+
+function buildMarkdownSummary(report: BenchmarkReport, baseline: BenchmarkReport | null): string {
+	const lines = [
+		'## Dex Benchmark Results',
+		'',
+		`Environment: \`${report.environment.platform}/${report.environment.arch}\` | Bun \`${report.environment.bun}\` | ${report.environment.cpus} CPUs`,
+		'',
+		'| Metric | Current | Baseline | Delta | Status |',
+		'| --- | ---: | ---: | ---: | --- |',
+	]
+
+	for (const spec of METRICS) {
+		const current = spec.getValue(report)
+		const baseVal = baseline ? spec.getValue(baseline) : null
+		const currentStr = formatMetricValue(current, spec.unit)
+		const baseStr = baseVal !== null ? formatMetricValue(baseVal, spec.unit) : '—'
+		const deltaStr = baseVal !== null ? formatDelta(current, baseVal) : '—'
+
+		let status = 'ℹ️ Info'
+		if (spec.maxRatio !== undefined) {
+			if (baseVal === null) {
+				status = '⚠️ No baseline'
+			} else {
+				const failure = checkRegression(spec.label, current, baseVal, spec.maxRatio, spec.higherIsBetter)
+				status = failure ? `❌ Fail (>${spec.maxRatio}x)` : '✅ Pass'
+			}
+		}
+
+		lines.push(`| \`${spec.label}\` | ${currentStr} | ${baseStr} | ${deltaStr} | ${status} |`)
+	}
+
+	return lines.join('\n')
+}
+
 async function main() {
 	const args = new Set(process.argv.slice(2))
 	const jsonMode = args.has('--json')
 	const writeBaseline = args.has('--write-baseline')
 	const checkMode = args.has('--check')
+	const summaryMode = args.has('--summary')
 
 	const log = (msg: string) => {
 		if (!jsonMode) console.log(msg)
@@ -94,6 +170,8 @@ async function main() {
 		cli,
 	}
 
+	await writeFile(LATEST_PATH, JSON.stringify(report, null, 2) + '\n')
+
 	if (writeBaseline) {
 		await writeFile(BASELINE_PATH, JSON.stringify(report, null, 2) + '\n')
 		log(`\nSaved baseline to ${BASELINE_PATH}`)
@@ -113,20 +191,32 @@ async function main() {
 		console.log(`Go CLI binary & startup:             ${cli.binarySizeMb} MB | ${cli.startupMedianMs}ms median startup | 100-endpoint YAML pie generate ${cli.pieGenerate100EndpointsMs}ms`)
 	}
 
+	const baseline = existsSync(BASELINE_PATH)
+		? (JSON.parse(await readFile(BASELINE_PATH, 'utf8')) as BenchmarkReport)
+		: null
+
+	const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY
+	if (checkMode || summaryMode || stepSummaryPath) {
+		const markdown = buildMarkdownSummary(report, baseline)
+		if (stepSummaryPath) {
+			await appendFile(stepSummaryPath, markdown + '\n')
+		}
+		if (summaryMode && !jsonMode) {
+			console.log('\n' + markdown)
+		}
+	}
+
 	if (checkMode) {
-		if (!existsSync(BASELINE_PATH)) {
+		if (!baseline) {
 			console.error(`Baseline not found at ${BASELINE_PATH}. Run with --write-baseline first.`)
 			process.exit(1)
 		}
-		const baseline = JSON.parse(await readFile(BASELINE_PATH, 'utf8')) as BenchmarkReport
-		const failures = [
-			checkRegression('router.generate1000Ms', router.generate1000Ms, baseline.router.generate1000Ms, 3.0),
-			checkRegression('router.matchP99Us', router.matchP99Us, baseline.router.matchP99Us, 3.0),
-			checkRegression('ssg.pagesPerSec', ssg.pagesPerSec, baseline.ssg.pagesPerSec, 3.0, true),
-			checkRegression('bundle.clientJsGzipBytes', bundle.clientJsGzipBytes, baseline.bundle.clientJsGzipBytes, 1.25),
-			checkRegression('cli.binarySizeMb', cli.binarySizeMb, baseline.cli.binarySizeMb, 1.25),
-			checkRegression('cli.startupMedianMs', cli.startupMedianMs, baseline.cli.startupMedianMs, 3.0),
-		].filter(Boolean) as string[]
+		const failures = METRICS
+			.filter((spec): spec is MetricSpec & { maxRatio: number } => spec.maxRatio !== undefined)
+			.map((spec) =>
+				checkRegression(spec.label, spec.getValue(report), spec.getValue(baseline), spec.maxRatio, spec.higherIsBetter)
+			)
+			.filter((msg): msg is string => msg !== null)
 
 		if (failures.length > 0) {
 			console.error('\nBenchmark regressions detected:')

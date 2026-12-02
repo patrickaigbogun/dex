@@ -34,18 +34,29 @@ export declare function generateFsRoutes(opts?: {
     pagesDir?: string;
     outTs?: string;
     outJson?: string;
+    cache?: boolean;
+    cacheFile?: string;
 }): Promise<void>;
-/**
- * Watch pages/layouts and regenerate routes on change.
- */
-export declare function watchAndGenerate(opts?: {
+export type WatchFsRoutesOptions = {
     pagesDir?: string;
     layoutsDir?: string;
     outRoutesTs?: string;
     outRoutesJson?: string;
     outLayoutsTs?: string;
+    outTs?: string;
+    outJson?: string;
+    cache?: boolean;
+    cacheFile?: string;
     signal?: AbortSignal;
-}): Promise<{
+};
+/**
+ * Watch pages/layouts and regenerate routes on change.
+ */
+export declare function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{
     stop: () => void;
 }>;
+/**
+ * Watch pages/layouts and regenerate routes on change.
+ */
+export declare const watchFsRoutes: typeof watchAndGenerate;
 export {};

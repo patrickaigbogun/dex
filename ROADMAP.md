@@ -10,7 +10,7 @@
 - [x] **Developer Experience, Validation & Templates** — Built-in Standard Schema validation, improved file watching, and curated starter templates
 - [x] **Core Modularity & Composable Architecture** — Config-driven package composition, declarative project installation, safe package-only syncing, version pruning, and plugin lifecycle hooks
 - [x] **Error Handling & Stability** — Explicit error reporting across the framework and CLI, native React 19 rendering, and retirement of the legacy TypeScript CLI
-- [ ] **Watcher Performance & CI Quality** — Persistent route caching, file watcher memory optimization, coverage reporting, and published CI performance baselines
+- [x] **Watcher Performance & CI Quality** — Persistent route caching, file watcher memory optimization, coverage reporting, and published CI performance baselines
 
 ---
 
@@ -45,8 +45,8 @@
 ### Performance Optimization
 - [x] Reduce CLI startup latency with a native Go binary
 - [x] Optimize route matching for large route sets with static and prefix indexing
-- [ ] Profile and reduce memory footprint of the file watcher
-- [ ] Persistent route cache to avoid full directory rescans on every watch trigger
+- [x] Profile and reduce memory footprint of the file watcher
+- [x] Persistent route cache to avoid full directory rescans on every watch trigger
 
 ---
 
@@ -107,7 +107,7 @@
 
 > **Goal:** Complete the core full-stack feature set before moving to `v0.6`.
 
-### Shipped in v0.5.1 – v0.5.7
+### Shipped in v0.5.1 – v0.5.8
 - [x] **Configuration & Build Pipeline — v0.5.1** — Full support for split configuration across the CLI and runtime, custom build output directories, automatic public environment variable injection in production builds, and seamless SSG hydration.
 - [x] **Navigation, UI Conventions & Error Handling — v0.5.2** — Built-in loading, error, and not-found page conventions, active link states, declarative redirects, dynamic head metadata, automatic scroll restoration, and a development error overlay.
 - [x] **Deployment Providers — v0.5.3** — Updated Docker, Railway, Render, Netlify, and Cloudflare deployment configurations for the `v0.5` project layout.
@@ -115,9 +115,7 @@
 - [x] **Template Refresh — v0.5.5** — Updated all curated starter templates to the `v0.5` modular configuration layout and aligned rendering strategy options with supported modes.
 - [x] **Server Rendering & Caching — v0.5.6** — Full support for Server-Side Rendering, Incremental Static Regeneration, and Partial Prerendering.
 - [x] **Error Handling & Stability — v0.5.7** — Replaced silent fallbacks across the framework and CLI with explicit error reporting, moved Partial Prerendering and client routing onto native React 19 APIs, and retired the legacy TypeScript CLI.
-
-### Up Next in v0.5
-- [ ] **Watcher Performance & CI Quality — v0.5.8** — Persistent route caching, reduced file watcher memory usage, automated test coverage reporting across core packages, and published CI performance baselines.
+- [x] **Watcher Performance & CI Quality — v0.5.8** — Added persistent route caching, switched the file watcher to recursive watching with lower memory overhead, and enabled automated coverage reporting and published performance baselines in CI.
 
 ---
 

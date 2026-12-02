@@ -23,7 +23,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache: false
 
       - name: Install deps
@@ -38,13 +38,29 @@ jobs:
         run: bun run typecheck
         working-directory: framework
 
-      - name: Run tests
-        run: bun test
+      - name: Run tests with coverage
+        run: bun run test:coverage
         working-directory: framework
+
+      - name: Upload framework coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: framework-coverage
+          path: framework/coverage/lcov.info
+          if-no-files-found: warn
 
       - name: Run benchmark regression check
         run: bun run bench:check
         working-directory: framework
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: framework/benchmarks/latest.json
+          if-no-files-found: warn
 
   go-cli:
     name: Go CLI
@@ -55,12 +71,18 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache: false
 
       - name: Go vet and test
         shell: bash
         run: |
           go vet ./...
-          go test -v ./...
+          go test -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
+          TOTAL_COV=$(go tool cover -func=coverage.out | awk '/^total:/ {print $NF}')
+          {
+            echo "## Go CLI Coverage"
+            echo "Total statement coverage: **${TOTAL_COV}**"
+          } >> "$GITHUB_STEP_SUMMARY"
         working-directory: cli
