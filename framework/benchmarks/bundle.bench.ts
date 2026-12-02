@@ -35,9 +35,13 @@ export async function runBundleBench(): Promise<BundleBenchResult> {
 	const tmp = await mkdtemp(path.join(os.tmpdir(), 'dex-bench-bundle-'))
 
 	try {
+		const starterBuildDir = path.join(starterDir, 'build')
 		await cp(starterDir, tmp, {
 			recursive: true,
-			filter: (src) => !src.includes('node_modules') && !src.includes('/build'),
+			filter: (src) =>
+				!src.includes('node_modules') &&
+				src !== starterBuildDir &&
+				!src.startsWith(starterBuildDir + path.sep),
 		})
 
 		// Install workspace deps cleanly via bun install (fast with global cache)
