@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import * as fs from 'node:fs'
 import path from 'node:path'
 
@@ -155,9 +155,12 @@ type RouteCacheEntry = {
 	route: RouteRecord
 }
 
+const ROUTE_CACHE_VERSION = 2
+
 type RouteCache = {
-	version: 1
+	version: typeof ROUTE_CACHE_VERSION
 	pagesDir: string
+	outTsDir: string
 	entries: Record<string, RouteCacheEntry>
 }
 
@@ -192,16 +195,22 @@ function resolveRouteCachePath(root: string, outTsAbs: string, cacheFileOpt?: st
 	return path.join(outDir, '.routes-cache.json')
 }
 
-async function loadRouteCache(cachePath: string, pagesDirAbs: string): Promise<RouteCache> {
-	const empty: RouteCache = { version: 1, pagesDir: pagesDirAbs, entries: {} }
+async function loadRouteCache(cachePath: string, pagesDirAbs: string, outTsDirAbs: string): Promise<RouteCache> {
+	const empty: RouteCache = {
+		version: ROUTE_CACHE_VERSION,
+		pagesDir: pagesDirAbs,
+		outTsDir: outTsDirAbs,
+		entries: {},
+	}
 	try {
 		const raw = await readFile(cachePath, 'utf8')
 		const parsed = JSON.parse(raw)
 		if (
 			!parsed ||
 			typeof parsed !== 'object' ||
-			parsed.version !== 1 ||
+			parsed.version !== ROUTE_CACHE_VERSION ||
 			parsed.pagesDir !== pagesDirAbs ||
+			parsed.outTsDir !== outTsDirAbs ||
 			!parsed.entries ||
 			typeof parsed.entries !== 'object' ||
 			Array.isArray(parsed.entries)
@@ -209,8 +218,9 @@ async function loadRouteCache(cachePath: string, pagesDirAbs: string): Promise<R
 			return empty
 		}
 		return {
-			version: 1,
+			version: ROUTE_CACHE_VERSION,
 			pagesDir: pagesDirAbs,
+			outTsDir: outTsDirAbs,
 			entries: parsed.entries as Record<string, RouteCacheEntry>,
 		}
 	} catch {
@@ -228,7 +238,18 @@ async function writeFileIfChanged(filePath: string, content: string): Promise<bo
 		// Target does not exist or could not be read; write it
 	}
 	await mkdir(path.dirname(filePath), { recursive: true })
-	await writeFile(filePath, content, 'utf8')
+	const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+	try {
+		await writeFile(tmpPath, content, 'utf8')
+		await rename(tmpPath, filePath)
+	} catch (err) {
+		try {
+			await unlink(tmpPath)
+		} catch {
+			// ignore cleanup failure
+		}
+		throw err
+	}
 	return true
 }
 
@@ -304,12 +325,13 @@ export async function generateFsRoutes(opts?: {
 
 	const pagesDirAbs = resolveFromRoot(root, pagesDirInput)
 	const outTsAbs = resolveFromRoot(root, outTsInput)
+	const outTsDirAbs = path.dirname(outTsAbs)
 	const outJsonAbs = resolveFromRoot(root, outJsonInput)
 	const cacheEnabled = opts?.cache !== false
 	const cachePathAbs = cacheEnabled ? resolveRouteCachePath(root, outTsAbs, opts?.cacheFile) : undefined
 
 	const filesAbs = (await walk(pagesDirAbs)).filter((f) => f.endsWith('.tsx'))
-	const prevCache = cachePathAbs ? await loadRouteCache(cachePathAbs, pagesDirAbs) : undefined
+	const prevCache = cachePathAbs ? await loadRouteCache(cachePathAbs, pagesDirAbs, outTsDirAbs) : undefined
 
 	const candidateFiles: Array<{ abs: string; rel: string }> = []
 	for (const abs of filesAbs) {
@@ -333,7 +355,6 @@ export async function generateFsRoutes(opts?: {
 
 	const routes: RouteRecord[] = []
 	const nextEntries: Record<string, RouteCacheEntry> = {}
-	const outTsDirAbs = path.dirname(outTsAbs)
 
 	for (let i = 0; i < candidateFiles.length; i++) {
 		const { abs, rel } = candidateFiles[i]!
@@ -389,8 +410,9 @@ export async function generateFsRoutes(opts?: {
 
 	if (cachePathAbs) {
 		const nextCache: RouteCache = {
-			version: 1,
+			version: ROUTE_CACHE_VERSION,
 			pagesDir: pagesDirAbs,
+			outTsDir: outTsDirAbs,
 			entries: nextEntries,
 		}
 		await writeFileIfChanged(cachePathAbs, JSON.stringify(nextCache, null, 2))
@@ -461,7 +483,6 @@ export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ s
 
 	const onSignal = () => {
 		stop()
-		process.exit(0)
 	}
 
 	process.on('SIGINT', onSignal)
@@ -483,15 +504,17 @@ export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ s
 
 	const onWatchEvent = (isFallback: boolean) => (_event: string, filename: string | Buffer | null) => {
 		if (stopped) return
-		if (typeof filename === 'string') {
-			const normalized = toPosix(filename)
-			if (normalized.split('/').some((part) => part.startsWith('.'))) {
-				return
-			}
-			if (!/\.(tsx|ts)$/i.test(normalized) || normalized.endsWith('.d.ts')) {
-				schedule(isFallback)
-				return
-			}
+		if (filename == null || typeof filename !== 'string') {
+			schedule(isFallback)
+			return
+		}
+		const normalized = toPosix(filename)
+		if (normalized.split('/').some((part) => part.startsWith('.'))) {
+			return
+		}
+		if (!/\.(tsx|ts)$/i.test(normalized) || normalized.endsWith('.d.ts')) {
+			schedule(isFallback)
+			return
 		}
 		schedule()
 	}

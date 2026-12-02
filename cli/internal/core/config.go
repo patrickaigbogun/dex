@@ -261,9 +261,11 @@ func LoadDexConfig(loc *ProjectLocation) (*DexConfig, error) {
 			for _, ext := range []string{".ts", ".js", ".mjs", ".json"} {
 				p := filepath.Join(coreDir, sib.name+ext)
 				if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
-					if sibCfg, parseErr := parseConfigFile(p, sib.isAPI); parseErr == nil {
-						mergeDexConfig(cfg, sibCfg)
+					sibCfg, parseErr := parseConfigFile(p, sib.isAPI)
+					if parseErr != nil {
+						return nil, fmt.Errorf("failed to parse %s: %w", p, parseErr)
 					}
+					mergeDexConfig(cfg, sibCfg)
 					break
 				}
 			}

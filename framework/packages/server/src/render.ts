@@ -151,6 +151,7 @@ export class IsrCache {
 			const oldestKey = this.entries.keys().next().value
 			if (oldestKey !== undefined) {
 				this.entries.delete(oldestKey)
+				this.versions.delete(oldestKey)
 			}
 		}
 		const ttlMs = Math.max(0, revalidateSec) * 1000
@@ -168,6 +169,21 @@ export class IsrCache {
 			this.entries.delete(key)
 			this.inFlight.delete(key)
 			this.versions.set(key, (this.versions.get(key) ?? 0) + 1)
+		}
+		if (!pathname.includes('?')) {
+			const queryPrefix = `${normalized}?`
+			const matchedQueryKeys = new Set<string>()
+			for (const key of this.entries.keys()) {
+				if (key.startsWith(queryPrefix)) matchedQueryKeys.add(key)
+			}
+			for (const key of this.inFlight.keys()) {
+				if (key.startsWith(queryPrefix)) matchedQueryKeys.add(key)
+			}
+			for (const key of matchedQueryKeys) {
+				this.entries.delete(key)
+				this.inFlight.delete(key)
+				this.versions.set(key, (this.versions.get(key) ?? 0) + 1)
+			}
 		}
 	}
 
@@ -442,6 +458,7 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			if (PageLayout) {
 				element = React.createElement(PageLayout, null, element)
 			}
+			element = React.createElement(React.Suspense, { fallback: null }, element)
 			if (opts.GlobalLayout) {
 				element = React.createElement(opts.GlobalLayout, null, element)
 			}
@@ -491,7 +508,7 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				typeof rawRevalidate === 'number' && Number.isFinite(rawRevalidate)
 					? rawRevalidate
 					: defaultRevalidate
-			const cacheKey = normalizePathname(pathname)
+			const cacheKey = `${normalizePathname(pathname)}${url.search}`
 			const cacheControl = `public, s-maxage=${revalidateSec}, stale-while-revalidate`
 
 			const renderFullIsrHtml = async (): Promise<{ html: string; revalidateSec: number }> => {
@@ -662,7 +679,27 @@ export function createDexRenderer(opts: DexRendererOptions) {
 
 	const loadRouteData = async (ctx: DexRenderRouteContext): Promise<Response> => {
 		const rawTarget = ctx.url.searchParams.get('path') ?? ctx.pathname
-		const targetUrl = new URL(rawTarget, ctx.url.origin)
+		if (!rawTarget.startsWith('/') || rawTarget.startsWith('//') || rawTarget.startsWith('/\\')) {
+			return Response.json(
+				{ error: 'Bad Path' },
+				{ status: 400, headers: { 'cache-control': 'no-store' } }
+			)
+		}
+		let targetUrl: URL
+		try {
+			targetUrl = new URL(rawTarget, ctx.url.origin)
+		} catch {
+			return Response.json(
+				{ error: 'Bad Path' },
+				{ status: 400, headers: { 'cache-control': 'no-store' } }
+			)
+		}
+		if (targetUrl.origin !== ctx.url.origin) {
+			return Response.json(
+				{ error: 'Bad Path' },
+				{ status: 400, headers: { 'cache-control': 'no-store' } }
+			)
+		}
 		const match = findMatchingRoute(opts.routes, targetUrl.pathname)
 		if (!match) {
 			return Response.json(

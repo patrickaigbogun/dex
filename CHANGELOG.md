@@ -2,6 +2,18 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.5.9] - 2026-12-02
+
+### Fixed
+- Aligned server rendering and prerendering Suspense boundaries with the client router to prevent React 19 hydration mismatches on SSR, SSG, ISR, and PPR pages.
+- Updated `useLoaderData` to unwrap pending promises automatically via React `use`, giving pages a single consistent API across SSR, ISR, PPR, and client navigation.
+- Preserved layout and page component state across query parameter changes on the same route, placed `GlobalLayout` inside `LoaderDataContext`, and propagated `/__dex/data` server errors to `RouterErrorBoundary`.
+- Sanitized production HTTP 500 responses from route rendering and data loaders so internal error details are never leaked.
+- Hardened request host validation against invalid-port `Host` and `X-Forwarded-Host` headers, rejected cross-origin or malformed paths on `/__dex/data`, and added server-side subdomain pathname rewriting.
+- Keyed ISR cache entries by pathname and query string to prevent cross-query cache poisoning and pruned cache version metadata on LRU eviction.
+- Hardened route cache invalidation when output directory depth changes, made generated file writes atomic, and fixed fallback watcher subdirectory rescans.
+- Fixed Go CLI `SHA256SUMS` downloads for the `latest` release tag, propagated parse errors from split configuration files, and checked file close errors during downloads.
+
 ## [v0.5.8] - 2026-12-02
 
 ### Added

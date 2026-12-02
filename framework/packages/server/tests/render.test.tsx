@@ -112,7 +112,7 @@ describe('SSR / ISR / PPR server rendering', () => {
 
 		const html1 = await res1.text()
 		expect(html1).toContain('<title>SSR Item Page</title>')
-		expect(html1).toContain('<main data-layout="global">')
+		expect(html1).toContain('<main data-layout="global"><!--$-->')
 		expect(html1).toContain('Item <!-- -->42</h1>')
 		expect(html1).toContain('count=<!-- -->1</p>')
 		expect(html1).toContain('<script id="__dex-loader-data" type="application/json">')
@@ -379,9 +379,8 @@ describe('SSR / ISR / PPR server rendering', () => {
 
 	it('PPR (build-time shell): streams prelude.html and resumes Suspense holes via React 19.2 resume()', async () => {
 		function DynamicGreeting() {
-			const loaderPromise = useLoaderData<Promise<{ user: string }>>()
-			const data = use(loaderPromise)
-			return <div data-resumed="true">Welcome back, {data.user}</div>
+			const data = useLoaderData<{ user: string }>()
+			return <div data-resumed="true">Welcome back, {data?.user}</div>
 		}
 
 		function PrerenderedPprPage() {
@@ -405,7 +404,9 @@ describe('SSR / ISR / PPR server rendering', () => {
 		const buildTree = (
 			<RouterContext.Provider value={createStaticRouterState('/ppr-resume', {})}>
 				<LoaderDataContext.Provider value={new Promise(() => {})}>
-					<PrerenderedPprPage />
+					<Suspense fallback={null}>
+						<PrerenderedPprPage />
+					</Suspense>
 				</LoaderDataContext.Provider>
 			</RouterContext.Provider>
 		)
@@ -596,6 +597,94 @@ describe('SSR / ISR / PPR server rendering', () => {
 
 		const resMissingQuery = await app.handle(new Request('http://localhost/__dex/data'))
 		expect(resMissingQuery.status).toBe(400)
+
+		const resExternalOrigin = await app.handle(
+			new Request('http://localhost/__dex/data?path=https://evil.com/foo')
+		)
+		expect(resExternalOrigin.status).toBe(400)
+
+		const resProtocolRelative = await app.handle(
+			new Request('http://localhost/__dex/data?path=//evil.com/foo')
+		)
+		expect(resProtocolRelative.status).toBe(400)
+
+		const resMalformedUrl = await app.handle(
+			new Request('http://localhost/__dex/data?path=http://[::1')
+		)
+		expect(resMalformedUrl.status).toBe(400)
+
+		const directBad = await renderer.loadRouteData({
+			pathname: '/__dex/data',
+			url: new URL('http://localhost/__dex/data?path=https://evil.com/foo'),
+			request: new Request('http://localhost/__dex/data?path=https://evil.com/foo'),
+		})
+		expect(directBad.status).toBe(400)
+	})
+
+	it('ISR: separates cache entries by query string and cleans up versions on LRU eviction', async () => {
+		const isrCache = new IsrCache({ maxEntries: 2 })
+		let calls = 0
+
+		function ItemsPage() {
+			const data = useLoaderData<{ page: string; seq: number }>()
+			return <div data-page={data.page} data-seq={data.seq}>Page {data.page}</div>
+		}
+
+		const routes = [
+			{
+				file: 'items.tsx',
+				path: '/items',
+				segments: [{ kind: 'static', value: 'items' }],
+				importPage: async () => ({
+					default: ItemsPage,
+					metadata: { renderStrategy: 'isr', revalidate: 60 },
+					loader: async ({ query }: any) => {
+						calls += 1
+						return { page: query.get('page') ?? 'none', seq: calls }
+					},
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath, isrCache })
+		const app = new Elysia().use(
+			dexSpaFallback({ indexHtmlPath, renderRoute: renderer.renderRoute })
+		)
+
+		const res1 = await app.handle(
+			new Request('http://localhost/items?page=1', { headers: { accept: 'text/html' } })
+		)
+		expect(res1.status).toBe(200)
+		expect(res1.headers.get('x-dex-cache')).toBe('MISS')
+		expect(await res1.text()).toContain('data-page="1"')
+
+		const res2 = await app.handle(
+			new Request('http://localhost/items?page=2', { headers: { accept: 'text/html' } })
+		)
+		expect(res2.status).toBe(200)
+		expect(res2.headers.get('x-dex-cache')).toBe('MISS')
+		expect(await res2.text()).toContain('data-page="2"')
+
+		const res1Hit = await app.handle(
+			new Request('http://localhost/items?page=1', { headers: { accept: 'text/html' } })
+		)
+		expect(res1Hit.headers.get('x-dex-cache')).toBe('HIT')
+		expect(await res1Hit.text()).toContain('data-page="1"')
+
+		const res2Hit = await app.handle(
+			new Request('http://localhost/items?page=2', { headers: { accept: 'text/html' } })
+		)
+		expect(res2Hit.headers.get('x-dex-cache')).toBe('HIT')
+		expect(await res2Hit.text()).toContain('data-page="2"')
+
+		// Revalidate and evict via LRU to ensure versions map does not grow unbounded
+		isrCache.revalidatePath('/items?page=2')
+		expect((isrCache as any).versions.has('/items?page=2')).toBe(true)
+		isrCache.set('/items?page=2', '<html>p2</html>', 60)
+		// Refresh /items?page=1 so /items?page=2 is oldest
+		isrCache.get('/items?page=1')
+		isrCache.set('/items?page=3', '<html>p3</html>', 60)
+		expect((isrCache as any).versions.has('/items?page=2')).toBe(false)
 	})
 
 	it('throws explicit errors on unknown renderStrategy, missing default export, dynamic layout error, and loader failure', async () => {

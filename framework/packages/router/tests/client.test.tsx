@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import React from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import {
 	FileRouter,
 	Link,
+	LoaderDataContext,
 	RouterContext,
 	RouterErrorBoundary,
 	createStaticRouterState,
@@ -70,6 +71,7 @@ afterEach(() => {
 		process.env.NODE_ENV = originalNodeEnv
 	}
 	console.error = originalConsoleError
+	;(LoaderDataContext as any)._currentValue = undefined
 })
 
 describe('Subdomain routing helpers', () => {
@@ -243,6 +245,10 @@ function mountClientTree<P extends Record<string, any>>(
 
 	const nodes = new Map<string, NodeRecord>()
 	const pendingThenables = new WeakSet<PromiseLike<any>>()
+	const usableStates = new WeakMap<
+		PromiseLike<any>,
+		{ status: 'pending' | 'fulfilled' | 'rejected'; value?: any; reason?: any }
+	>()
 	const capturedContexts = new Map<React.Context<any>, any>()
 	let hostTree: React.ReactNode = null
 	let unmounted = false
@@ -436,6 +442,38 @@ function mountClientTree<P extends Record<string, any>>(
 							rec!.hooks[idx] = { deps }
 							pendingEffects.push({ path: fullPath, index: idx, fn })
 						}
+					},
+					use<T>(usable: any): T {
+						if (usable && typeof usable === 'object' && usable.$$typeof === CONTEXT_TYPE) {
+							return dispatcher.useContext(usable)
+						}
+						if (
+							usable != null &&
+							(typeof usable === 'object' || typeof usable === 'function') &&
+							typeof usable.then === 'function'
+						) {
+							if (usable.status === 'fulfilled') return usable.value
+							if (usable.status === 'rejected') throw usable.reason
+							let state = usableStates.get(usable)
+							if (!state) {
+								state = { status: 'pending' }
+								usableStates.set(usable, state)
+								usable.then(
+									(value: any) => {
+										state!.status = 'fulfilled'
+										state!.value = value
+									},
+									(reason: any) => {
+										state!.status = 'rejected'
+										state!.reason = reason
+									}
+								)
+							}
+							if (state.status === 'fulfilled') return state.value
+							if (state.status === 'rejected') throw state.reason
+							throw usable
+						}
+						throw new TypeError('Unsupported value passed to React.use()')
 					},
 				}
 
@@ -778,6 +816,188 @@ describe('Client-side navigation loader refresh', () => {
 		routerState.navigate('/falsy')
 		await new Promise((r) => setTimeout(r, 20))
 		expect(mounted.getMarkup()).toContain('COUNT:0')
+
+		mounted.unmount()
+	})
+
+	it('unwraps a Promise in LoaderDataContext via React.use() for PPR and SSR', async () => {
+		function AsyncLoaderPage() {
+			const data = useLoaderData<{ message: string }>()
+			return <div data-ppr="true">{data.message}</div>
+		}
+
+		let resolveLoader!: (val: { message: string }) => void
+		const loaderPromise = new Promise<{ message: string }>((resolve) => {
+			resolveLoader = resolve
+		})
+
+		const mounted = mountClientTree(
+			() => (
+				<LoaderDataContext.Provider value={loaderPromise}>
+					<React.Suspense fallback={<span>Loading PPR...</span>}>
+						<AsyncLoaderPage />
+					</React.Suspense>
+				</LoaderDataContext.Provider>
+			),
+			{}
+		)
+
+		expect(mounted.getMarkup()).toContain('Loading PPR...')
+
+		resolveLoader({ message: 'Streamed PPR Data' })
+		await new Promise((r) => setTimeout(r, 15))
+		expect(mounted.getMarkup()).toContain('Streamed PPR Data')
+		mounted.unmount()
+
+		const stream = await renderToReadableStream(
+			<LoaderDataContext.Provider value={Promise.resolve({ message: 'SSR Stream Data' })}>
+				<React.Suspense fallback={<span>Loading...</span>}>
+					<AsyncLoaderPage />
+				</React.Suspense>
+			</LoaderDataContext.Provider>
+		)
+		await stream.allReady
+		const html = await new Response(stream).text()
+		expect(html).toContain('SSR Stream Data')
+	})
+
+	it('propagates HTTP 500 from /__dex/data to RouterErrorBoundary and passes loader data to GlobalLayout', async () => {
+		process.env.NODE_ENV = 'development'
+		console.error = () => {}
+		setupBrowserEnv('/items?tab=1', JSON.stringify({ heading: 'Initial Heading' }))
+
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input)
+			if (url === '/__dex/data?path=%2Fitems%3Ftab%3D2') {
+				return new Response(
+					JSON.stringify({ hasLoader: true, data: { heading: 'Tab 2 Heading' } }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)
+			}
+			if (url === '/__dex/data?path=%2Fbroken') {
+				return new Response('Internal Server Error', { status: 500 })
+			}
+			return new Response(JSON.stringify({ hasLoader: false }), { status: 404 })
+		}) as any
+
+		function GlobalShell({ children }: { children: React.ReactNode }) {
+			const data = useLoaderData<{ heading: string } | undefined>()
+			return (
+				<div data-global-heading={data?.heading ?? 'NONE'}>
+					<header>{data?.heading ?? 'NONE'}</header>
+					{children}
+				</div>
+			)
+		}
+
+		function ItemsPage() {
+			const data = useLoaderData<{ heading: string } | undefined>()
+			const query = useQuery()
+			return (
+				<main>
+					<span>{`${query.get('tab')}:${data?.heading ?? 'NONE'}`}</span>
+				</main>
+			)
+		}
+
+		function BrokenPage() {
+			const data = useLoaderData<{ heading: string } | undefined>()
+			return <div>{data?.heading ?? 'NO_DATA'}</div>
+		}
+
+		const routes: Route[] = [
+			{
+				file: 'items.tsx',
+				path: '/items',
+				segments: [{ kind: 'static', value: 'items' }],
+				importPage: async () => ({ default: ItemsPage }),
+			},
+			{
+				file: 'broken.tsx',
+				path: '/broken',
+				segments: [{ kind: 'static', value: 'broken' }],
+				importPage: async () => ({ default: BrokenPage }),
+			},
+		]
+
+		const mounted = mountClientTree(FileRouter, {
+			routes,
+			GlobalLayout: GlobalShell,
+			loadingDelayMs: 0,
+		})
+		await new Promise((r) => setTimeout(r, 20))
+
+		expect(mounted.getMarkup()).toContain('data-global-heading="Initial Heading"')
+		expect(mounted.getMarkup()).toContain('1:Initial Heading')
+
+		const routerState = mounted.getContextValue(RouterContext)!
+
+		// Query param change updates GlobalLayout and Page loader data
+		routerState.navigate('/items?tab=2')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(mounted.getMarkup()).toContain('data-global-heading="Tab 2 Heading"')
+		expect(mounted.getMarkup()).toContain('2:Tab 2 Heading')
+
+		// HTTP 500 from /__dex/data propagates error to RouterErrorBoundary instead of returning undefined
+		routerState.navigate('/broken')
+		await new Promise((r) => setTimeout(r, 20))
+		const errMarkup = mounted.getMarkup()
+		expect(errMarkup).toContain('data-dex-error-overlay="true"')
+		expect(errMarkup).toContain('500')
+		expect(errMarkup).not.toContain('NO_DATA')
+
+		mounted.unmount()
+	})
+
+	it('caches React.lazy wrapper per route so query param changes do not unmount/remount Layout or Page', async () => {
+		setupBrowserEnv('/tabs?tab=1')
+		globalThis.fetch = (async () => new Response(JSON.stringify({ hasLoader: false }), { status: 404 })) as any
+
+		let layoutMounts = 0
+		let pageMounts = 0
+
+		function TabLayout({ children }: { children: React.ReactNode }) {
+			React.useEffect(() => {
+				layoutMounts++
+			}, [])
+			return <section data-tab-layout="true">{children}</section>
+		}
+
+		function TabsPage() {
+			React.useEffect(() => {
+				pageMounts++
+			}, [])
+			const query = useQuery()
+			return <main>{`tab:${query.get('tab')}`}</main>
+		}
+
+		const routes: Route[] = [
+			{
+				file: 'tabs.tsx',
+				path: '/tabs',
+				segments: [{ kind: 'static', value: 'tabs' }],
+				importPage: async () => ({ layout: 'tab', default: TabsPage }),
+			},
+		]
+
+		const mounted = mountClientTree(FileRouter, {
+			routes,
+			layouts: { tab: async () => ({ default: TabLayout }) },
+			loadingDelayMs: 0,
+		})
+		await new Promise((r) => setTimeout(r, 20))
+
+		expect(mounted.getMarkup()).toContain('tab:1')
+		expect(layoutMounts).toBe(1)
+		expect(pageMounts).toBe(1)
+
+		const routerState = mounted.getContextValue(RouterContext)!
+		routerState.navigate('/tabs?tab=2')
+		await new Promise((r) => setTimeout(r, 20))
+
+		expect(mounted.getMarkup()).toContain('tab:2')
+		expect(layoutMounts).toBe(1)
+		expect(pageMounts).toBe(1)
 
 		mounted.unmount()
 	})

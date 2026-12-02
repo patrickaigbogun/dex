@@ -65,6 +65,9 @@ function checkRegression(
 	maxRatio: number,
 	higherIsBetter = false
 ): string | null {
+	if (!Number.isFinite(current)) {
+		return `${label} regressed: non-finite metric value (${current})`
+	}
 	if (baseline <= 0) return null
 	if (higherIsBetter) {
 		if (current < baseline / maxRatio) {

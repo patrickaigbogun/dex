@@ -320,6 +320,169 @@ describe('dexSpaFallback', () => {
 		)
 		expect(res.status).toBe(404)
 	})
+
+	it('sanitizes thrown renderRoute and loadRouteData errors in production', async () => {
+		const errApp = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath: indexPath,
+				renderRoute: async () => {
+					throw new Error('SECRET_DB_CONNECTION_STRING_LEAK')
+				},
+				loadRouteData: async () => {
+					throw new Error('SECRET_LOADER_STACK_LEAK')
+				},
+			})
+		)
+
+		const prevEnv = process.env.NODE_ENV
+		const origConsoleError = console.error
+		const logged: unknown[][] = []
+		try {
+			console.error = (...args: unknown[]) => {
+				logged.push(args)
+			}
+
+			process.env.NODE_ENV = 'development'
+			const devPageRes = await errApp.handle(
+				new Request('http://localhost/boom', { headers: { accept: 'text/html' } })
+			)
+			expect(devPageRes.status).toBe(500)
+			expect(await devPageRes.text()).toContain('SECRET_DB_CONNECTION_STRING_LEAK')
+
+			const devDataRes = await errApp.handle(
+				new Request('http://localhost/__dex/data?path=/boom', { headers: { accept: 'application/json' } })
+			)
+			expect(devDataRes.status).toBe(500)
+			expect(await devDataRes.text()).toContain('SECRET_LOADER_STACK_LEAK')
+
+			process.env.NODE_ENV = 'production'
+			const prodPageRes = await errApp.handle(
+				new Request('http://localhost/boom', { headers: { accept: 'text/html' } })
+			)
+			expect(prodPageRes.status).toBe(500)
+			const prodPageBody = await prodPageRes.text()
+			expect(prodPageBody).toBe('Internal Server Error')
+			expect(prodPageBody).not.toContain('SECRET_DB_CONNECTION_STRING_LEAK')
+
+			const prodDataRes = await errApp.handle(
+				new Request('http://localhost/__dex/data?path=/boom', { headers: { accept: 'application/json' } })
+			)
+			expect(prodDataRes.status).toBe(500)
+			const prodDataBody = await prodDataRes.text()
+			expect(JSON.parse(prodDataBody)).toEqual({ error: 'Internal Server Error' })
+			expect(prodDataBody).not.toContain('SECRET_LOADER_STACK_LEAK')
+
+			expect(logged.length).toBe(2)
+			expect(String(logged[0]![0])).toContain('dexSpaFallback renderRoute failed:')
+			expect(String(logged[1]![0])).toContain('dexSpaFallback loadRouteData failed:')
+		} finally {
+			process.env.NODE_ENV = prevEnv
+			console.error = origConsoleError
+		}
+	})
+
+	it('resets hostHeader when X-Forwarded-Host has an invalid port so evil host does not leak into 308 Location', async () => {
+		const proxyApp = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath: indexPath,
+				subdomains: { blog: '/blog' },
+				trustProxy: true,
+				allowedHosts: ['example.com', 'blog.example.com'],
+			})
+		)
+
+		const res = await proxyApp.handle(
+			new Request('https://example.com/blog/post?x=1', {
+				headers: {
+					host: 'example.com',
+					'x-forwarded-host': 'evil.com:99999',
+					'x-forwarded-proto': 'https',
+					accept: 'text/html',
+				},
+			})
+		)
+		expect(res.status).toBe(308)
+		const location = res.headers.get('location')
+		expect(location).toBe('https://blog.example.com/post?x=1')
+		expect(location).not.toContain('evil.com')
+		expect(location).not.toContain('99999')
+
+		const resOnSub = await proxyApp.handle(
+			new Request('https://blog.example.com/blog/post', {
+				headers: {
+					host: 'blog.example.com',
+					'x-forwarded-host': 'evil.com:99999',
+					accept: 'text/html',
+				},
+			})
+		)
+		expect(resOnSub.status).toBe(308)
+		expect(resOnSub.headers.get('location')).toBe('https://blog.example.com/post')
+	})
+
+	it('rewrites subdomain request pathnames to internal prefix for renderRoute and resolveSsgHtmlPath', async () => {
+		const subSsgTmp = path.join(os.tmpdir(), `dex-test-sub-ssg-${Date.now()}`)
+		const ssgDir = path.join(subSsgTmp, '__ssg')
+		mkdirSync(path.join(ssgDir, 'blog', 'hello'), { recursive: true })
+		const rootHtml = path.join(subSsgTmp, 'index.html')
+		writeFileSync(rootHtml, '<!DOCTYPE html><html><head></head><body>SPA Root</body></html>')
+		writeFileSync(
+			path.join(ssgDir, 'blog', 'index.html'),
+			'<!DOCTYPE html><html><head></head><body>Blog Index SSG</body></html>'
+		)
+		writeFileSync(
+			path.join(ssgDir, 'blog', 'hello', 'index.html'),
+			'<!DOCTYPE html><html><head></head><body>Blog Hello SSG</body></html>'
+		)
+
+		const seenRenderPaths: string[] = []
+		const subApp = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath: rootHtml,
+				ssgDir,
+				subdomains: { blog: '/blog' },
+				renderRoute: async ({ pathname }) => {
+					seenRenderPaths.push(pathname)
+					if (pathname === '/blog/ssr-post') {
+						return new Response(`SSR:${pathname}`, {
+							headers: { 'content-type': 'text/html; charset=utf-8' },
+						})
+					}
+					return null
+				},
+			})
+		)
+
+		try {
+			const resRoot = await subApp.handle(
+				new Request('https://blog.example.com/', {
+					headers: { host: 'blog.example.com', accept: 'text/html' },
+				})
+			)
+			expect(resRoot.status).toBe(200)
+			expect(await resRoot.text()).toContain('Blog Index SSG')
+
+			const resHello = await subApp.handle(
+				new Request('https://blog.example.com/hello', {
+					headers: { host: 'blog.example.com', accept: 'text/html' },
+				})
+			)
+			expect(resHello.status).toBe(200)
+			expect(await resHello.text()).toContain('Blog Hello SSG')
+
+			const resSsr = await subApp.handle(
+				new Request('https://blog.example.com/ssr-post', {
+					headers: { host: 'blog.example.com', accept: 'text/html' },
+				})
+			)
+			expect(resSsr.status).toBe(200)
+			expect(await resSsr.text()).toBe('SSR:/blog/ssr-post')
+
+			expect(seenRenderPaths).toEqual(['/blog', '/blog/hello', '/blog/ssr-post'])
+		} finally {
+			rmSync(subSsgTmp, { recursive: true, force: true })
+		}
+	})
 })
 
 describe('dexDevReloadRouter', () => {

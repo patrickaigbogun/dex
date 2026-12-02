@@ -29,3 +29,8 @@ roadmap/*
 
 # package manager locks
 package-lock.json
+
+# coverage and benchmark outputs
+framework/coverage/
+framework/benchmarks/latest.json
+cli/coverage.out

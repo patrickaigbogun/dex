@@ -901,6 +901,7 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 		if (PageLayout) {
 			content = React.createElement(PageLayout, { children: content })
 		}
+		content = React.createElement(React.Suspense, { fallback: null }, content)
 		if (GlobalLayout) {
 			content = React.createElement(GlobalLayout, { children: content })
 		}

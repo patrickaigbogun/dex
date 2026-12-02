@@ -345,9 +345,14 @@ func FetchReleaseSHA256Sums(repo, tag string) (map[string]string, error) {
 	if err := ValidateTag(tag); err != nil {
 		return nil, err
 	}
-	escapedTag := url.PathEscape(tag)
 	base := strings.TrimRight(GitHubWebBaseURL, "/")
-	reqURL := fmt.Sprintf("%s/%s/releases/download/%s/SHA256SUMS", base, repo, escapedTag)
+	var reqURL string
+	if tag == "latest" {
+		reqURL = fmt.Sprintf("%s/%s/releases/latest/download/SHA256SUMS", base, repo)
+	} else {
+		escapedTag := url.PathEscape(tag)
+		reqURL = fmt.Sprintf("%s/%s/releases/download/%s/SHA256SUMS", base, repo, escapedTag)
+	}
 
 	resp, err := doRequestWithTimeout(reqURL, nil)
 	if err != nil {
@@ -398,9 +403,12 @@ func downloadToFile(downloadURL, filePath string, reportProgress bool) error {
 	lastLog := time.Now()
 	buf := make([]byte, 32*1024)
 	writeFailed := false
+	closed := false
 
 	defer func() {
-		out.Close()
+		if !closed {
+			_ = out.Close()
+		}
 		if writeFailed {
 			_ = os.Remove(filePath)
 		}
@@ -438,6 +446,12 @@ func downloadToFile(downloadURL, filePath string, reportProgress bool) error {
 			writeFailed = true
 			return readErr
 		}
+	}
+
+	closed = true
+	if err := out.Close(); err != nil {
+		writeFailed = true
+		return err
 	}
 
 	if reportProgress {

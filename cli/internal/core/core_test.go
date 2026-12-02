@@ -514,3 +514,55 @@ func TestFetchReleaseSHA256Sums_MissingReturnsError(t *testing.T) {
 		t.Fatalf("unexpected parsed sums: %v", okSums)
 	}
 }
+
+func TestFetchReleaseSHA256Sums_LatestUsesLatestDownloadPath(t *testing.T) {
+	var requestedPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedPath = r.URL.Path
+		if r.URL.Path == "/owner/dex/releases/latest/download/SHA256SUMS" {
+			_, _ = w.Write([]byte("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90  dex-template-spa.tgz\n"))
+			return
+		}
+		http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	origWebBase := GitHubWebBaseURL
+	GitHubWebBaseURL = srv.URL
+	t.Cleanup(func() { GitHubWebBaseURL = origWebBase })
+
+	sums, err := FetchReleaseSHA256Sums("owner/dex", "latest")
+	if err != nil {
+		t.Fatalf("expected latest SHA256SUMS fetch to succeed, got %v", err)
+	}
+	if requestedPath != "/owner/dex/releases/latest/download/SHA256SUMS" {
+		t.Fatalf("requested path = %q, want /owner/dex/releases/latest/download/SHA256SUMS", requestedPath)
+	}
+	if sums["dex-template-spa.tgz"] != "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" {
+		t.Fatalf("unexpected parsed sums: %v", sums)
+	}
+}
+
+func TestLoadDexConfig_SplitSiblingMalformedJSONReturnsError(t *testing.T) {
+	tmpDir := t.TempDir()
+	coreDir := filepath.Join(tmpDir, "config", "core")
+	if err := os.MkdirAll(coreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(coreDir, "index.json")
+	if err := os.WriteFile(indexPath, []byte(`{"mode":"spa"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	serverPath := filepath.Join(coreDir, "server.json")
+	if err := os.WriteFile(serverPath, []byte(`{"port": `), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: indexPath})
+	if err == nil {
+		t.Fatalf("expected LoadDexConfig to return error on malformed sibling JSON, got nil")
+	}
+	if !strings.Contains(err.Error(), serverPath) {
+		t.Fatalf("expected error to reference %s, got: %v", serverPath, err)
+	}
+}

@@ -66,8 +66,9 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 
 		const cacheRaw = await readFile(proj.defaultCacheFile, 'utf8')
 		const cache = JSON.parse(cacheRaw)
-		expect(cache.version).toBe(1)
+		expect(cache.version).toBe(2)
 		expect(cache.pagesDir).toBe(proj.pagesDir)
+		expect(cache.outTsDir).toBe(proj.outDir)
 		expect(Object.keys(cache.entries).sort()).toEqual(['blog/[slug].tsx', 'index.tsx'])
 		expect(cache.entries['blog/[slug].tsx'].route.path).toBe('/blog/[slug]')
 
@@ -164,13 +165,13 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 		const routesTs = await readFile(proj.outTs, 'utf8')
 		expect(routesTs).toContain('"/"')
 		let rebuilt = JSON.parse(await readFile(proj.defaultCacheFile, 'utf8'))
-		expect(rebuilt.version).toBe(1)
+		expect(rebuilt.version).toBe(2)
 		expect(Object.keys(rebuilt.entries)).toEqual(['index.tsx'])
 
 		// Wrong version and different pagesDir also recover cleanly
 		await writeFile(
 			proj.defaultCacheFile,
-			JSON.stringify({ version: 99, pagesDir: '/some/other/pages', entries: { 'stale.tsx': {} } })
+			JSON.stringify({ version: 99, pagesDir: '/some/other/pages', outTsDir: proj.outDir, entries: { 'stale.tsx': {} } })
 		)
 		await generateFsRoutes({
 			pagesDir: proj.pagesDir,
@@ -178,8 +179,9 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 			outJson: proj.outJson,
 		})
 		rebuilt = JSON.parse(await readFile(proj.defaultCacheFile, 'utf8'))
-		expect(rebuilt.version).toBe(1)
+		expect(rebuilt.version).toBe(2)
 		expect(rebuilt.pagesDir).toBe(proj.pagesDir)
+		expect(rebuilt.outTsDir).toBe(proj.outDir)
 		expect(Object.keys(rebuilt.entries)).toEqual(['index.tsx'])
 	})
 
@@ -205,6 +207,39 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 			cacheFile: customCache,
 		})
 		expect(fs.existsSync(customCache)).toBe(true)
+	})
+
+	it('invalidates cache when outTs moves to a different directory depth', async () => {
+		const proj = await makeTempProject(true)
+		await writeFile(path.join(proj.pagesDir, 'index.tsx'), 'export default function Home() { return null }\n')
+		const sharedCache = path.join(proj.dir, 'shared-routes-cache.json')
+
+		await generateFsRoutes({
+			pagesDir: proj.pagesDir,
+			outTs: proj.outTs,
+			outJson: proj.outJson,
+			cacheFile: sharedCache,
+		})
+
+		const firstRoutesTs = await readFile(proj.outTs, 'utf8')
+		expect(firstRoutesTs).toContain('import("../../web/pages/index.tsx")')
+
+		const deepOutDir = path.join(proj.dir, 'nested/deep/generated')
+		const deepOutTs = path.join(deepOutDir, 'routes.ts')
+		await generateFsRoutes({
+			pagesDir: proj.pagesDir,
+			outTs: deepOutTs,
+			outJson: proj.outJson,
+			cacheFile: sharedCache,
+		})
+
+		const deepRoutesTs = await readFile(deepOutTs, 'utf8')
+		expect(deepRoutesTs).toContain('import("../../../web/pages/index.tsx")')
+		expect(deepRoutesTs).not.toContain('import("../../web/pages/index.tsx")')
+
+		const updatedCache = JSON.parse(await readFile(sharedCache, 'utf8'))
+		expect(updatedCache.version).toBe(2)
+		expect(updatedCache.outTsDir).toBe(deepOutDir)
 	})
 })
 

@@ -166,7 +166,7 @@ export declare function dexSpaFallback(opts: {
             query: unknown;
             headers: unknown;
             response: {
-                200: Response | Bun.BunFile | "Forbidden" | "Bad Path" | "Method Not Allowed" | "Not Found";
+                200: Response | Bun.BunFile | "Bad Path" | "Forbidden" | "Method Not Allowed" | "Not Found";
                 422: {
                     type: "validation";
                     on: string;

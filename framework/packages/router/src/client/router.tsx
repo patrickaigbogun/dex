@@ -26,6 +26,55 @@ import type {
 // Module-level caches for instant route and layout resolution
 const pageModuleCache = new WeakMap<() => Promise<PageModule>, PageModule | Promise<PageModule>>()
 const layoutModuleCache = new WeakMap<() => Promise<LayoutModule>, LayoutModule | Promise<LayoutModule>>()
+type LazyRouteCacheEntry = {
+	layouts: Record<string, () => Promise<LayoutModule>> | undefined
+	Component: React.LazyExoticComponent<React.ComponentType<any>>
+}
+const lazyRouteViewCache = new WeakMap<Route, LazyRouteCacheEntry>()
+
+function getLazyRouteView(
+	route: Route,
+	layoutsMap?: Record<string, () => Promise<LayoutModule>>
+): React.LazyExoticComponent<React.ComponentType<any>> {
+	const cached = lazyRouteViewCache.get(route)
+	if (cached && cached.layouts === layoutsMap) {
+		return cached.Component
+	}
+
+	const Component = React.lazy(async () => {
+		const pageMod = await loadPageModule(route)
+		const layoutName = resolveLayoutName(pageMod.layout)
+
+		let Layout: React.ComponentType<{ children: React.ReactNode }> | undefined
+		if (layoutName && layoutsMap) {
+			const layoutMod = await loadLayoutModule(layoutName, layoutsMap)
+			if (layoutMod) {
+				Layout = getDefaultExport(layoutMod)
+			} else {
+				console.warn(`[dex-router] unknown layout: ${layoutName}`)
+			}
+		}
+
+		const Page = pageMod.default
+		if (!Page) {
+			throw new Error(`Route module missing default export: ${route.file}`)
+		}
+
+		function ResolvedRouteView() {
+			useEffect(() => {
+				applyMetadata(pageMod.metadata)
+			}, [])
+
+			const pageContent = <Page />
+			return Layout ? <Layout>{pageContent}</Layout> : pageContent
+		}
+
+		return { default: ResolvedRouteView }
+	})
+
+	lazyRouteViewCache.set(route, { layouts: layoutsMap, Component })
+	return Component
+}
 
 export type RouterState = RouteContext & {
 	navigate: (to: string, options?: NavigateOptions) => void
@@ -566,26 +615,26 @@ function clearHydratedLoaderDataScript(): void {
 	}
 }
 
-async function fetchRouteLoaderData(pathWithSearch: string): Promise<any> {
+async function fetchRouteLoaderData(pathWithSearch: string): Promise<{ hasLoader: boolean; data?: any }> {
 	if (typeof fetch !== 'function' || typeof window === 'undefined') {
-		return undefined
+		return { hasLoader: false }
 	}
-	try {
-		const res = await fetch(`/__dex/data?path=${encodeURIComponent(pathWithSearch)}`, {
-			headers: { accept: 'application/json' },
-		})
-		const isOk = res && (typeof res.ok === 'boolean' ? res.ok : res.status >= 200 && res.status < 300)
-		if (!isOk) {
-			return undefined
+	const res = await fetch(`/__dex/data?path=${encodeURIComponent(pathWithSearch)}`, {
+		headers: { accept: 'application/json' },
+	})
+	const isOk = res && (typeof res.ok === 'boolean' ? res.ok : res.status >= 200 && res.status < 300)
+	if (!isOk) {
+		if (res && res.status === 404) {
+			return { hasLoader: false }
 		}
-		const json = await res.json()
-		if (json && json.hasLoader === true) {
-			return json.data
-		}
-		return undefined
-	} catch {
-		return undefined
+		const status = res ? res.status : 'unknown'
+		throw new Error(`[dex-router] Failed to load route data (${status}) for "${pathWithSearch}"`)
 	}
+	const json = await res.json()
+	if (json && json.hasLoader === true) {
+		return { hasLoader: true, data: json.data }
+	}
+	return { hasLoader: false }
 }
 
 /**
@@ -621,6 +670,9 @@ export function readHydratedLoaderData<T = any>(): T | undefined {
 export function useLoaderData<T = any>(): T {
 	const ctxData = useContext(LoaderDataContext)
 	if (ctxData !== undefined) {
+		if (ctxData != null && typeof (ctxData as any).then === 'function') {
+			return React.use(ctxData as Promise<T>)
+		}
 		return ctxData as T
 	}
 	const hasNavigated = useContext(LoaderNavigatedContext)
@@ -1396,62 +1448,19 @@ export function FileRouter(props: FileRouterProps) {
 
 	const LazyRouteView = useMemo(() => {
 		if (!match) return null
+		return getLazyRouteView(match.route, props.layouts)
+	}, [match?.route, props.layouts, retryNonce])
 
-		const targetRoute = match.route
-		const layoutsMap = props.layouts
-		const shouldFetchLoader = routerLoc.hasNavigated
-		const pathWithSearch = `${routerLoc.pathname}${routerLoc.search}`
+	const pathWithSearch = `${routerLoc.pathname}${routerLoc.search}`
+	const hasMatch = Boolean(match)
+	const loaderPromise = useMemo(() => {
+		if (!routerLoc.hasNavigated || !hasMatch) return undefined
+		const p = fetchRouteLoaderData(pathWithSearch).then((res) => (res.hasLoader ? res.data : undefined))
+		p.catch(() => {})
+		return p
+	}, [routerLoc.hasNavigated, pathWithSearch, hasMatch, retryNonce])
 
-		return React.lazy(async () => {
-			const loaderPromise = shouldFetchLoader
-				? fetchRouteLoaderData(pathWithSearch)
-				: Promise.resolve(undefined)
-
-			const pageMod = await loadPageModule(targetRoute)
-			const layoutName = resolveLayoutName(pageMod.layout)
-
-			let Layout: React.ComponentType<{ children: React.ReactNode }> | undefined
-			if (layoutName && layoutsMap) {
-				const layoutMod = await loadLayoutModule(layoutName, layoutsMap)
-				if (layoutMod) {
-					Layout = getDefaultExport(layoutMod)
-				} else {
-					console.warn(`[dex-router] unknown layout: ${layoutName}`)
-				}
-			}
-
-			const Page = pageMod.default
-			if (!Page) {
-				throw new Error(`Route module missing default export: ${targetRoute.file}`)
-			}
-
-			const loaderData = await loaderPromise
-
-			function ResolvedRouteView() {
-				useEffect(() => {
-					applyMetadata(pageMod.metadata)
-				}, [])
-
-				const pageContent = <Page />
-				const view = Layout ? <Layout>{pageContent}</Layout> : pageContent
-
-				if (shouldFetchLoader) {
-					return <LoaderDataContext.Provider value={loaderData}>{view}</LoaderDataContext.Provider>
-				}
-				return view
-			}
-
-			return { default: ResolvedRouteView }
-		})
-	}, [
-		match?.route.file,
-		props.layouts,
-		routerLoc.navId,
-		routerLoc.hasNavigated,
-		routerLoc.pathname,
-		routerLoc.search,
-		retryNonce,
-	])
+	const loaderContextValue = routerLoc.hasNavigated ? loaderPromise : undefined
 
 	const flushPendingScroll = () => {
 		if (typeof window === 'undefined') return
@@ -1506,9 +1515,14 @@ export function FileRouter(props: FileRouterProps) {
 	const resetLoadError = () => {
 		if (match) {
 			pageModuleCache.delete(match.route.importPage)
+			lazyRouteViewCache.delete(match.route)
 		}
 		setRetryNonce((n) => n + 1)
 	}
+
+	const fallbackElement = (
+		<DelayedFallback delayMs={loadingDelayMs}>{props.loading ?? <DefaultLoading />}</DelayedFallback>
+	)
 
 	const body =
 		!match || !LazyRouteView ? (
@@ -1517,26 +1531,32 @@ export function FileRouter(props: FileRouterProps) {
 				<RouteCommitEffect locKey={locKey} onCommit={flushPendingScroll} />
 			</>
 		) : (
-			<Suspense
-				fallback={
-					<DelayedFallback delayMs={loadingDelayMs}>{props.loading ?? <DefaultLoading />}</DelayedFallback>
-				}
-			>
+			<Suspense fallback={fallbackElement}>
 				<LazyRouteView />
 				<RouteCommitEffect locKey={locKey} onCommit={flushPendingScroll} />
 			</Suspense>
 		)
 
+	const layoutContent = GlobalLayout ? (
+		<Suspense fallback={fallbackElement}>
+			<GlobalLayout>{body}</GlobalLayout>
+		</Suspense>
+	) : (
+		body
+	)
+
 	return (
 		<RouterContext.Provider value={ctxValue}>
 			<LoaderNavigatedContext.Provider value={routerLoc.hasNavigated}>
-				<RouterErrorBoundary
-					fallback={props.errorBoundary ?? props.error}
-					resetKey={`${routerLoc.pathname}${routerLoc.search}`}
-					onReset={resetLoadError}
-				>
-					{GlobalLayout ? <GlobalLayout>{body}</GlobalLayout> : body}
-				</RouterErrorBoundary>
+				<LoaderDataContext.Provider value={loaderContextValue}>
+					<RouterErrorBoundary
+						fallback={props.errorBoundary ?? props.error}
+						resetKey={`${routerLoc.pathname}${routerLoc.search}`}
+						onReset={resetLoadError}
+					>
+						{layoutContent}
+					</RouterErrorBoundary>
+				</LoaderDataContext.Provider>
 			</LoaderNavigatedContext.Provider>
 		</RouterContext.Provider>
 	)

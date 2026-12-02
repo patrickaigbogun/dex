@@ -298,7 +298,7 @@ function resolveRequestHost(
 		/^[a-z0-9.:\-[\]]+$/.test(hostCandidate) &&
 		!hostCandidate.includes('@') &&
 		!hostCandidate.includes('/')
-	const hostHeader = isValidHostHeader ? hostCandidate : url.host.toLowerCase()
+	let hostHeader = isValidHostHeader ? hostCandidate : url.host.toLowerCase()
 
 	let hostname = url.hostname.toLowerCase()
 	if (isValidHostHeader) {
@@ -306,6 +306,7 @@ function resolveRequestHost(
 			hostname = new URL(`${proto}://${hostHeader}`).hostname.toLowerCase()
 		} catch {
 			hostname = url.hostname.toLowerCase()
+			hostHeader = url.host.toLowerCase()
 		}
 	}
 	return { proto, hostHeader, hostname }
@@ -360,6 +361,10 @@ export function dexSpaFallback(opts: {
 				set.status = 400
 				return Response.json({ error: 'Missing path query parameter' }, { status: 400 })
 			}
+			if (!targetParam.startsWith('/') || targetParam.startsWith('//')) {
+				set.status = 400
+				return 'Bad Path'
+			}
 
 			const targetPathname = targetParam.split(/[?#]/)[0] || '/'
 			if (inspectPathname(targetPathname).hasTraversal) {
@@ -367,17 +372,26 @@ export function dexSpaFallback(opts: {
 				return 'Bad Path'
 			}
 
-			const res = await opts.loadRouteData!({
-				pathname: targetPathname,
-				url,
-				hostname,
-				request,
-			})
-			if (!res) {
-				set.status = 404
-				return Response.json({ hasLoader: false }, { status: 404 })
+			try {
+				const res = await opts.loadRouteData!({
+					pathname: targetPathname,
+					url,
+					hostname,
+					request,
+				})
+				if (!res) {
+					set.status = 404
+					return Response.json({ hasLoader: false }, { status: 404 })
+				}
+				return res
+			} catch (err) {
+				if (process.env.NODE_ENV !== 'production') {
+					throw err
+				}
+				console.error('dexSpaFallback loadRouteData failed:', err)
+				set.status = 500
+				return Response.json({ error: 'Internal Server Error' }, { status: 500 })
 			}
-			return res
 		})
 	}
 
@@ -428,6 +442,8 @@ export function dexSpaFallback(opts: {
 			/^(\d+\.){3}\d+$/.test(hostname) ||
 			hostname.includes(':')
 
+		let effectivePathname = url.pathname
+
 		if (!isLocal && hostname) {
 			for (const [sub, prefix] of Object.entries(subdomains)) {
 				const normPrefix = prefix.endsWith('/') && prefix !== '/' ? prefix.slice(0, -1) : prefix
@@ -443,22 +459,38 @@ export function dexSpaFallback(opts: {
 						return Response.redirect(`${proto}://${sub}.${baseHost}${strippedPath}${url.search}`, 308)
 					}
 				}
+
+				if (isOnSub) {
+					if (normPrefix !== '/') {
+						effectivePathname = url.pathname === '/' ? normPrefix : `${normPrefix}${url.pathname}`
+					}
+					break
+				}
 			}
 		}
 
 		if (opts.renderRoute) {
-			const rendered = await opts.renderRoute({
-				pathname: url.pathname,
-				url,
-				hostname,
-				request,
-			})
-			if (rendered) {
-				return rendered
+			try {
+				const rendered = await opts.renderRoute({
+					pathname: effectivePathname,
+					url,
+					hostname,
+					request,
+				})
+				if (rendered) {
+					return rendered
+				}
+			} catch (err) {
+				if (process.env.NODE_ENV !== 'production') {
+					throw err
+				}
+				console.error('dexSpaFallback renderRoute failed:', err)
+				set.status = 500
+				return new Response('Internal Server Error', { status: 500 })
 			}
 		}
 
-		const { targetPath, invalid } = resolveSsgHtmlPath(url.pathname, opts.indexHtmlPath, opts.ssgDir)
+		const { targetPath, invalid } = resolveSsgHtmlPath(effectivePathname, opts.indexHtmlPath, opts.ssgDir)
 		if (invalid) {
 			set.status = 400
 			return 'Bad Path'
@@ -468,7 +500,7 @@ export function dexSpaFallback(opts: {
 		if (opts.resolveHead) {
 			try {
 				meta = await opts.resolveHead({
-					pathname: url.pathname,
+					pathname: effectivePathname,
 					url,
 					hostname,
 					request,
