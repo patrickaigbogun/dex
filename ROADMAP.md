@@ -9,7 +9,8 @@
 - [x] **Deployments & Vercel Compatibility** — Vercel Build Output API v3 support, multi-provider deployment configuration, and official Docker support
 - [x] **Developer Experience, Validation & Templates** — Built-in Standard Schema validation, improved file watching, and curated starter templates
 - [x] **Core Modularity & Composable Architecture** — Config-driven package composition, declarative project installation, safe package-only syncing, version pruning, and plugin lifecycle hooks
-- [ ] **Documentation Redesign & Guides** — Full docs overhaul, architecture deep dives, deployment guides, and plugin authoring guides
+- [x] **Error Handling & Stability** — Explicit error reporting across the framework and CLI, native React 19 rendering, and retirement of the legacy TypeScript CLI
+- [ ] **Watcher Performance & CI Quality** — Persistent route caching, file watcher memory optimization, coverage reporting, and published CI performance baselines
 
 ---
 
@@ -19,7 +20,6 @@
 - [x] Build zero-dependency Go CLI with single-binary distribution and cross-platform releases with checksum verification
 - [x] Full feature parity with the TypeScript CLI
 - [x] Seamless installation and multi-version management
-- [x] Maintain the TypeScript CLI as a workspace package reference
 
 ### Core Testing & CI Infrastructure
 - [x] Unit test suite for the router covering route matching, segment parsing, precedence sorting, client navigation, and route generation
@@ -101,17 +101,6 @@
 - [x] Clear package boundaries supporting API-only apps, frontend-only apps, and full-stack apps
 - [x] Lightweight plugin lifecycle hooks for generation, build, and server customization
 
-### Plugin Architecture & Extensibility
-- [ ] Design plugin/hook interface for:
-  - Custom route generators
-  - Build-time transformations
-  - Dev server middleware
-  - Deployment provider adapters
-  - Validation/schema plugins
-- [ ] Modularize the TypeScript CLI for programmatic JavaScript integration
-- [ ] Add coverage reporting and enforce high test coverage across all core packages
-- [ ] Document plugin authoring guide
-
 ---
 
 ## v0.5.x — Full-Stack Foundations
@@ -127,15 +116,34 @@
 - [x] **Server Rendering & Caching — v0.5.6** — Full support for Server-Side Rendering, Incremental Static Regeneration, and Partial Prerendering.
 - [x] **Error Handling & Stability — v0.5.7** — Replaced silent fallbacks across the framework and CLI with explicit error reporting, moved Partial Prerendering and client routing onto native React 19 APIs, and retired the legacy TypeScript CLI.
 
-### Up Next
-- [ ] **Full-Stack Adapters — v0.5.8** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
+### Up Next in v0.5
+- [ ] **Watcher Performance & CI Quality — v0.5.8** — Persistent route caching, reduced file watcher memory usage, automated test coverage reporting across core packages, and published CI performance baselines.
+
+---
+
+## v0.6 — Bun-Native Runtime, Full-Stack Adapters & Docs
+
+> **Goal:** Modernize core internals onto native Bun and Elysia APIs, ship first-class full-stack adapters and expanded plugin hooks, and follow up with a full documentation overhaul.
+
+### Runtime & Adapters
+- [ ] **Bun-Native & Elysia-Native Internals** — Adopt native Bun bundling, environment handling, and native Elysia streaming and validation primitives across core packages.
+- [ ] **Full-Stack Adapters** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
+
+### Plugin Architecture Expansion
+- [ ] Formalize plugin and hook interfaces aligned with the new runtime and adapter APIs for:
+  - Custom route generators
+  - Build-time transformations
+  - Dev server middleware
+  - Deployment provider adapters
+  - Validation and schema plugins
+
+### Documentation Redesign & Guides
+- [ ] Full documentation overhaul covering architecture deep dives, deployment guides, and a plugin authoring guide after the `v0.6` functional changes land.
 
 ---
 
 ## Ongoing
 
-### Code Quality & Docs
+### Code Quality & Maintenance
 - [x] Maintain changelog entries for package and CLI releases
-- [ ] Full documentation redesign and interactive guides
 - [ ] Keep roadmap synchronized with GitHub milestones and issues
-- [ ] Publish and track performance baselines in CI
