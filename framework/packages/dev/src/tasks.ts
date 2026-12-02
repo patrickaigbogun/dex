@@ -807,6 +807,7 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 	}
 
 	let RouterContext: any
+	let LoaderDataContext: any
 	let createStaticRouterState: any
 	const routerCandidates = [
 		path.join(rootDir, 'packages/router/src/client/router.tsx'),
@@ -821,6 +822,7 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			const routerMod: any = await import(modPath)
 			if (routerMod?.RouterContext) {
 				RouterContext = routerMod.RouterContext
+				LoaderDataContext = routerMod.LoaderDataContext
 				createStaticRouterState = routerMod.createStaticRouterState
 				break
 			}
@@ -901,6 +903,10 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 		}
 		if (GlobalLayout) {
 			content = React.createElement(GlobalLayout, { children: content })
+		}
+
+		if (strategy === 'ppr' && typeof pageMod?.loader === 'function' && LoaderDataContext) {
+			content = React.createElement(LoaderDataContext.Provider, { value: new Promise(() => {}) }, content)
 		}
 
 		if (RouterContext) {
