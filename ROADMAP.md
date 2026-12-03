@@ -135,6 +135,9 @@
   - Deployment provider adapters
   - Validation and schema plugins
 
+### Built-in Logging & Observability
+- [ ] Unified logging across terminal output and persistent rotating log files covering incoming requests, outgoing fetches, framework warnings and errors, and application console logs, with request correlation IDs and structured JSON output for production.
+
 ### Documentation Redesign & Guides
 - [ ] Full documentation overhaul covering architecture deep dives, deployment guides, and a plugin authoring guide after the `v0.6` functional changes land.
 
