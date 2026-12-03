@@ -139,7 +139,10 @@
 - [ ] Unified logging across terminal output and persistent rotating log files covering incoming requests, outgoing fetches, framework warnings and errors, and application console logs, with request correlation IDs and structured JSON output for production.
 
 ### Documentation Redesign & Guides
-- [ ] Full documentation overhaul covering architecture deep dives, deployment guides, and a plugin authoring guide after the `v0.6` functional changes land.
+- [ ] Launch the official site at `framework.dexx.systems` with documentation at `framework.dexx.systems/docs` and update all framework error links to point to it.
+- [ ] Rewrite documentation from a human-first, usage-focused perspective rather than exposing internal framework implementation details.
+- [ ] Fix sidebar ordering so readers can follow a natural linear progression from Getting Started through Deployment and Reference while still jumping directly to any topic.
+- [ ] Add `dex saviour` to the Go CLI with embedded, version-matched documentation, direct webpage links, version footnotes, and an online docs refresh command.
 
 ---
 
