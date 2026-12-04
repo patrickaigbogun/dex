@@ -1,0 +1,16 @@
+{
+  "name": "@dex/adapter-cache",
+  "version": "0.6.3",
+  "private": false,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "types"
+  ]
+}

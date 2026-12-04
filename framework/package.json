@@ -2,7 +2,8 @@
   "name": "dex",
   "private": true,
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "packages/adapters/*"
   ],
   "scripts": {
     "test": "bun test",

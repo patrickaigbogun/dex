@@ -126,7 +126,7 @@
 ### Runtime, Security & Adapters
 - [x] **Bun-Native & Elysia-Native Internals — v0.6.0 – v0.6.1** — Adopted in-process `Bun.build` bundling and compilation, AST-based server-only loader stripping, `Bun.HTMLRewriter`, native Elysia SSE streaming, native Standard Schema validation, React 19 metadata hoisting, and in-process dev watchers.
 - [x] **Security, Compression & API Ergonomics — v0.6.2** — Built-in CSRF protection, native cookie helpers in loaders and middleware, Zstd and Gzip response compression, browser-to-terminal dev console forwarding, declarative Elysia macros, Web Standard handler mounting, and automatic OpenAPI generation feeding directly into the typed API client.
-- [ ] **Full-Stack Adapters — v0.6.3** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
+- [x] **Full-Stack Adapters — v0.6.3** — Modular adapter architecture with `config/adapters/` and `dex construct`, first-class Drizzle ORM with `dex db` commands, Better Auth integration, S3/FS/Browser storage, SMTP and HTTP email, Redis caching, and BullMQ-backed queues.
 
 ### Plugin Architecture Expansion — v0.6.4
 - [ ] Formalize plugin and hook interfaces aligned with the new runtime and adapter APIs for:

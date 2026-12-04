@@ -1,0 +1,27 @@
+{
+  "name": "@dex/adapter-auth",
+  "version": "0.6.3",
+  "private": false,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "types"
+  ],
+  "dependencies": {
+    "elysia": "^1.4.21"
+  },
+  "peerDependencies": {
+    "better-auth": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "better-auth": {
+      "optional": true
+    }
+  }
+}

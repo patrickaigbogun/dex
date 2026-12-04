@@ -2,6 +2,20 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.3] - 2026-12-04
+
+### Added
+- Dedicated `config/adapters/` configuration contract with `defineAdaptersConfig` and `loadAdaptersConfig`, kept cleanly separate from `config/core/`.
+- Go CLI `dex construct` command that reads `config/adapters/`, installs required first-class adapter peer dependencies, scaffolds thin config override stubs without overwriting user edits, and updates `.env.example`.
+- Go CLI `dex db` commands for Drizzle `generate`, `migrate`, `push`, and `studio`.
+- Six modular, lazy-env, provider-agnostic adapter packages:
+  - `@dex/adapter-db` with first-class Drizzle ORM ergonomics on Bun native SQL drivers.
+  - `@dex/adapter-auth` with first-class Better Auth integration, Elysia mounting, and `requireAuth` route macros.
+  - `@dex/adapter-storage` with S3 via `Bun.S3Client`, safe local filesystem storage, and typed browser storage helpers.
+  - `@dex/adapter-mail` with built-in zero-dependency SMTP transport, generic HTTP API transport, and optional queue delegation.
+  - `@dex/adapter-cache` with first-class Bun native Redis caching and pluggable custom providers.
+  - `@dex/adapter-queue` with the `Queueable` interface, first-class BullMQ driver, and pluggable custom queue drivers.
+
 ## [v0.6.2] - 2026-12-04
 
 ### Added

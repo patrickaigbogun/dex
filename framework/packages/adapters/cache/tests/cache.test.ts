@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createCache, type CustomCacheProvider, type DexCache } from "../src/index.ts";
+
+function parseRespCommand(buf: string): { args: string[]; rest: string } | null {
+  if (!buf.startsWith("*")) return null;
+  const firstCr = buf.indexOf("\r\n");
+  if (firstCr === -1) return null;
+  const count = Number(buf.slice(1, firstCr));
+  let pos = firstCr + 2;
+  const args: string[] = [];
+
+  for (let i = 0; i < count; i++) {
+    if (buf[pos] !== "$") return null;
+    const lenCr = buf.indexOf("\r\n", pos);
+    if (lenCr === -1) return null;
+    const len = Number(buf.slice(pos + 1, lenCr));
+    pos = lenCr + 2;
+    if (buf.length < pos + len + 2) return null;
+    args.push(buf.slice(pos, pos + len));
+    pos += len + 2;
+  }
+  return { args, rest: buf.slice(pos) };
+}
+
+describe("@dex/adapter-cache", () => {
+  const savedRedisUrl = Bun.env.REDIS_URL;
+
+  beforeEach(() => {
+    delete Bun.env.REDIS_URL;
+  });
+
+  afterEach(() => {
+    if (savedRedisUrl === undefined) {
+      delete Bun.env.REDIS_URL;
+    } else {
+      Bun.env.REDIS_URL = savedRedisUrl;
+    }
+  });
+
+  test("does not throw at creation when REDIS_URL is missing, throws clear error on first Redis call", async () => {
+    const cache = createCache();
+
+    await expect(cache.get("user:1")).rejects.toThrow(/REDIS_URL/i);
+    await expect(cache.set("user:1", { name: "Ada" }, 60)).rejects.toThrow(
+      /REDIS_URL/i,
+    );
+    await expect(cache.has("user:1")).rejects.toThrow(/REDIS_URL/i);
+    await expect(cache.del("user:1")).rejects.toThrow(/REDIS_URL/i);
+    await expect(cache.remember("user:1", 60, () => "x")).rejects.toThrow(
+      /REDIS_URL/i,
+    );
+  });
+
+  test("resolves REDIS_URL lazily on first call and executes JSON + EX commands over Bun RedisClient", async () => {
+    const store = new Map<string, string>();
+    const recordedCommands: string[][] = [];
+
+    const server = Bun.listen<{ buf: string }>({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.data = { buf: "" };
+        },
+        data(socket, chunk) {
+          socket.data.buf += Buffer.from(chunk).toString("utf8");
+          while (true) {
+            const parsed = parseRespCommand(socket.data.buf);
+            if (!parsed) break;
+            socket.data.buf = parsed.rest;
+            const args = parsed.args;
+            recordedCommands.push(args);
+            const cmd = (args[0] ?? "").toUpperCase();
+
+            if (cmd === "HELLO") {
+              socket.write("%0\r\n");
+            } else if (cmd === "PING") {
+              socket.write("+PONG\r\n");
+            } else if (cmd === "CLIENT" || cmd === "QUIT") {
+              socket.write("+OK\r\n");
+            } else if (cmd === "SET") {
+              store.set(args[1]!, args[2]!);
+              socket.write("+OK\r\n");
+            } else if (cmd === "GET") {
+              const val = store.get(args[1]!);
+              if (val === undefined) {
+                socket.write("$-1\r\n");
+              } else {
+                socket.write(`$${Buffer.byteLength(val)}\r\n${val}\r\n`);
+              }
+            } else if (cmd === "EXISTS") {
+              socket.write(`:${store.has(args[1]!) ? 1 : 0}\r\n`);
+            } else if (cmd === "DEL") {
+              const existed = store.delete(args[1]!);
+              socket.write(`:${existed ? 1 : 0}\r\n`);
+            } else {
+              socket.write("-ERR unsupported\r\n");
+            }
+          }
+        },
+      },
+    });
+
+    const cache = createCache({ prefix: "dex:" });
+
+    try {
+      // Set REDIS_URL AFTER createCache() to prove lazy resolution
+      Bun.env.REDIS_URL = `redis://127.0.0.1:${server.port}`;
+
+      expect(await cache.has("profile")).toBe(false);
+      expect(await cache.get("profile")).toBeNull();
+
+      await cache.set("profile", { id: 7, role: "admin" }, 120);
+      expect(await cache.has("profile")).toBe(true);
+      expect(await cache.get<{ id: number; role: string }>("profile")).toEqual({
+        id: 7,
+        role: "admin",
+      });
+
+      const setCmd = recordedCommands.find((c) => c[0]?.toUpperCase() === "SET");
+      expect(setCmd).toEqual([
+        "SET",
+        "dex:profile",
+        JSON.stringify({ id: 7, role: "admin" }),
+        "EX",
+        "120",
+      ]);
+
+      await cache.del("profile");
+      expect(await cache.has("profile")).toBe(false);
+    } finally {
+      await cache.close?.();
+      server.stop(true);
+    }
+  });
+
+  test("supports custom provider with remember() caching miss and skipping compute on hit", async () => {
+    const map = new Map<string, { value: unknown; ttl?: number }>();
+    const customProvider: CustomCacheProvider = {
+      async get<T = unknown>(key: string): Promise<T | null> {
+        return map.has(key) ? (map.get(key)!.value as T) : null;
+      },
+      async set<T = unknown>(
+        key: string,
+        value: T,
+        ttlSeconds?: number,
+      ): Promise<void> {
+        map.set(key, { value, ttl: ttlSeconds });
+      },
+      async del(key: string): Promise<void> {
+        map.delete(key);
+      },
+      async has(key: string): Promise<boolean> {
+        return map.has(key);
+      },
+    };
+
+    const cache: DexCache = createCache({ provider: customProvider });
+    let computeCount = 0;
+
+    const first = await cache.remember("stats:daily", 300, async () => {
+      computeCount++;
+      return { views: 42 };
+    });
+    expect(first).toEqual({ views: 42 });
+    expect(computeCount).toBe(1);
+    expect(map.get("stats:daily")?.ttl).toBe(300);
+
+    const second = await cache.remember("stats:daily", 300, async () => {
+      computeCount++;
+      return { views: 999 };
+    });
+    expect(second).toEqual({ views: 42 });
+    expect(computeCount).toBe(1);
+  });
+});

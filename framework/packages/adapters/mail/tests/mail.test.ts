@@ -1,0 +1,328 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  buildSmtpMessage,
+  createMailer,
+  dotStuffSmtpBody,
+  type DexMailMessage,
+  type DexMailProvider,
+} from "../src/index.ts";
+
+describe("@dex/adapter-mail", () => {
+  const savedEnv: Record<string, string | undefined> = {};
+  const envKeys = ["MAIL_API_URL", "MAIL_API_KEY", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT"];
+
+  beforeEach(() => {
+    for (const k of envKeys) {
+      savedEnv[k] = Bun.env[k];
+      delete Bun.env[k];
+    }
+  });
+
+  afterEach(() => {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) {
+        delete Bun.env[k];
+      } else {
+        Bun.env[k] = savedEnv[k];
+      }
+    }
+  });
+
+  describe("Generic HTTP driver", () => {
+    test("sends email via mock fetch with lazy env resolution and returns id", async () => {
+      const calls: Array<{ url: string; init: RequestInit }> = [];
+      const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init: init ?? {} });
+        return new Response(JSON.stringify({ id: "msg_123" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const mailer = createMailer({
+        transport: "http",
+        fetch: mockFetch,
+      });
+
+      // Set env vars lazily after createMailer()
+      Bun.env.MAIL_API_URL = "https://mail.example.test/v1/send";
+      Bun.env.MAIL_API_KEY = "secret-api-key";
+      Bun.env.MAIL_FROM = "noreply@dex.test";
+
+      const result = await mailer.send({
+        to: "user@example.com",
+        subject: "Welcome",
+        html: "<p>Hello!</p>",
+        replyTo: "support@dex.test",
+      });
+
+      expect(result).toEqual({ id: "msg_123" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toBe("https://mail.example.test/v1/send");
+      const headers = calls[0]!.init.headers as Record<string, string>;
+      expect(headers.Authorization).toBe("Bearer secret-api-key");
+      const body = JSON.parse(String(calls[0]!.init.body));
+      expect(body).toEqual({
+        from: "noreply@dex.test",
+        to: "user@example.com",
+        subject: "Welcome",
+        html: "<p>Hello!</p>",
+        reply_to: "support@dex.test",
+      });
+    });
+
+    test("supports custom authHeader and formatPayload for non-Resend providers", async () => {
+      let capturedHeaders: Record<string, string> = {};
+      let capturedBody: unknown = null;
+
+      const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        capturedHeaders = (init?.headers as Record<string, string>) ?? {};
+        capturedBody = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify({ MessageID: "pm_456" }), {
+          status: 200,
+        });
+      }) as typeof fetch;
+
+      const mailer = createMailer({
+        transport: "http",
+        url: "https://api.postmarkapp.com/email",
+        apiKey: "pm-token-xyz",
+        authHeader: "X-Postmark-Server-Token",
+        formatPayload: (msg) => ({
+          From: msg.from,
+          To: Array.isArray(msg.to) ? msg.to.join(",") : msg.to,
+          Subject: msg.subject,
+          TextBody: msg.text,
+        }),
+        fetch: mockFetch,
+      });
+
+      const res = await mailer.send({
+        from: "app@dex.test",
+        to: ["a@dex.test", "b@dex.test"],
+        subject: "Update",
+        text: "Plain text body",
+      });
+
+      expect(res).toEqual({ id: "pm_456" });
+      expect(capturedHeaders["X-Postmark-Server-Token"]).toBe("pm-token-xyz");
+      expect(capturedBody).toEqual({
+        From: "app@dex.test",
+        To: "a@dex.test,b@dex.test",
+        Subject: "Update",
+        TextBody: "Plain text body",
+      });
+    });
+
+    test("throws descriptive error when URL is missing or HTTP fails", async () => {
+      const mailer = createMailer({ transport: "http" });
+      await expect(
+        mailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
+      ).rejects.toThrow(/MAIL_API_URL/i);
+
+      const failingMailer = createMailer({
+        transport: "http",
+        url: "https://mail.example.test/fail",
+        fetch: async () =>
+          new Response("Unauthorized", {
+            status: 401,
+            statusText: "Unauthorized",
+          }),
+      });
+      await expect(
+        failingMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
+      ).rejects.toThrow(/401/);
+    });
+  });
+
+  describe("Queue delegation", () => {
+    test("delegates send(msg, { queue: true }) to configured queue", async () => {
+      const enqueued: Array<{
+        queueName: string;
+        jobName: string;
+        payload: unknown;
+      }> = [];
+      let directSendCount = 0;
+
+      const mailer = createMailer({
+        from: "app@dex.test",
+        provider: {
+          async send() {
+            directSendCount++;
+            return { id: "direct" };
+          },
+        },
+        queue: {
+          async enqueue(queueName, jobName, payload) {
+            enqueued.push({ queueName, jobName, payload });
+            return { id: "job_99" };
+          },
+        },
+      });
+
+      const res = await mailer.send(
+        { to: "user@dex.test", subject: "Async", text: "Queued email" },
+        { queue: true },
+      );
+
+      expect(directSendCount).toBe(0);
+      expect(res).toEqual({ id: "job_99", queued: true });
+      expect(enqueued).toEqual([
+        {
+          queueName: "mail",
+          jobName: "send",
+          payload: {
+            from: "app@dex.test",
+            to: "user@dex.test",
+            subject: "Async",
+            text: "Queued email",
+          },
+        },
+      ]);
+    });
+
+    test("throws if { queue: true } is passed without a queue", async () => {
+      const mailer = createMailer({
+        provider: { async send() { return {}; } },
+      });
+      await expect(
+        mailer.send({ to: "a@b.com", subject: "Hi" }, { queue: true }),
+      ).rejects.toThrow(/no queue adapter configured/i);
+    });
+  });
+
+  describe("SMTP message builder, framing, and socket protocol", () => {
+    test("builds multipart MIME messages, prevents header injection, and dot-stuffs DATA", () => {
+      const built = buildSmtpMessage({
+        from: "Dex <noreply@dex.test>",
+        to: ["alice@dex.test", "bob@dex.test"],
+        subject: "Hello\r\nBcc: evil@attacker.test",
+        replyTo: "support@dex.test",
+        headers: { "X-Dex-Trace": "trace-1" },
+        text: "Line 1\n.Leading dot",
+        html: "<p>Hello</p>",
+      });
+
+      expect(built.messageId).toMatch(/^<.+@dex\.test>$/);
+      expect(built.raw).toContain("From: Dex <noreply@dex.test>");
+      expect(built.raw).toContain("To: alice@dex.test, bob@dex.test");
+      expect(built.raw).toContain("Subject: Hello Bcc: evil@attacker.test");
+      expect(built.raw).not.toContain("\r\nBcc:");
+      expect(built.raw).toContain("X-Dex-Trace: trace-1");
+      expect(built.raw).toContain("multipart/alternative");
+
+      const stuffed = dotStuffSmtpBody("First line\n.Dot line\r\n..Two dots\nEnd");
+      expect(stuffed).toBe("First line\r\n..Dot line\r\n...Two dots\r\nEnd");
+    });
+
+    test("performs full SMTP session (EHLO, AUTH PLAIN, MAIL FROM, RCPT TO, DATA, QUIT) over Bun.connect", async () => {
+      const transcript: string[] = [];
+      let receivedData = "";
+      let inDataMode = false;
+      let dataBuf = "";
+
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.write("220 localhost ESMTP Mock\r\n");
+          },
+          data(socket, chunk) {
+            const text = Buffer.from(chunk).toString("utf8");
+            if (inDataMode) {
+              dataBuf += text;
+              const endMarker = dataBuf.indexOf("\r\n.\r\n");
+              if (endMarker !== -1) {
+                receivedData = dataBuf.slice(0, endMarker);
+                const rest = dataBuf.slice(endMarker + 5);
+                inDataMode = false;
+                dataBuf = "";
+                socket.write("250 2.0.0 Ok: queued as mock-1\r\n");
+                if (rest.startsWith("QUIT")) {
+                  transcript.push("QUIT");
+                  socket.write("221 2.0.0 Bye\r\n");
+                  socket.end();
+                }
+              }
+              return;
+            }
+
+            for (const line of text.split("\r\n").filter(Boolean)) {
+              transcript.push(line);
+              if (line.startsWith("EHLO ")) {
+                socket.write("250-localhost\r\n250 AUTH PLAIN LOGIN\r\n");
+              } else if (line.startsWith("AUTH PLAIN ")) {
+                socket.write("235 2.7.0 Authentication successful\r\n");
+              } else if (line.startsWith("MAIL FROM:")) {
+                socket.write("250 2.1.0 Ok\r\n");
+              } else if (line.startsWith("RCPT TO:")) {
+                socket.write("250 2.1.5 Ok\r\n");
+              } else if (line === "DATA") {
+                inDataMode = true;
+                socket.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+              } else if (line === "QUIT") {
+                socket.write("221 2.0.0 Bye\r\n");
+                socket.end();
+              }
+            }
+          },
+        },
+      });
+
+      try {
+        const mailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          user: "smtp-user",
+          pass: "smtp-pass",
+          from: "Dex <noreply@dex.test>",
+          starttls: false,
+        });
+
+        const res = await mailer.send({
+          to: "Alice <alice@dex.test>",
+          subject: "SMTP Test",
+          text: "Hello\n.Dot",
+        });
+
+        expect(res.id).toMatch(/^<.+@dex\.test>$/);
+        expect(transcript[0]).toBe("EHLO localhost");
+        expect(transcript[1]).toBe(
+          `AUTH PLAIN ${Buffer.from("\0smtp-user\0smtp-pass").toString("base64")}`,
+        );
+        expect(transcript[2]).toBe("MAIL FROM:<noreply@dex.test>");
+        expect(transcript[3]).toBe("RCPT TO:<alice@dex.test>");
+        expect(transcript[4]).toBe("DATA");
+        expect(receivedData).toContain("Subject: SMTP Test");
+        expect(receivedData).toContain("\r\n..Dot");
+      } finally {
+        server.stop(true);
+      }
+    });
+  });
+
+  describe("Custom provider override", () => {
+    test("delegates directly to custom DexMailProvider", async () => {
+      const sent: DexMailMessage[] = [];
+      const customProvider: DexMailProvider = {
+        async send(msg) {
+          sent.push(msg);
+          return { id: "custom-1" };
+        },
+      };
+
+      const mailer = createMailer({ provider: customProvider });
+      const res = await mailer.send({
+        from: "a@dex.test",
+        to: "b@dex.test",
+        subject: "Custom",
+        text: "Hi",
+      });
+
+      expect(res).toEqual({ id: "custom-1" });
+      expect(sent).toHaveLength(1);
+    });
+  });
+});

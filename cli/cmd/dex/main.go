@@ -15,7 +15,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.6.2"
+var Version = "0.6.3"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -23,6 +23,8 @@ func printUsage(w io.Writer) {
 Usage:
   dex scaffold <dir>
   dex install [--packages <list>] [--tag <tag>] [--no-install]
+  dex construct [--dry-run] [--no-install]
+  dex db <generate|migrate|push|studio>
   dex sync [--dry-run] [--include-template] [--interactive]
   dex template <list|cache|diff>
   dex update [version] [--force]
@@ -63,6 +65,16 @@ Install options:
   --repo <owner/repo>        GitHub repo containing dex-package-*.tgz assets
   --no-install               Do not run bun install
   --no-cache, --fresh        Bypass local package cache
+
+Construct options:
+  --dry-run                  Preview adapter stubs, env vars, and peer packages without modifying disk
+  --no-install               Do not run bun add for adapter peer dependencies
+
+DB options:
+  dex db generate            Generate Drizzle SQL migrations
+  dex db migrate             Apply Drizzle migrations
+  dex db push                Push Drizzle schema directly to database
+  dex db studio              Launch Drizzle Studio
 
 Sync options:
   --dry-run                  Print packages that would be upgraded/added without modifying disk
@@ -210,6 +222,52 @@ func cmdPieGenerate(args core.ParsedArgs) error {
 	return nil
 }
 
+func printDBUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage: dex db <generate|migrate|push|studio>
+
+Subcommands:
+  generate   Generate Drizzle SQL migrations
+  migrate    Apply Drizzle migrations
+  push       Push Drizzle schema directly to database
+  studio     Launch Drizzle Studio
+`)
+}
+
+func cmdDB(args core.ParsedArgs) error {
+	if args.HasFlag("h", "help") {
+		printDBUsage(os.Stdout)
+		return nil
+	}
+
+	if len(args.Positional) < 2 || args.Positional[1] == "" {
+		printDBUsage(os.Stderr)
+		return errors.New("missing db subcommand (expected one of: generate, migrate, push, studio)")
+	}
+
+	sub := args.Positional[1]
+	switch sub {
+	case "generate", "migrate", "push", "studio":
+	default:
+		printDBUsage(os.Stderr)
+		return fmt.Errorf("unknown db subcommand %q (expected one of: generate, migrate, push, studio)", sub)
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	root, err := scaffold.FindProjectRootOrAdapters(cwd)
+	if err != nil {
+		return err
+	}
+	if root == "" {
+		return errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, or config/adapters/index.*)")
+	}
+
+	cmdArgs := append([]string{"drizzle-kit", sub}, args.Positional[2:]...)
+	return runner.RunCommand("bunx", cmdArgs, root, nil)
+}
+
 func run(argv []string) error {
 	args := core.ParseArgs(argv)
 	var cmd string
@@ -224,7 +282,7 @@ func run(argv []string) error {
 	}
 
 	if cmd == "" || cmd == "-h" || cmd == "--help" || cmd == "help" || args.HasFlag("h", "help") {
-		if cmd != "sync" && cmd != "install" {
+		if cmd != "sync" && cmd != "install" && cmd != "construct" && cmd != "db" {
 			printUsage(os.Stdout)
 			return nil
 		}
@@ -278,6 +336,12 @@ func run(argv []string) error {
 
 	case "install":
 		return scaffold.CmdInstall(args)
+
+	case "construct":
+		return scaffold.CmdConstruct(args)
+
+	case "db":
+		return cmdDB(args)
 
 	case "sync":
 		return scaffold.CmdSync(args)
