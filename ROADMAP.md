@@ -121,13 +121,14 @@
 
 ## v0.6 — Bun-Native Runtime, Full-Stack Adapters & Docs
 
-> **Goal:** Modernize core internals onto native Bun and Elysia APIs, ship first-class full-stack adapters and expanded plugin hooks, and follow up with a full documentation overhaul.
+> **Goal:** Modernize core internals onto native Bun and Elysia APIs, ship first-class full-stack adapters and expanded plugin hooks, add unified logging, and follow up with a full documentation overhaul.
 
-### Runtime & Adapters
-- [x] **Bun-Native & Elysia-Native Internals** — Adopt native Bun bundling, environment handling, and native Elysia streaming and validation primitives across core packages.
-- [ ] **Full-Stack Adapters** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
+### Runtime, Security & Adapters
+- [x] **Bun-Native & Elysia-Native Internals — v0.6.0 – v0.6.1** — Adopted in-process `Bun.build` bundling and compilation, AST-based server-only loader stripping, `Bun.HTMLRewriter`, native Elysia SSE streaming, native Standard Schema validation, React 19 metadata hoisting, and in-process dev watchers.
+- [ ] **Security, Compression & API Ergonomics — v0.6.2** — Built-in CSRF protection, native cookie helpers in loaders and middleware, Zstd and Gzip response compression, declarative Elysia macros, Web Standard handler mounting, and automatic OpenAPI generation feeding directly into the typed API client.
+- [ ] **Full-Stack Adapters — v0.6.3** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 
-### Plugin Architecture Expansion
+### Plugin Architecture Expansion — v0.6.4
 - [ ] Formalize plugin and hook interfaces aligned with the new runtime and adapter APIs for:
   - Custom route generators
   - Build-time transformations
@@ -135,10 +136,10 @@
   - Deployment provider adapters
   - Validation and schema plugins
 
-### Built-in Logging & Observability
+### Built-in Logging & Observability — v0.6.5
 - [ ] Unified logging across terminal output and persistent rotating log files covering incoming requests, outgoing fetches, framework warnings and errors, and application console logs, with request correlation IDs and structured JSON output for production.
 
-### Documentation Redesign & Guides
+### Documentation Redesign & Guides — v0.6.6
 - [ ] Launch the official site at `framework.dexx.systems` with documentation at `framework.dexx.systems/docs` and update all framework error links to point to it.
 - [ ] Rewrite documentation from a human-first, usage-focused perspective rather than exposing internal framework implementation details.
 - [ ] Fix sidebar ordering so readers can follow a natural linear progression from Getting Started through Deployment and Reference while still jumping directly to any topic.
