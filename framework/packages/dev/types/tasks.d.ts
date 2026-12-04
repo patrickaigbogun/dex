@@ -5,6 +5,8 @@ export type DexTaskOptions = {
     define?: Record<string, string>;
     plugins?: BunPlugin[];
     noWatch?: boolean;
+    outdir?: string;
+    minify?: boolean;
 };
 export type ResolvedProjectPaths = {
     isLegacy: boolean;
@@ -29,7 +31,11 @@ export declare function ensureGeneratedClientEntry(rootDir: string, paths?: {
  */
 export declare function createStripLoaderPlugin(pagesDirAbs: string): BunPlugin;
 export declare function dexPrepareBuild({ rootDir }: DexTaskOptions): Promise<void>;
-export declare function dexBuildClient({ rootDir, defineArgs, define, plugins }: DexTaskOptions): Promise<void>;
+export declare function dexBuildClient({ rootDir, defineArgs, define, plugins, outdir, minify, }: DexTaskOptions): Promise<void>;
+/**
+ * Compile the standalone production server binary in-process using `Bun.build({ compile })`.
+ */
+export declare function dexBuildServer({ rootDir }: DexTaskOptions): Promise<void>;
 export declare function dexBuild({ rootDir, defineArgs }: DexTaskOptions): Promise<void>;
 export declare function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions): Promise<void>;
 export type DexPrerenderOptions = DexTaskOptions & {};

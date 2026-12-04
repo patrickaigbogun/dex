@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { dexBuildClient, dexPrepareBuild, dexPrerender } from '../src/tasks'
+import { dexBuildClient, dexBuildServer, dexPrepareBuild, dexPrerender } from '../src/tasks'
 
 const tempDirs: string[] = []
 
@@ -391,5 +391,62 @@ export default function ReexportOnlyPage() {
 		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
 
 		await expect(dexBuildClient({ rootDir: dir })).rejects.toThrow(/Client build failed:[\s\S]*non-existent-dep/)
+	})
+
+	it('dexBuildServer compiles a standalone server binary via in-process Bun.build({ compile })', async () => {
+		const dir = await makeTempProject()
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`export default {
+				build: {
+					outDir: 'dist',
+				},
+			}\n`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'routes', 'api', 'index.ts'),
+			`import { Elysia } from 'elysia'
+export const apiRoutes = new Elysia().get('/health', () => ({ ok: true }))
+`,
+			'utf8'
+		)
+
+		await writeFile(path.join(dir, '.dex', 'generated', 'routes.ts'), `export const routes = []\n`, 'utf8')
+		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
+
+		await dexBuildServer({ rootDir: dir })
+
+		const outBin = path.join(dir, 'dist', 'server')
+		expect(existsSync(outBin)).toBe(true)
+		const info = await stat(outBin)
+		expect(info.isFile()).toBe(true)
+		expect(info.size).toBeGreaterThan(0)
+		expect(info.mode & 0o111).toBeGreaterThan(0)
+	})
+
+	it('dexBuildServer throws a descriptive Error containing build logs on failure', async () => {
+		const dir = await makeTempProject()
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'routes', 'api', 'index.ts'),
+			`import { missingApiDep } from './missing-server-dep'
+export const apiRoutes = missingApiDep
+`,
+			'utf8'
+		)
+		await writeFile(path.join(dir, '.dex', 'generated', 'routes.ts'), `export const routes = []\n`, 'utf8')
+		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
+
+		await expect(dexBuildServer({ rootDir: dir })).rejects.toThrow(/Server build failed:[\s\S]*missing-server-dep/)
 	})
 })

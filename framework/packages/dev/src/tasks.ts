@@ -1,6 +1,6 @@
 import { spawnGroup } from './index'
 import type { BunPlugin } from 'bun'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, watch as fsWatch, type FSWatcher } from 'node:fs'
 import { mkdir, rm, readFile, writeFile, cp as fsCp } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +8,7 @@ import React from 'react'
 import { prerender } from 'react-dom/static'
 import { getPublicEnvDefines, injectHeadMeta, injectGoogleFonts, type DexFontsConfig } from '@dex/server'
 import type { RenderStrategy } from '@dex/router'
-import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
+import { generateFsRoutes, generateLayouts, watchFsRoutes } from '@dex/router/generate'
 import ts from 'typescript'
 
 async function computeShortHash(filePath: string): Promise<string | null> {
@@ -68,6 +68,8 @@ export type DexTaskOptions = {
 	define?: Record<string, string>
 	plugins?: BunPlugin[]
 	noWatch?: boolean
+	outdir?: string
+	minify?: boolean
 }
 
 export type ResolvedProjectPaths = {
@@ -358,6 +360,15 @@ export async function ensureGeneratedClientEntry(
 		``,
 	].join('\n')
 
+	if (existsSync(entryAbs)) {
+		try {
+			const existing = await readFile(entryAbs, 'utf8')
+			if (existing === source) return
+		} catch {
+			// fall through and rewrite
+		}
+	}
+
 	await writeFile(entryAbs, source, 'utf8')
 }
 
@@ -598,7 +609,14 @@ export async function dexPrepareBuild({ rootDir }: DexTaskOptions) {
 	await writeFile(path.join(buildDir, 'index.html'), stripDevReloadScript(rawHtml), 'utf8')
 }
 
-export async function dexBuildClient({ rootDir, defineArgs = [], define, plugins }: DexTaskOptions) {
+export async function dexBuildClient({
+	rootDir,
+	defineArgs = [],
+	define,
+	plugins,
+	outdir,
+	minify = true,
+}: DexTaskOptions) {
 	const paths = resolveProjectPaths(rootDir)
 	const cfg = await loadDevProjectConfig(rootDir)
 	const outDirRel = resolveBuildOutDirRel(cfg)
@@ -612,6 +630,7 @@ export async function dexBuildClient({ rootDir, defineArgs = [], define, plugins
 	const cfgPlugins = Array.isArray(cfg?.build?.plugins) ? (cfg.build.plugins as BunPlugin[]) : []
 	const extraPlugins = Array.isArray(plugins) ? plugins : []
 	const allPlugins: BunPlugin[] = [createStripLoaderPlugin(pagesDirAbs), ...cfgPlugins, ...extraPlugins]
+	const resolvedOutdir = outdir ? path.resolve(rootDir, outdir) : path.resolve(rootDir, outDirRel, 'assets')
 
 	await ensureGeneratedClientEntry(rootDir, paths)
 
@@ -619,11 +638,11 @@ export async function dexBuildClient({ rootDir, defineArgs = [], define, plugins
 	try {
 		buildResult = await Bun.build({
 			entrypoints: [path.resolve(rootDir, paths.clientEntry)],
-			outdir: path.resolve(rootDir, outDirRel, 'assets'),
+			outdir: resolvedOutdir,
 			target: 'browser',
 			format: 'esm',
 			splitting: true,
-			minify: true,
+			minify,
 			naming: {
 				entry: 'client.js',
 				chunk: 'chunks/[name]-[hash].[ext]',
@@ -642,6 +661,39 @@ export async function dexBuildClient({ rootDir, defineArgs = [], define, plugins
 	if (!buildResult.success) {
 		const details = formatBuildLogs(buildResult.logs)
 		throw new Error(`Client build failed:\n${details || 'Unknown Bun.build() error'}`)
+	}
+}
+
+/**
+ * Compile the standalone production server binary in-process using `Bun.build({ compile })`.
+ */
+export async function dexBuildServer({ rootDir }: DexTaskOptions): Promise<void> {
+	const paths = resolveProjectPaths(rootDir)
+	const cfg = await loadDevProjectConfig(rootDir)
+	const outDirRel = resolveBuildOutDirRel(cfg)
+	const outBin = path.resolve(rootDir, outDirRel, 'server')
+	await mkdir(path.dirname(outBin), { recursive: true })
+
+	const serverEntryRel = paths.isLegacy ? paths.serverProdEntry : await ensureGeneratedProdServerEntry(rootDir)
+	const serverEntry = path.resolve(rootDir, serverEntryRel)
+
+	let buildResult: Bun.BuildOutput
+	try {
+		buildResult = await Bun.build({
+			entrypoints: [serverEntry],
+			compile: { outfile: outBin },
+			minify: true,
+		})
+	} catch (err: any) {
+		const logs = Array.isArray(err?.errors) ? err.errors : []
+		const details = formatBuildLogs(logs)
+		const fallback = err instanceof Error ? err.message : String(err)
+		throw new Error(`Server build failed:\n${details || fallback}`, { cause: err })
+	}
+
+	if (!buildResult.success) {
+		const details = formatBuildLogs(buildResult.logs)
+		throw new Error(`Server build failed:\n${details || 'Unknown Bun.build() error'}`)
 	}
 }
 
@@ -697,17 +749,133 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 	}
 
 	// 6. Build standalone server binary
-	const serverEntry = paths.isLegacy ? paths.serverProdEntry : await ensureGeneratedProdServerEntry(rootDir)
-	const srvProc = Bun.spawn(
-		['bun', 'build', '--compile', serverEntry, '--outfile', path.posix.join(outDirRel, 'server')],
-		{ 
-			cwd: rootDir, 
-			stdout: 'inherit', 
-			stderr: 'inherit', 
-			stdin: 'inherit' 
+	await dexBuildServer({ rootDir })
+}
+
+function startDevClientWatcher(opts: {
+	rootDir: string
+	generatedDirs: string[]
+	signal: AbortSignal
+	onRebuild: () => Promise<void>
+}): { stop: () => void } {
+	let stopped = opts.signal.aborted
+	let timer: ReturnType<typeof setTimeout> | undefined
+	let running = false
+	let needsRerun = false
+	const watchers: FSWatcher[] = []
+
+	const stop = () => {
+		if (stopped) return
+		stopped = true
+		if (timer) {
+			clearTimeout(timer)
+			timer = undefined
 		}
-	)
-	if ((await srvProc.exited) !== 0) process.exit(1)
+		for (const w of watchers) {
+			try {
+				w.close()
+			} catch {
+				// ignore
+			}
+		}
+		watchers.length = 0
+	}
+
+	if (stopped) {
+		return { stop }
+	}
+
+	opts.signal.addEventListener('abort', stop, { once: true })
+
+	const scheduleRebuild = () => {
+		if (stopped) return
+		if (timer) clearTimeout(timer)
+		timer = setTimeout(async () => {
+			timer = undefined
+			if (stopped) return
+			if (running) {
+				needsRerun = true
+				return
+			}
+			running = true
+			try {
+				await opts.onRebuild()
+			} finally {
+				running = false
+				if (!stopped && needsRerun) {
+					needsRerun = false
+					scheduleRebuild()
+				}
+			}
+		}, 100)
+	}
+
+	const watchTree = (
+		rootWatchDir: string,
+		shouldIgnore: (relPosix: string) => boolean
+	) => {
+		if (!existsSync(rootWatchDir) || stopped) return
+
+		const attach = (dirAbs: string, recursive: boolean) => {
+			const w = fsWatch(dirAbs, recursive ? { recursive: true } : {}, (_event, filename) => {
+				if (stopped) return
+				if (filename != null && typeof filename === 'string') {
+					const absChanged = path.resolve(dirAbs, filename)
+					const relPosix = path.relative(rootWatchDir, absChanged).split(path.sep).join('/')
+					if (shouldIgnore(relPosix)) return
+				}
+				scheduleRebuild()
+			})
+			w.on('error', (err) => {
+				console.warn(`[dex-dev] client watcher warning on ${dirAbs}:`, err)
+			})
+			watchers.push(w)
+		}
+
+		try {
+			attach(rootWatchDir, true)
+		} catch (err: any) {
+			const code = err?.code
+			if (code !== 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' && code !== 'EINVAL') {
+				console.warn(`[dex-dev] failed to watch ${rootWatchDir}:`, err)
+				return
+			}
+			const walkAndWatch = (dirAbs: string) => {
+				if (stopped) return
+				const relFromRoot = path.relative(rootWatchDir, dirAbs).split(path.sep).join('/')
+				if (relFromRoot && shouldIgnore(relFromRoot)) return
+				try {
+					attach(dirAbs, false)
+				} catch (watchErr) {
+					console.warn(`[dex-dev] failed to watch ${dirAbs}:`, watchErr)
+				}
+				try {
+					for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+						if (!entry.isDirectory()) continue
+						if (entry.name.startsWith('.')) continue
+						walkAndWatch(path.join(dirAbs, entry.name))
+					}
+				} catch {
+					// ignore unreadable directory
+				}
+			}
+			walkAndWatch(rootWatchDir)
+		}
+	}
+
+	watchTree(path.join(opts.rootDir, 'web'), (relPosix) => {
+		if (relPosix === 'public/assets' || relPosix.startsWith('public/assets/')) return true
+		return relPosix.split('/').some((part) => part.startsWith('.'))
+	})
+
+	for (const genDir of opts.generatedDirs) {
+		watchTree(genDir, (relPosix) => {
+			if (relPosix === 'client-entry.tsx' || relPosix === 'prod-server-entry.ts') return true
+			return relPosix.split('/').some((part) => part.startsWith('.'))
+		})
+	}
+
+	return { stop }
 }
 
 export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
@@ -745,31 +913,12 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 		}
 
 		if (paths.isLegacy || hasWebHtml) {
-			const clientProc = Bun.spawn(
-				[
-					'bun',
-					'build',
-					paths.clientEntry,
-					'--target',
-					'browser',
-					'--splitting',
-					'--format',
-					'esm',
-					'--outdir',
-					'web/public/assets',
-					'--entry-naming',
-					'client.[ext]',
-					...resolvedDefineArgs,
-				],
-				{
-					cwd: rootDir,
-					stdout: 'inherit',
-					stderr: 'inherit',
-					stdin: 'inherit',
-				}
-			)
-			const clientCode = await clientProc.exited
-			if (clientCode !== 0) process.exit(clientCode)
+			await dexBuildClient({
+				rootDir,
+				defineArgs: resolvedDefineArgs,
+				outdir: path.resolve(rootDir, 'web', 'public', 'assets'),
+				minify: false,
+			})
 		}
 
 		const srvProc = Bun.spawn(['bun', paths.serverDevEntry], {
@@ -794,29 +943,75 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 		return
 	}
 
-	const tasks: Array<{ name: string; cmd: string[] }> = []
-
-	if (paths.isLegacy || hasPages) {
-		tasks.push({
-			name: 'routes:watch',
-			cmd: [
-				'bunx',
-				'--bun',
-				'dex-router',
-				'watch',
-				'--pagesDir',
-				'web/pages',
-				'--layoutsDir',
-				'web/layouts',
-				'--outRoutesTs',
-				paths.outRoutesTs,
-				'--outRoutesJson',
-				paths.outRoutesJson,
-				'--outLayoutsTs',
-				paths.outLayoutsTs,
-			],
-		})
+	const abortController = new AbortController()
+	let cleanedUp = false
+	const cleanup = () => {
+		if (cleanedUp) return
+		cleanedUp = true
+		abortController.abort()
+		process.off('SIGINT', onSignal)
+		process.off('SIGTERM', onSignal)
+		process.off('exit', cleanup)
 	}
+	const onSignal = () => {
+		cleanup()
+	}
+	process.on('SIGINT', onSignal)
+	process.on('SIGTERM', onSignal)
+	process.once('exit', cleanup)
+
+	try {
+		if (paths.isLegacy || hasPages) {
+			await watchFsRoutes({
+				pagesDir: path.join(rootDir, 'web/pages'),
+				layoutsDir: path.join(rootDir, 'web/layouts'),
+				outRoutesTs: path.join(rootDir, paths.outRoutesTs),
+				outRoutesJson: path.join(rootDir, paths.outRoutesJson),
+				outLayoutsTs: path.join(rootDir, paths.outLayoutsTs),
+				signal: abortController.signal,
+			})
+		}
+
+		if (paths.isLegacy || hasWebHtml) {
+			const devClientOutdir = path.resolve(rootDir, 'web', 'public', 'assets')
+			const buildDevClientSafe = async (isInitial = false) => {
+				try {
+					await dexBuildClient({
+						rootDir,
+						defineArgs: resolvedDefineArgs,
+						outdir: devClientOutdir,
+						minify: false,
+					})
+					if (!isInitial) {
+						console.log('[dex-dev] rebuilt client bundle')
+					}
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err)
+					console.error(`[dex-dev] ${message}`)
+				}
+			}
+
+			await buildDevClientSafe(true)
+
+			const generatedDirs = [path.join(rootDir, '.dex', 'generated')]
+			const routesGenDir = path.resolve(rootDir, path.dirname(paths.outRoutesTs))
+			if (!generatedDirs.includes(routesGenDir)) {
+				generatedDirs.push(routesGenDir)
+			}
+
+			startDevClientWatcher({
+				rootDir,
+				generatedDirs,
+				signal: abortController.signal,
+				onRebuild: () => buildDevClientSafe(false),
+			})
+		}
+	} catch (err) {
+		cleanup()
+		throw err
+	}
+
+	const tasks: Array<{ name: string; cmd: string[] }> = []
 
 	if (paths.isLegacy || hasStyles) {
 		tasks.push({
@@ -828,28 +1023,6 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 				'web/styles/index.css',
 				'-o',
 				'web/public/assets/styles.css',
-				'--watch',
-			],
-		})
-	}
-
-	if (paths.isLegacy || hasWebHtml) {
-		tasks.push({
-			name: 'client:watch',
-			cmd: [
-				'bun',
-				'build',
-				paths.clientEntry,
-				'--target',
-				'browser',
-				'--splitting',
-				'--format',
-				'esm',
-				'--outdir',
-				'web/public/assets',
-				'--entry-naming',
-				'client.[ext]',
-				...resolvedDefineArgs,
 				'--watch',
 			],
 		})

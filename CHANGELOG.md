@@ -2,6 +2,12 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.1] - 2026-12-04
+
+### Changed
+- Moved standalone production server compilation in `dex build` to in-process `Bun.build` compilation with structured error reporting.
+- Replaced route-watcher and client-bundler subprocesses in `dex dev` with in-process route watching and debounced in-process `Bun.build` bundling, ensuring server-only `loader` exports and server imports are stripped consistently in both development and production.
+
 ## [v0.6.0] - 2026-12-04
 
 ### Added
