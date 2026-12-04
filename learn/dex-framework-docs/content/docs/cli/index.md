@@ -1,30 +1,15 @@
 ---
 title: "CLI"
+description: "Install and use the native Dex CLI to scaffold, build, configure adapters, manage databases, and deploy."
 ---
 
 # CLI
 
-Command-line tools for the Dex framework, powered by a **native Go CLI** (`cli/`).
-
-## Native Go Architecture (v0.3.0)
-
-In v0.3.0, the `dex` CLI is compiled from Go (`cli/cmd/dex/main.go`) with `CGO_ENABLED=0` into a standalone ~6 MB binary with <5ms startup and zero runtime dependencies:
-
-- **Cross-compiled release targets**:
-  - Linux: `dex-linux-x64`, `dex-linux-arm64`
-  - macOS: `dex-darwin-x64`, `dex-darwin-arm64`
-  - Windows: `dex-windows-x64.exe`
-- **Workspace TypeScript package**: `@dex/cli` (`framework/packages/cli`) continues to be maintained as a TypeScript workspace package alongside the native Go binary.
-- **Release integrity (`SHA256SUMS`)**: Each GitHub Release publishes a `SHA256SUMS` manifest alongside the binaries so downloaded executables can be verified before running.
-
-## Topics
-
-- [Scaffold](./scaffold) — Create a new Dex project with `dex scaffold`
-- [Commands](./commands) — Full CLI command reference (`template`, `sync`, `pie`, `update`, etc.)
+The `dex` CLI is a standalone native binary that manages every stage of your project lifecycle: scaffolding, package reconciliation, adapter setup, database workflows, OpenAPI client generation, production builds, and deployments.
 
 ## Installation
 
-### Linux / macOS
+### Linux and macOS
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
@@ -36,38 +21,20 @@ curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.
 irm https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.ps1 | iex
 ```
 
-Dex installs binaries to `~/.dex/versions/<version>/dex` with an active symlink at `~/.dex/current` and executable shim at `~/.dex/bin/dex` (and `~/.local/bin/dex` when `~/.local/bin` exists).
-
-### Verifying Release Binaries with `SHA256SUMS`
+## Core Workflow
 
 ```bash
-curl -fsSLO https://github.com/patrickaigbogun/dex/releases/latest/download/SHA256SUMS
-sha256sum -c SHA256SUMS --ignore-missing
-```
-
-## Quick Start
-
-```bash
-# Scaffold a new project
-dex scaffold my-app
-
-# Enter directory
+dex scaffold my-app        # Create a new project
 cd my-app
-
-# Start development server
-dex start
+dex start                  # Start dev server and watchers
+dex construct              # Install and wire enabled adapters and deploy targets
+dex db push                # Push Drizzle schema changes to your database
+dex build                  # Compile production assets and build/server
+dex start -p               # Run the compiled production server
+dex deploy docker          # Prepare deployment files for your platform
 ```
 
-## Available Commands
+## Guides in This Section
 
-- `dex scaffold <dir>` — Scaffold a new Dex project (`--no-cache` / `--fresh` supported)
-- `dex sync [--interactive]` — Sync template changes with SHA-256 checksum verification and `deletedFiles` cleanup
-- `dex template <list|cache|diff>` — Inspect official/cached templates, manage template cache, and view release diffs
-- `dex update [version] [--force]` — Update the CLI to the latest (or specific) release
-- `dex versions` / `dex list` / `dex ls` — List all locally installed CLI versions
-- `dex use <version>` — Switch the active CLI version
-- `dex pie generate [spec]` — Generate a typed route-tree API client from JSON or YAML OpenAPI specs
-- `dex tag <patch|minor|major>` — Bump and push SemVer git release tags
-- `dex build` — Build project for production
-- `dex start [-p]` — Run development (`dex start`) or production (`dex start -p`) server
-- `dex -v` / `dex --version [-f]` — Display CLI and template version info
+1. [Scaffold](./scaffold) — Create new projects from official, cached, or local templates.
+2. [Commands](./commands) — Complete reference for `construct`, `db`, `sync`, `pie`, `deploy`, `saviour`, and version management.

@@ -1,4 +1,4 @@
-export declare const DEX_DOCS_BASE_URL = "https://dex.dev/docs";
+export declare const DEX_DOCS_BASE_URL = "https://framework.dexx.systems/docs";
 export interface DexErrorOptions {
     message: string;
     fix?: string;

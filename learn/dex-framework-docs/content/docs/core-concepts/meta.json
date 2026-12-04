@@ -1,0 +1,11 @@
+{
+  "title": "Core Concepts",
+  "pages": [
+    "index",
+    "file-based-routing",
+    "pages-and-layouts",
+    "configuration",
+    "build-process",
+    "dev-vs-prod"
+  ]
+}

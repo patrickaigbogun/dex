@@ -1,165 +1,157 @@
 ---
-title: "Pages And Layouts"
+title: "Pages and Layouts"
+description: "Write pages with server loaders, select rendering strategies, compose layouts, and manage head metadata."
 ---
 
 # Pages and Layouts
 
-Pages are your route components under `web/pages/`. Layouts wrap pages with shared UI from `web/layouts/`. This guide explains how they compose and how metadata works.
+Every route in `web/pages/` exports a React component as `default`. Alongside the component, you can export `metadata`, `layout`, and a server-only `loader` function.
 
-## Pages
-
-A page is a React component exported as `default` from `web/pages/`:
+## Basic Page
 
 ```tsx
 // web/pages/about.tsx
-export default function About() {
+export default function AboutPage() {
   return (
-    <div>
-      <h1>About Us</h1>
-      <p>This is the about page.</p>
-    </div>
+    <main className="max-w-2xl mx-auto p-6">
+      <h1 className="text-3xl font-semibold">About Us</h1>
+      <p>Welcome to our application.</p>
+    </main>
   )
 }
 ```
 
-### Page Metadata & Rendering Strategy
+## Server Data Loading with `loader()` and `useLoaderData()`
 
-Export `metadata` from a page to set `<head>` metadata (applied dynamically on client navigation and injected into static HTML during SSG prerendering) and optionally override the page's rendering strategy:
+Export `loader` from a page to run code exclusively on the server before rendering or during client navigation. Read the returned JSON data inside your component with `useLoaderData()`:
+
+```tsx
+// web/pages/dashboard.tsx
+import type { LoaderContext, Metadata } from '@dex/router'
+import { useLoaderData } from '@dex/router/client'
+
+export const metadata: Metadata = {
+  title: 'Dashboard',
+  renderStrategy: 'ssr',
+}
+
+export async function loader({ query, cookies }: LoaderContext) {
+  const filter = query.get('filter') ?? 'all'
+  const theme = cookies?.get('theme') ?? 'light'
+
+  return {
+    filter,
+    theme,
+    items: ['Task A', 'Task B'],
+  }
+}
+
+export default function DashboardPage() {
+  const { filter, theme, items } = useLoaderData<{
+    filter: string
+    theme: string
+    items: string[]
+  }>()
+
+  return (
+    <main className="p-6">
+      <h1>Dashboard ({filter}, {theme})</h1>
+      <ul>
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </main>
+  )
+}
+```
+
+`LoaderContext` gives you:
+
+- `params` — Dynamic route parameters from the URL.
+- `query` — Standard `URLSearchParams` for query strings.
+- `request` — The incoming `Request` object.
+- `url` — Parsed `URL` instance.
+- `cookies` — Bun's `Bun.CookieMap` for reading request cookies cleanly.
+
+Any server-only imports used only by `loader` are automatically stripped from client browser bundles.
+
+## Page Metadata and React 19 `<Head />`
+
+Dex gives you three ways to manage `<title>`, `<meta>`, Open Graph, and Twitter Card tags:
+
+1. **Static `metadata` export** — Used at build time for SSG and at request time for SSR, ISR, and PPR:
 
 ```tsx
 import type { Metadata } from '@dex/router'
 
 export const metadata: Metadata = {
-  title: 'About Us - My Site',
-  description: 'Learn more about our company.',
-  ogTitle: 'About Us',
-  ogDescription: 'Learn more about our company.',
-  ogImage: 'https://example.com/og-about.png',
-  ogType: 'website',
+  title: 'Pricing',
+  description: 'Simple, transparent plans.',
+  ogImage: '/images/pricing-og.png',
   twitterCard: 'summary_large_image',
   renderStrategy: 'ssg',
 }
 ```
 
-Supported `Metadata` fields:
+2. **Declarative `<Head />` component** — Leverages React 19 native metadata hoisting inside JSX, ideal when metadata depends on loader data:
 
-- `title`, `description`
-- `ogTitle`, `ogDescription`, `ogImage`, `ogVideo`, `ogType`, `url`
-- `twitterCard` (`'summary' | 'summary_large_image' | 'player'`)
-- `renderStrategy` (`'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'`)
+```tsx
+import { Head, useLoaderData } from '@dex/router/client'
+
+export default function ArticlePage() {
+  const article = useLoaderData<{ title: string; summary: string; slug: string }>()
+
+  return (
+    <article>
+      <Head
+        title={`${article.title} | Blog`}
+        description={article.summary}
+        canonical={`https://example.com/blog/${article.slug}`}
+      >
+        <meta name="author" content="Editorial Team" />
+      </Head>
+      <h1>{article.title}</h1>
+    </article>
+  )
+}
+```
+
+3. **`useHead()` hook** — Imperatively updates `document.title` and `<meta>` tags on the client and restores them on unmount.
+
+## Per-Page Rendering Strategies
+
+Override the app's default `renderStrategy` in `metadata`:
+
+- `'spa'` — Client-side rendering only.
+- `'ssg'` — Pre-rendered once at build time.
+- `'ssr'` — Rendered on the server on every request.
+- `'isr'` — Cached on the server and revalidated in the background after `revalidate` seconds:
+
+```tsx
+export const metadata: Metadata = {
+  renderStrategy: 'isr',
+  revalidate: 60,
+}
+```
+
+- `'ppr'` — Partial Prerendering: serves an immediate static shell from build time and streams dynamic `<Suspense>` boundaries on request.
 
 ## Layouts
 
-Layouts wrap pages with shared UI (navigation, sidebars, footers).
-
-### Global Layout
-
-Create `web/layouts/global.tsx` to wrap all pages across your application:
+Create `web/layouts/global.tsx` to wrap every page in your application, and add named layouts like `web/layouts/dashboard.tsx` for sections that share sidebars or navigation:
 
 ```tsx
-// web/layouts/global.tsx
-import { Link } from '@dex/router/client'
+// web/pages/billing.tsx
+import type { LayoutSelector } from '@dex/router'
 
-export default function GlobalLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="app-shell">
-      <header>
-        <nav>
-          <Link to="/">Home</Link>
-          <Link to="/about">About</Link>
-        </nav>
-      </header>
-      <main>{children}</main>
-      <footer>© 2026 My Site</footer>
-    </div>
-  )
+export const layout: LayoutSelector = 'dashboard'
+
+export default function BillingPage() {
+  return <div>Billing settings</div>
 }
 ```
 
-The global layout is passed directly to `<FileRouter GlobalLayout={GlobalLayout} />` in `core/bootstrap/web.tsx`.
+## Next
 
-### Named Layouts
-
-Create reusable named layouts in `web/layouts/`:
-
-```text
-web/layouts/
-├─ global.tsx        # Passed to <FileRouter GlobalLayout={GlobalLayout} />
-├─ dashboard.tsx     # Named layout: 'dashboard'
-└─ auth.tsx          # Named layout: 'auth'
-```
-
-Define the layout component (e.g. `web/layouts/dashboard.tsx`):
-
-```tsx
-// web/layouts/dashboard.tsx
-export default function DashboardLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="dashboard-layout flex">
-      <aside className="w-64 border-r">Sidebar</aside>
-      <section className="flex-1 p-6">{children}</section>
-    </div>
-  )
-}
-```
-
-The router generator discovers `.ts` and `.tsx` modules in `web/layouts/` (including `folder/index.tsx` mapped to `folder`) and writes lazy loaders to `core/router/.generated/layouts.ts`.
-
-### Applying a Layout to a Page
-
-To apply a named layout to a page, export `layout` as a string (or a function returning a layout name):
-
-```tsx
-// web/pages/dashboard.tsx
-export const metadata = { title: 'Dashboard' }
-
-// Selects web/layouts/dashboard.tsx
-export const layout = 'dashboard'
-
-export default function DashboardPage() {
-  return <h1>Welcome to Dashboard</h1>
-}
-```
-
-### Layout Hierarchy
-
-When a page declares a layout, Dex composes them inside `<RouterErrorBoundary>` in order:
-
-1. **GlobalLayout** (from `web/layouts/global.tsx`)
-2. **Page-declared Layout** (e.g. `web/layouts/dashboard.tsx`)
-3. **Page Component** (from `web/pages/dashboard.tsx`)
-
-Rendered output:
-
-```html
-<div class="app-shell">
-  <div class="dashboard-layout">
-    <aside>Sidebar</aside>
-    <section>
-      <h1>Welcome to Dashboard</h1>
-    </section>
-  </div>
-</div>
-```
-
-## Passing Context with `<Outlet>`
-
-Use `<Outlet context={...} />` and `useOutletContext()` from `@dex/router/client` when sharing state from a layout or parent wrapper down to nested content.
-
-## Client-Only Components & Error Boundaries
-
-- **`<ClientOnly fallback={...}>` / `clientOnly(Component)`**: Safely render browser-only UI on SSG-prerendered pages without hydration mismatches.
-- **`RouterErrorBoundary`**: Automatically wraps rendered views and layouts and resets on route changes; pass a custom `errorBoundary` component to `<FileRouter />` to customize error UI.
-
-## Best Practices
-
-1. **Keep `GlobalLayout` minimal** — reserve it for app-wide shells and navigation
-2. **Use named layouts** — group section-specific UI under `web/layouts/`
-3. **Use `<Link>` for internal navigation** — enables intent prefetching and zero-flicker transitions
-4. **Define `metadata` on pages** — ensures accurate `<head>` tags during SSG and client transitions
-
-## See Also
-
-- [File-Based Routing](./file-based-routing) — How pages map to routes
-- [Configuration](./configuration) — Customize layout folder and rendering strategy
-- [How Dex Works](../getting-started/how-dex-works) — Build and prerender overview
+Continue to [Configuration](./configuration) to see how `config/` controls routing, server security, logging, adapters, and deployments.

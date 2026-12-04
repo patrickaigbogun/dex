@@ -1,0 +1,11 @@
+{
+  "title": "Recipes",
+  "pages": [
+    "index",
+    "custom-structure",
+    "monorepo",
+    "api-only-deploy",
+    "static-generation",
+    "environment-config"
+  ]
+}

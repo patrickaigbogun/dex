@@ -1,107 +1,37 @@
 ---
-title: "Dev Vs Prod"
+title: "Dev vs Production"
+description: "Key differences between running dex start in development and dex start -p in production."
 ---
 
-# Development vs Production
+# Dev vs Production
 
-Dex behaves differently in development and production modes. This guide explains the differences between `dex start` and `dex start -p`.
+Dex optimizes for instant feedback during development (`dex start`) and hardened performance in production (`dex start -p`).
 
-## Development Mode
+## Side-by-Side Comparison
 
-Run with the native Go CLI:
+| Capability | Development (`dex start`) | Production (`dex start -p`) |
+|---|---|---|
+| **Server execution** | Runs directly from TypeScript source | Executes the compiled `build/server` binary |
+| **Asset caching** | Disabled (`Cache-Control: no-store`) | Immutable (`public, max-age=31536000, immutable`) with `?v=<hash>` URLs |
+| **Live reload** | Active via SSE (`/__dev/reload`) | Disabled |
+| **Dev console forwarding** | Forwards browser console logs and uncaught errors to your terminal | Disabled |
+| **Error responses** | Detailed terminal output and browser error overlay with fix hints | Sanitized generic error pages without stack trace leaks |
+| **Response compression** | Disabled by default unless configured | Zstd and Gzip compression enabled by default (`server.compression`) |
+| **Logs** | Colorized pretty output at `debug` level by default | Structured JSON output at `info` level by default, with rotating `logs/dex.log` when `server.logging` is enabled |
+| **CSRF on dev endpoints** | `/__dev/` endpoints exempt in non-production | Strict CSRF verification enforced across mutating routes when `server.csrf` is enabled |
 
-```bash
-dex start
-```
+## Port Selection
 
-This invokes `core/bootstrap/dev.ts`, which spawns the parallel dev watchers and runs `core/runtime/app/index.ts`.
+Both modes read `PORT` from the environment or `server.port` in `config/core/server.ts` (default `7990`). If the configured port is busy, Dex automatically selects the next available port and logs the active URL.
 
-**Characteristics:**
+## Skipping Watchers in Development
 
-- Watches `web/pages/` and `web/layouts/` and regenerates `core/router/.generated/`
-- Compiles Tailwind CSS and ESM client bundles in watch mode to `web/public/assets/`
-- Live-reloads connected browsers via SSE (`/__dev/reload`)
-- Disables asset caching (`Cache-Control: no-store`)
-- Pretty colored request logging (ignoring `/__dev/reload` noise)
-
-**Environment:**
-
-- `NODE_ENV=development` (unset or development)
-- `PORT=7990` (or `port` from `dex.config.ts`; automatically falls back via `findAvailablePort` if busy)
-
-## Production Mode
-
-Build once and run the **Standalone Bun server executable (`build/server`)**:
+If you want to run the development server without file watchers (for example in a custom process manager), pass `--no-watch`:
 
 ```bash
-dex build
-dex start -p
+dex start --no-watch
 ```
 
-Or run the binary directly without the CLI:
+## Next
 
-```bash
-NODE_ENV=production PORT=7990 ./build/server
-```
-
-**Characteristics:**
-
-- Serves ESM code-split bundles (`client.js`, `chunks/[name]-[hash].js`) and minified `styles.css` from `build/assets/`
-- Sets immutable cache headers (`public, max-age=31536000, immutable`) on `/assets/*` alongside `?v=<hash>` cache-busted HTML references
-- Serves prerendered static HTML from `build/__ssg/` before falling back to `build/index.html`
-- Disables `/__dev/reload` (returns `404`)
-- Plain-text request logs (colors disabled when `NODE_ENV=production` or `NO_COLOR` is set)
-
-**Environment:**
-
-- `NODE_ENV=production`
-- `PORT` from environment or `dex.config.ts` (default: `7990`)
-
-## Key Differences
-
-| Feature | Development (`dex start`) | Production (`dex start -p`) |
-|---------|---------------------------|-----------------------------|
-| Live Reload (`/__dev/reload`) | Enabled (SSE) | Disabled (`404`) |
-| Asset Cache-Control | `no-store` | `public, max-age=31536000, immutable` |
-| Client Bundle | Unminified ESM watch build | Minified ESM + content-hashed chunks + `?v=<hash>` |
-| SSG Prerendering | Client-rendered on demand | Serves `build/__ssg/` HTML when prerendered |
-| Logging | Colored TTY output | Plain timestamped output |
-| Server Process | `bun --watch core/runtime/app/index.ts` | Standalone Bun server executable (`./build/server`) |
-
-## API-Only Mode
-
-Run the compiled production server without serving frontend assets or SPA HTML:
-
-```bash
-NODE_ENV=production DEX_API_ONLY=1 ./build/server
-```
-
-Useful for:
-
-- API gateway setups
-- Separate CDN/static frontend deployments
-- Backend-only microservices
-
-## Environment Variables
-
-| Variable | Development | Production |
-|----------|-------------|------------|
-| `PORT` | `7990` (or `dex.config.ts`) | `7990` (or `dex.config.ts`) |
-| `NODE_ENV` | `development` | `production` |
-| `DEX_API_ONLY` | N/A | `1` or `true` for API-only mode |
-| `NO_COLOR` | Disable colored logs | Always plain in prod |
-| `DEX_DEV_RAW` | `1` to bypass `[task]` line prefixing | N/A |
-| `PUBLIC_*` / `NEXT_PUBLIC_*` / `VITE_*` | Injected at client build time | Injected at client build time |
-
-## Best Practices
-
-1. **Develop locally with `dex start`** — watches routes, CSS, client bundles, and server together
-2. **Test production builds locally** — run `dex build && dex start -p` before deploying
-3. **Use `DEX_API_ONLY=1`** — when deploying API routes independently from static assets
-4. **Never commit `build/` or `core/router/.generated/`** — generate them in CI/CD or during release builds
-
-## See Also
-
-- [Build Process](./build-process) — How builds and SSG prerendering work
-- [Production Server](../server/production) — Production server details
-- [Watch Process](../dev/watch-process) — Dev supervisor internals
+Explore the [Router](../router/) section to master dynamic routes, nested layouts, loaders, and navigation hooks.

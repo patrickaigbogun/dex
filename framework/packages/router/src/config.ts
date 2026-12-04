@@ -95,7 +95,7 @@ export async function loadDexConfig(startDir = process.cwd()): Promise<{ config:
 						? 'Verify the JSON syntax in this configuration file.'
 						: 'Verify the file has valid syntax, all imports resolve, and it exports a valid config object.'
 					throw new Error(
-						`[dex-router] Failed to load config at "${candidate}": ${causeMessage}. ${suggestedFix} Docs: https://dex.dev/docs/configuration`,
+						`[dex-router] Failed to load config at "${candidate}": ${causeMessage}. ${suggestedFix} Docs: https://framework.dexx.systems/docs/configuration`,
 						{ cause: err }
 					)
 				}

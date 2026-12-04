@@ -56,8 +56,8 @@ function formatDevError(err: unknown): {
 	const fixLine = lines.find((l) => l.startsWith('Fix:'))
 	const docsLine = lines.find((l) => l.startsWith('Docs:'))
 
-	const docsMatch = rawMessage.match(/https:\/\/dex\.dev\/[^\s)]+/)
-	const docsUrl = docsLine ? docsLine.replace(/^Docs:\s*/, '').trim() : (docsMatch?.[0] ?? 'https://dex.dev/docs/configuration')
+	const docsMatch = rawMessage.match(/https:\/\/framework\.dexx\.systems\/[^\s)]+/)
+	const docsUrl = docsLine ? docsLine.replace(/^Docs:\s*/, '').trim() : (docsMatch?.[0] ?? 'https://framework.dexx.systems/docs/configuration')
 	const fix = fixLine
 		? fixLine.replace(/^Fix:\s*/, '').trim()
 		: 'Check the file shown in the error details below, fix the syntax or export issue, and save to reload.'

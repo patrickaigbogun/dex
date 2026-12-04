@@ -1,0 +1,9 @@
+{
+  "title": "Troubleshooting",
+  "pages": [
+    "index",
+    "common-errors",
+    "path-issues",
+    "build-issues"
+  ]
+}

@@ -1,79 +1,58 @@
 ---
 title: "Platforms"
+description: "Deploy Dex apps to Vercel, Docker, Cloudflare, Netlify, Railway, and Render using config/deploy/ and dex deploy."
 ---
 
 # Deployment Platforms
 
-Deploy your Dex build to popular platforms.
+Dex supports six first-class deployment targets: **Vercel**, **Docker**, **Cloudflare**, **Netlify**, **Railway**, and **Render**.
 
-## Railway
+## Declarative Deploy Configuration
+
+Enable your target platforms in `config/deploy/index.ts`:
+
+```ts
+import { defineDeployConfig } from '@dex/core'
+
+export default defineDeployConfig({
+  docker: true,
+  vercel: true,
+})
+```
+
+Run `dex construct` to scaffold typed per-target override stubs in `config/deploy/<target>.ts` (or pass `--dry-run` to preview changes first).
+
+## Generating and Running Deployments
+
+Use `dex deploy <target>` to generate platform configuration files and build artifacts:
 
 ```bash
-# Install Railway CLI
-npm i -g @railway/cli
-
-# Login
-railway login
-
-# Deploy
-railway up
+dex deploy <vercel|docker|cloudflare|netlify|railway|render> [--dry-run] [--prod]
 ```
 
-## Render
+### Vercel
 
-1. Push code to GitHub
-2. Create new Web Service
-3. Set build command: `bun run build`
-4. Set start command: `cd build && ./server`
-5. Set `PORT` to 7990 in environment
+`dex deploy vercel` prepares a **Vercel Build Output API v3** bundle (`.vercel/output/`) with immutable `/assets/*` caching headers, subdomain rewrites, and a serverless API function.
 
-## Vercel
+- If the `vercel` CLI is installed, `dex deploy vercel` runs `vercel deploy --prebuilt` automatically (add `--prod` for production).
+- Pass `--dry-run` to generate `.vercel/output/` without invoking `vercel`.
 
-Dex produces a standard Node binary, compatible with Vercel:
+### Docker
 
-```json
-{
-  "buildCommand": "bun run build",
-  "outputDirectory": "build",
-  "publicDirectory": "build",
-  "installCommand": "bun install"
-}
-```
-
-## Docker
-
-```dockerfile
-FROM oven/bun:latest
-
-WORKDIR /app
-
-COPY package.json .
-COPY bun.lockb .
-
-RUN bun install
-
-COPY . .
-
-RUN bun run build
-
-EXPOSE 7990
-
-CMD ["./build/server"]
-```
-
-## Fly.io
+`dex deploy docker` generates a multi-stage `Dockerfile`, `docker-compose.yml`, `.dockerignore`, and `.env.example` tailored for the standalone `build/server` binary:
 
 ```bash
-fly launch
-
-# In fly.toml:
-# [env]
-# PORT = "7990"
-
-fly deploy
+dex deploy docker
+docker compose up --build -d
 ```
 
-## See Also
+### Railway and Render
 
-- [Production Build](./production-build) — Build process
-- [API-Only Deploy](../recipes/api-only-deploy) — Backend-only deployment
+`dex deploy railway` and `dex deploy render` prepare container and platform configuration files so you can deploy directly with `railway up` or a Render blueprint:
+
+- Build command: `dex build` (or `bun run build`)
+- Start command: `cd build && NODE_ENV=production ./server`
+
+### Netlify and Cloudflare
+
+`dex deploy netlify` and `dex deploy cloudflare` generate platform configuration for serving your static build output and routing rules, then print the exact provider CLI command (`netlify deploy --dir=build` or `wrangler deploy`) to publish.

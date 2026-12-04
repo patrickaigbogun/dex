@@ -195,7 +195,7 @@ describe('loadDexConfig error handling', () => {
 		const message = (caught as Error).message
 		expect(message).toContain(cfgPath)
 		expect(message).toContain('Verify the JSON syntax')
-		expect(message).toContain('https://dex.dev/docs/configuration')
+		expect(message).toContain('https://framework.dexx.systems/docs/configuration')
 	})
 
 	it('throws a descriptive Error with file path, root cause, fix hint, and docs link when TS config throws on import', async () => {
@@ -216,7 +216,7 @@ describe('loadDexConfig error handling', () => {
 		expect(message).toContain(cfgPath)
 		expect(message).toContain('broken config boom')
 		expect(message).toContain('Verify the file has valid syntax')
-		expect(message).toContain('https://dex.dev/docs/configuration')
+		expect(message).toContain('https://framework.dexx.systems/docs/configuration')
 	})
 
 	it('loads valid config and returns empty config when none exists', async () => {

@@ -1,52 +1,30 @@
 ---
 title: "Router"
+description: "File-based React 19 routing, dynamic segments, layouts, server loaders, head metadata, and client navigation."
 ---
 
 # Router
 
-`@dex/router` is Dex's file-based React router, route/layout code generator, and client runtime (`@dex/router/client`). In v0.2.6 it provides concurrent route transitions, built-in error boundaries, subdomain routing, SSG prerender context, expanded page metadata, and deterministic route precedence.
+Dex turns your `web/pages/` and `web/layouts/` directories into a type-safe, code-split React 19 application with smooth client navigation, automatic prefetching, server `loader()` functions, and subdomain support.
 
-## Topics
+## Reading Order
 
-- [Routing Rules](./routing-rules) — File-based routing patterns, ignore rules, and precedence
-- [Dynamic Routes](./dynamic-routes) — Capturing `[param]` and `[...catchAll]` URL segments
-- [Layouts](./layouts) — Global layouts, named layouts, `<Outlet />`, and page metadata
-- [Client Navigation](./client-navigation) — `<Link />`, `<FileRouter />`, `<RouterErrorBoundary />`, hooks, subdomain routing, and SSG context
-- [Reference](./reference) — Complete `@dex/router` and `@dex/router/client` API reference
-
-## How It Works
-
-1. **Generate** — `generateFsRoutes` and `generateLayouts` scan `web/pages/` and `web/layouts/` (ignoring `_`-prefixed entries and symbolic links) to emit `core/router/.generated/routes.ts`, `manifest.json`, and `layouts.ts`.
-2. **Prerender & Serve** — `dexPrerender` and `@dex/server` match static routes, provide `RouterContext` via `createStaticRouterState`, and serve prerendered HTML or SPA fallback.
-3. **Navigate** — `<FileRouter />` matches routes client-side, loads page and layout modules with error-evicting caches, commits updates inside React `useTransition`, and wraps views in `<RouterErrorBoundary />`.
+1. [Routing Rules](./routing-rules) — Route precedence, file conventions, and ignore rules.
+2. [Dynamic Routes](./dynamic-routes) — Capture `[param]` and `[...catchAll]` URL segments.
+3. [Layouts](./layouts) — Share UI across pages with global and named layouts, `<Outlet />`, and head metadata.
+4. [Client Navigation](./client-navigation) — Navigate with `<Link />`, `<Redirect />`, hooks, `useLoaderData()`, and `<Head />`.
+5. [Router API Reference](./reference) — Complete list of router components, hooks, and types.
 
 ## Quick Example
 
+```text
+web/
+├── layouts/
+│   ├── global.tsx         # Wraps every page
+│   └── dashboard.tsx      # Named layout for dashboard routes
+└── pages/
+    ├── index.tsx          # /
+    ├── about.tsx          # /about
+    ├── _components/       # Ignored by router (_ prefix)
+    └── users/[id].tsx     # /users/:id
 ```
-web/pages/
-├─ index.tsx               # /
-├─ about.tsx               # /about
-├─ _helpers/format.ts      # Ignored (_ prefix)
-└─ users/[id].tsx          # /users/:id
-```
-
-## CLI Commands
-
-```bash
-# Generate routes and layouts once
-bunx --bun dex-router generate
-
-# Watch pages and layouts during development
-bunx --bun dex-router watch
-
-# Start full dev environment (includes router watcher)
-bun run dev
-
-# Build for production (regenerates routes + SSG prerendering)
-bun run build
-```
-
-## See Also
-
-- [File-Based Routing](../../core-concepts/file-based-routing) — Core concept
-- [How Dex Works](../../getting-started/how-dex-works) — Mental model

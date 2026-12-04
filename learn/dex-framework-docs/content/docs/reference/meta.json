@@ -1,0 +1,11 @@
+{
+  "title": "Reference",
+  "pages": [
+    "index",
+    "cli-flags",
+    "config-schema",
+    "server-exports",
+    "dev-reference",
+    "file-conventions"
+  ]
+}

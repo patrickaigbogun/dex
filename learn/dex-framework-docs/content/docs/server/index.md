@@ -1,63 +1,61 @@
 ---
 title: "Server"
+description: "Configure your Dex Elysia server for static assets, rendering modes, security, compression, and logging."
 ---
 
 # Server
 
-`@dex/server` provides Elysia plugins and runtime utilities for static asset delivery, SSG-aware SPA fallback, subdomain canonical redirects, server-side `<head>` and Google Fonts injection, dev live-reload, logging, public env extraction, and port discovery.
+Dex runs on a unified Elysia HTTP server across development and production. It serves your `routes/api/` endpoints, handles `ssr`, `isr`, `ppr`, `ssg`, and `spa` page rendering, serves cache-busted static assets, and includes production-ready security and observability out of the box.
 
-## Topics
+## Reading Order
 
-- [Serving Assets](./serving-assets) — Static file serving at `/assets/*`
-- [SPA Fallback](./spa-fallback) — Request pipeline, SSG lookup, subdomains, `<head>` metadata, and fonts
-- [Dev Reload](./dev-reload) — SSE live reload in development
-- [Logging](./logging) — Request logging with `dexPrettyLogger`
-- [Production](./production) — Standalone binary, Google Fonts `@theme`, `getPublicEnvDefines`, and port helpers
+1. [Serving Assets](./serving-assets) — Serve `/assets/*` with proper caching headers in development and production.
+2. [SPA Fallback](./spa-fallback) — Understand how frontend routes, pre-rendered HTML, subdomains, and Google Fonts are served.
+3. [Dev Reload](./dev-reload) — Live browser reload and console forwarding in development.
+4. [Logging](./logging) — Structured application logging, request IDs, console/fetch capture, and rotating `logs/dex.log` files.
+5. [Production Server](./production) — CSRF protection, Zstd/Gzip compression, API-only mode, and running `build/server`.
 
-## Quick Start
+## Server Configuration Overview
 
-```bash
-# Dev server
-bun run dev
-
-# Production build (outputs standalone build/server binary + assets + SSG HTML)
-bun run build
-
-# Run production server
-cd build
-./server
-```
-
-## Google Fonts & Variable Fonts
-
-Configure Google Fonts once in `dex.config.ts`:
+Configure server behavior in `config/core/server.ts`:
 
 ```ts
-// dex.config.ts
-export default {
-  mode: 'spa',
-  renderStrategy: 'ssg',
+import { defineServerConfig } from '@dex/core'
+
+export default defineServerConfig({
+  port: 7990,
+  trustProxy: false,
+  allowedHosts: ['example.com'],
+  subdomains: {
+    docs: '/docs',
+  },
   fonts: {
     sans: 'Inter',
-    mono: { family: 'JetBrains Mono', weights: '100..800' },
   },
-}
+  compression: true,
+  csrf: true,
+  logging: true,
+})
 ```
 
-Both `dexSpaFallback` (at request time) and `dexPrerender` (at build time) automatically read `fonts` from `dex.config.ts` and inject `<link rel="preconnect">`, the Google Fonts CSS2 `<link rel="stylesheet">`, CSS custom properties (`--font-sans`, `--font-mono`), and `.font-sans` / `.font-mono` utility classes into `<head>`. `@dex/server` also exports `buildGoogleFontsUrl`, `injectGoogleFonts`, `generateFontThemeCss`, `DexFontSpec`, and `DexFontsConfig` for custom pipelines and Tailwind v4 `@theme` generation.
+## Elysia Route Macros and Web Handlers
 
-## Key Features
+`@dex/core` exports `dexMacros()` and `mountWebHandler()` so you can add HTTP cache headers declaratively or mount standard Fetch handlers inside `routes/api/`:
 
-| Feature | API | Purpose |
-|---|---|---|
-| Asset Serving | `dexAssetsRoute` | Static files and ESM chunks from `/assets/*` with traversal protection |
-| SPA & SSG Fallback | `dexSpaFallback` | Serves prerendered SSG HTML or `index.html`, handles 308 subdomain redirects, injects `<head>` & fonts |
-| Dev Reload | `dexDevReloadRouter` | SSE reload stream at `/__dev/reload` in development |
-| Request Logging | `dexPrettyLogger` | Colorized TTY / plain production HTTP & error logs |
-| Google Fonts | `injectGoogleFonts`, `buildGoogleFontsUrl`, `generateFontThemeCss` | Variable & static Google Fonts injection and Tailwind v4 `@theme` CSS |
-| Public Env & Ports | `getPublicEnvDefines`, `findAvailablePort`, `isPortAvailable` | Safe client env `--define` flags and dynamic port binding up to `65535` |
+```ts
+import { Elysia } from 'elysia'
+import { dexMacros, mountWebHandler } from '@dex/core'
 
-## See Also
+export const publicRoutes = new Elysia()
+  .use(dexMacros())
+  .get(
+    '/catalog',
+    () => ({ items: ['Starter', 'Pro'] }),
+    { cache: { maxAge: 60, swr: 300 } }
+  )
 
-- [Build Process](../../core-concepts/build-process) — How builds work
-- [Production Deployment](../deployment/production-build) — Deploying your app
+// Mount any standard (req: Request) => Response handler
+mountWebHandler(publicRoutes, '/webhook', async (req) => {
+  return Response.json({ ok: true })
+})
+```

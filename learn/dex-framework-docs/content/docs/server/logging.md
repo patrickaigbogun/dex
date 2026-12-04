@@ -1,67 +1,86 @@
 ---
 title: "Logging"
+description: "Use structured logging with request correlation IDs, rotating logs/dex.log files, and console or fetch capture."
 ---
 
 # Logging
 
-Request logging and dev process output in Dex.
+Dex provides built-in structured logging across development and production, writing to stdout and rotating `logs/dex.log` files with zero external dependencies.
 
-## Pretty Logger
+## Enabling Server Logging
 
-`@dex/server` provides `dexPrettyLogger()` as an Elysia plugin to format incoming HTTP requests and unhandled errors.
+Enable logging in `config/core/server.ts`:
 
 ```ts
-import { dexPrettyLogger } from '@dex/server'
+import { defineServerConfig } from '@dex/core'
 
-app.use(
-  dexPrettyLogger({
-    ignore: (pathname) => pathname === '/__dev/reload',
-    includeQuery: false,
-  })
+export default defineServerConfig({
+  logging: {
+    level: 'info',        // 'debug' | 'info' | 'warn' | 'error'
+    format: 'pretty',     // defaults to 'pretty' in dev, 'json' in production
+    file: true,           // writes to logs/dex.log
+    dir: 'logs',          // custom directory (default: 'logs')
+    maxSizeBytes: 10 * 1024 * 1024, // rotate at 10 MB
+    maxFiles: 7,          // keep 7 rotated files
+    captureConsole: true, // mirror console.log/warn/error into logs/dex.log
+    logFetch: true,       // log outgoing fetch() calls with stripped query params
+  },
+})
+```
+
+You can also pass `logging: true` to enable file logging and request correlation with defaults. New projects automatically add `logs/` to `.gitignore`.
+
+## Using `logger` in Your Code
+
+Import `logger` from `@dex/core` (or `@dex/server`) anywhere in your API routes, adapters, or server loaders:
+
+```ts
+import { logger } from '@dex/core'
+
+logger.info('Order created', { orderId: 'ord_123', totalCents: 4900 })
+logger.warn('Retrying webhook delivery', { attempt: 2 })
+logger.error('Payment failed', new Error('Gateway timeout'))
+```
+
+Create scoped child loggers that automatically attach shared metadata to every log line:
+
+```ts
+const billingLog = logger.child({ module: 'billing' })
+billingLog.info('Invoice finalized', { invoiceId: 'inv_456' })
+```
+
+When `server.logging` is enabled, the shared `logger` singleton automatically writes to `logs/dex.log` in addition to stdout.
+
+## Request Correlation (`x-request-id`)
+
+When logging is enabled, every incoming HTTP request gets an `x-request-id` header (reusing a valid incoming `x-request-id` header or generating a UUID) and a request-scoped `log` instance on Elysia's route context:
+
+```ts
+// routes/api/orders.ts
+import { Elysia } from 'elysia'
+
+export const orderRoutes = new Elysia({ prefix: '/orders' }).post(
+  '/',
+  ({ log, requestId }) => {
+    log.info('Processing order', { requestId })
+    return { ok: true, requestId }
+  }
 )
 ```
 
-### Log Format
+Validation errors logged by the request plugin redact raw request payloads automatically so sensitive body fields are not written to log files.
 
-Requests are measured with `performance.now()` (tracked per request in a `WeakMap`) and logged upon response completion:
+## Console and Outgoing Fetch Capture
 
-```
-[timestamp] METHOD /path status durationMs
-```
+- **`captureConsole: true`** mirrors `console.log`, `console.info`, `console.warn`, and `console.error` into `logs/dex.log` without duplicating terminal output.
+- **`logFetch: true`** logs outgoing `fetch()` method, `origin + pathname`, HTTP status, and duration in milliseconds while stripping query strings and credentials from logged URLs.
 
-When TTY colors are active in development, the level (`INFO` / `ERROR`) is included with ANSI color codes:
+You can also wire these helpers manually on custom servers using `createLogger`, `dexLoggerPlugin`, `installConsoleCapture`, and `installFetchLogging` from `@dex/core` or `@dex/server`.
 
-```
-[2026-11-24T12:00:00.000Z] INFO GET / 200 12.3ms
-[2026-11-24T12:00:00.120Z] INFO GET /about 200 8.1ms
-[2026-11-24T12:00:00.450Z] INFO GET /api/users 304 4.0ms
-```
+## Environment Variable Override
 
-When an unhandled error occurs, `dexPrettyLogger` logs the error status and prints the error object/stack trace to `stderr`:
+Set `DEX_LOG_LEVEL` (`debug`, `info`, `warn`, or `error`) at runtime to adjust verbosity without rebuilding.
 
-```
-[2026-11-24T12:00:01.000Z] ERROR POST /api/submit 500
-Error: Database connection failed
-    at ...
-```
+## Next
 
-### Colors and Formatting
-
-- **Development (TTY):** Timestamp is dimmed, levels (`INFO` in cyan, `ERROR` in red) and status codes (2xx/3xx green, 4xx yellow, 5xx red) are colorized.
-- **Production / Non-TTY:** ANSI colors are disabled automatically when `NODE_ENV === 'production'`, `NO_COLOR` is set, or `process.stdout.isTTY` is falsy.
-
-### Options
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `ignore` | `(pathname: string) => boolean` | `undefined` | Predicate to skip both response and error logging for matching routes (e.g. `/__dev/reload`). |
-| `includeQuery` | `boolean` | `false` | When `true`, appends `?query` search parameters to the logged pathname. |
-
-## Dev Process Logs
-
-During development, `spawnGroup` in `@dex/dev` prefixes output from each concurrent watcher (`[routes:watch]`, `[styles:watch]`, `[client:watch]`, `[server:dev]`). Set `DEX_DEV_RAW=1` to bypass line prefixing and inherit raw stdio directly.
-
-## See Also
-
-- [Server Exports](../reference/server-exports) — Server helpers API
-- [Production Server](./production) — Production setup
+Read [Production Server](./production) to configure CSRF protection, response compression, fonts, and production execution.

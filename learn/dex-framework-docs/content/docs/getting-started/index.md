@@ -1,26 +1,25 @@
 ---
 title: "Getting Started"
+description: "Install the Dex CLI, verify Bun, and create your first full-stack Dex application."
 ---
 
-# Getting Started with Dex
+# Getting Started
 
-Welcome! Dex is a composable, Bun-first full-stack framework featuring a **Native Go CLI (`dex`)** (<8 MB binary, <5ms startup), file-based React routing, Elysia server helpers, SSG prerendering, and a typed OpenAPI route-tree client (`@dex/pie`).
-
-## What You'll Learn
-
-- What Dex is and how its composable packages fit together
-- How to install the native Go CLI and scaffold your first app
-- How to develop locally, generate typed API clients, and build a standalone Bun server executable
+This section walks you from a fresh machine to a running Dex application in a few minutes.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) installed (`bun --version`) for running the app runtime, bundler, and tests
+Dex runs on [Bun](https://bun.sh). Make sure Bun is installed before creating a project:
 
-## Installation
+```bash
+bun --version
+```
 
-Install the native Go `dex` CLI on your system:
+## Install the Dex CLI
 
-### Linux / macOS
+The `dex` CLI handles scaffolding, development servers, production builds, adapter setup, database migrations, and deployments.
+
+### Linux and macOS
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
@@ -32,31 +31,26 @@ curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.
 irm https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.ps1 | iex
 ```
 
-The installer places versioned binaries under `~/.dex/versions/<version>/dex`, links the active shim at `~/.dex/bin/dex`, and keeps `~/.local/bin/dex` linked when present. To update or switch CLI versions at any time:
+Verify the installation:
 
 ```bash
-dex update
-dex versions
-dex use v0.2.6
+dex --version
 ```
 
-## Quick Start
+## Create a Project
+
+Scaffold a new application and start the development server:
 
 ```bash
-# Scaffold a new Dex project
 dex scaffold my-app
-
-# Enter the project directory
 cd my-app
-
-# Start the dev server
 dex start
 ```
 
-Your app will be running at `http://localhost:7990`.
+Open `http://localhost:7990` in your browser to see your app running.
 
-## Next Steps
+## Reading Order
 
-1. [What is Dex?](./what-is-dex) — Understand the philosophy and 5-pillar architecture
-2. [Your First App](./your-first-app) — Step-by-step tutorial building a real app
-3. [How Dex Works](./how-dex-works) — Mental model for routing, layouts, SSG, and builds
+1. [What is Dex?](./what-is-dex) — What Dex gives you and when to use it.
+2. [Your First App](./your-first-app) — Add pages, layouts, data loaders, and API endpoints step by step.
+3. [How Dex Works](./how-dex-works) — Understand how your project folders, configs, and builds fit together.

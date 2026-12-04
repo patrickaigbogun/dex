@@ -1,51 +1,51 @@
 ---
 title: "Production Build"
+description: "Compile production assets, static HTML, PPR shells, and the standalone server binary with dex build."
 ---
 
 # Production Build
 
-Create a production-ready build of your Dex app.
-
-## Build
+Run `dex build` (or `bun run build`) to compile a production-ready build into `build/`.
 
 ```bash
 dex build
-# or
-bun run build
 ```
 
-This executes:
-1. `core/bootstrap/build.ts` via `dexBuild`
-2. Route generation (`dex-router generate`)
-3. Client bundling with ESM code-splitting (`build/assets/chunks/[name]-[hash].js`) and `?v=<hash>` cache-busting
-4. Server binary compilation (`core/runtime/server/prod.ts` → `build/server`)
-5. SSG prerendering (`dexPrerender`) and asset copying
+## What Gets Built
 
-## Output Layout
-
-```
+```text
 build/
-├─ server               # Compiled executable server binary
-├─ index.html           # SPA entry point
-├─ __ssg/               # Pre-rendered static pages
-├─ assets/              # Static assets and ESM chunks
-│  ├─ client.js
-│  ├─ styles.css
-│  └─ chunks/           # Code-split ESM chunks ([name]-[hash].js)
-└─ core/
-   └─ router/.generated/
-      ├─ routes.ts
-      └─ layouts.ts
+├── server                 # Standalone compiled Bun server executable
+├── index.html             # SPA shell with cache-busted asset URLs (?v=<hash>)
+├── __ssg/                 # Pre-rendered SSG route HTML
+├── __ppr/                 # Pre-rendered PPR shells and resume state
+├── <route>/index.html     # Static route HTML copied at the build root
+└── assets/
+    ├── client.js          # Client entry bundle
+    ├── chunks/          # Code-split ESM route chunks
+    └── styles.css       # Minified Tailwind CSS bundle
 ```
 
-## Run Locally
+## Running the Build
+
+Start the production server with the CLI:
+
+```bash
+dex start -p
+```
+
+Or execute the compiled binary directly on any compatible Linux, macOS, or Windows host without installing Bun globally:
 
 ```bash
 cd build
-PORT=7990 ./server
+NODE_ENV=production PORT=7990 ./server
 ```
 
-## See Also
+## Public vs Server Environment Variables
 
-- [Production Server](../server/production) — Running in prod
-- [Platforms](./platforms) — Deploying to specific platforms
+- Variables prefixed with `PUBLIC_`, `NEXT_PUBLIC_`, or `VITE_` are inlined into browser bundles during `dex build`.
+- All other environment variables (such as `DATABASE_URL`, `BETTER_AUTH_SECRET`, `REDIS_URL`, and `S3_SECRET_ACCESS_KEY`) remain strictly server-side and are read at runtime.
+
+## Next
+
+Choose your hosting target in [Platforms](./platforms).

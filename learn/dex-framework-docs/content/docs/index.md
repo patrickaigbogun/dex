@@ -1,51 +1,31 @@
 ---
 title: "Dex Documentation"
+description: "Build full-stack React and Bun applications with file-based routing, typed APIs, adapters, and single-binary deployment."
 ---
 
 # Dex Documentation
 
-Welcome to the Dex documentation. Dex is a composable, Bun-first full-stack framework powered by a **Native Go CLI (`dex`)** (<8 MB binary, <5ms startup), file-based React routing, Elysia server primitives, and a typed OpenAPI route-tree client.
+Welcome to the official documentation for **Dex**, a Bun-first full-stack React framework built for clarity and speed. Create pages with React 19, write backend endpoints with Elysia, connect databases and auth through modular adapters, and ship everything as a standalone production server.
 
-## Getting Started
+## Follow the Linear Path
 
-- [Getting Started](./getting-started/) — Install the native Go CLI and start quickly
-- [What is Dex?](./getting-started/what-is-dex) — Understand the framework and architecture
-- [Your First App](./getting-started/your-first-app) — Build your first app step by step
-- [How Dex Works](./getting-started/how-dex-works) — Mental model for routing, layouts, SSG, and builds
+If you are new to Dex, read the sections in order:
 
-## Core Concepts
+1. **[Getting Started](./getting-started/)** — Install the `dex` CLI, scaffold a project, and understand the Dex workflow.
+2. **[Core Concepts](./core-concepts/)** — Learn file-based routing, layouts, rendering strategies, configuration, and builds.
+3. **[Router](./router/)** — Master dynamic routes, nested layouts, `<Head />`, `loader()` functions, and client navigation.
+4. **[Server](./server/)** — Configure security, compression, request logging, and production server behavior.
+5. **[Adapters](./adapters/)** — Wire up Drizzle ORM, Better Auth, object and local storage, email, Redis cache, and BullMQ queues.
+6. **[CLI](./cli/)** — Scaffold apps, construct adapters, manage database schemas, and switch CLI versions.
+7. **[Deployment](./deployment/)** — Compile your production build and deploy to Vercel, Docker, Cloudflare, Netlify, Railway, or Render.
 
-- [File-Based Routing](./core-concepts/file-based-routing) — Pages map to routes
-- [Pages and Layouts](./core-concepts/pages-and-layouts) — Layout composition and head metadata
-- [Configuration](./core-concepts/configuration) — Customize paths, subdomains, fonts, and API codegen
-- [Build Process](./core-concepts/build-process) — ESM code splitting, SSG prerendering, and standalone Bun server executable
-- [Dev vs Production](./core-concepts/dev-vs-prod) — Development and production runtime differences
+## Jump by Topic
 
-## Guides
+- **Typed API Client**: [Pie](./pie/) — Generate a type-safe HTTP client from any OpenAPI 3.x spec or Elysia API.
+- **Development Workflow**: [Development](./dev/) — How live reload, browser console forwarding, and watchers work.
+- **Common Patterns**: [Recipes](./recipes/) — Monorepos, custom folder layouts, API-only mode, static sites, and environment variables.
+- **Quick Lookups**: [Reference](./reference/) and [Troubleshooting](./troubleshooting/).
 
-- [Router](./router/) — File-based routing, concurrent transitions, prefetching, and subdomain mounting
-- [Server](./server/) — Serving assets, SSG-aware SPA fallback, Google Fonts, and dev reload
-- [Pie (API Client)](./pie/) — Typed route-tree HTTP client and JSON/YAML OpenAPI code generator
-- [Development](./dev/) — Parallel dev watcher and build helpers
+## Read Docs in Your Terminal
 
-## Recipes
-
-- [Custom Structure](./recipes/custom-structure) — Custom folder layout
-- [Monorepo Setup](./recipes/monorepo) — Use Dex in a monorepo
-- [API-Only Deploy](./recipes/api-only-deploy) — Backend-only mode with `DEX_API_ONLY=1`
-- [Static Generation](./recipes/static-generation) — SSG prerendering and metadata injection
-- [Environment Config](./recipes/environment-config) — Client-safe public environment variables
-
-## Reference
-
-- [CLI Flags](./reference/cli-flags) — Command-line options
-- [Config Schema](./reference/config-schema) — Configuration reference
-- [Server Exports](./reference/server-exports) — `@dex/server` API surface
-- [Dev API Reference](./reference/dev-reference) — `@dex/dev` helpers
-- [File Conventions](./reference/file-conventions) — Naming rules
-
-## Full Documentation
-
-- [CLI](./cli/) — Scaffolding, syncing, template diffing, and multi-version management
-- [Deployment](./deployment/) — Production builds and deployment targets
-- [Troubleshooting](./troubleshooting/) — Common issues and fixes
+Use `dex saviour` from your terminal to browse version-matched documentation offline and jump straight to pages on `https://framework.dexx.systems/docs`.

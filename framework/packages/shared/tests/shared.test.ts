@@ -98,7 +98,7 @@ describe('@dex/shared env helpers', () => {
 
 describe('@dex/shared error helpers', () => {
 	it('exports DEX_DOCS_BASE_URL', () => {
-		expect(DEX_DOCS_BASE_URL).toBe('https://dex.dev/docs');
+		expect(DEX_DOCS_BASE_URL).toBe('https://framework.dexx.systems/docs');
 	});
 
 	it('formatDexError formats message, Fix, Docs, and preserves cause', () => {
@@ -114,13 +114,13 @@ describe('@dex/shared error helpers', () => {
 		expect(err.cause).toBe(rootCause);
 		expect(err.message).toContain('Could not read config');
 		expect(err.message).toContain('Fix: Create dex.config.ts');
-		expect(err.message).toContain('Docs: https://dex.dev/docs/configuration');
+		expect(err.message).toContain('Docs: https://framework.dexx.systems/docs/configuration');
 
 		const leadingSlash = formatDexError({
 			message: 'Broken route',
 			docsPath: '/routing',
 		});
-		expect(leadingSlash.message).toContain('Docs: https://dex.dev/docs/routing');
+		expect(leadingSlash.message).toContain('Docs: https://framework.dexx.systems/docs/routing');
 		expect(leadingSlash.message).not.toContain('Fix:');
 	});
 
@@ -227,7 +227,7 @@ describe('@dex/shared loadConfigFile', () => {
 		expect(error.message).toContain('[dex-core]');
 		expect(error.message).toContain(cfgPath);
 		expect(error.message).toContain('Fix:');
-		expect(error.message).toContain('Docs: https://dex.dev/docs/configuration');
+		expect(error.message).toContain('Docs: https://framework.dexx.systems/docs/configuration');
 		expect(error.cause).toBeDefined();
 	});
 
@@ -252,7 +252,7 @@ describe('@dex/shared loadConfigFile', () => {
 		expect(error.message).toContain(cfgPath);
 		expect(error.message).toContain('boom in config');
 		expect(error.message).toContain('Fix:');
-		expect(error.message).toContain('Docs: https://dex.dev/docs/configuration');
+		expect(error.message).toContain('Docs: https://framework.dexx.systems/docs/configuration');
 		expect(error.cause).toBeInstanceOf(Error);
 	});
 });
@@ -274,7 +274,7 @@ describe('@dex/shared safety helpers', () => {
 		expect(hasUnsafeUrlScheme('\x01\\/evil.com')).toBe(true);
 		expect(hasUnsafeUrlScheme('  /\\evil.com')).toBe(true);
 
-		expect(hasUnsafeUrlScheme('https://dex.dev/docs')).toBe(false);
+		expect(hasUnsafeUrlScheme('https://framework.dexx.systems/docs')).toBe(false);
 		expect(hasUnsafeUrlScheme('http://localhost:3000/api')).toBe(false);
 		expect(hasUnsafeUrlScheme('/safe/path')).toBe(false);
 		expect(hasUnsafeUrlScheme('relative/path')).toBe(false);
@@ -282,7 +282,7 @@ describe('@dex/shared safety helpers', () => {
 	});
 
 	it('isSafeHttpUrl allows relative paths and http/https URLs while rejecting unsafe URLs', () => {
-		expect(isSafeHttpUrl('https://dex.dev/docs')).toBe(true);
+		expect(isSafeHttpUrl('https://framework.dexx.systems/docs')).toBe(true);
 		expect(isSafeHttpUrl('http://localhost:3000/test?a=1#b')).toBe(true);
 		expect(isSafeHttpUrl('/dashboard')).toBe(true);
 		expect(isSafeHttpUrl('docs/getting-started')).toBe(true);

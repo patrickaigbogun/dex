@@ -1,22 +1,23 @@
 ---
 title: "Deployment"
+description: "Build and deploy Dex applications as standalone server binaries or via platform adapters."
 ---
 
 # Deployment
 
-Deploy your Dex app to production.
+Dex supports both self-hosted single-binary deployments and managed platforms through `config/deploy/` and `dex deploy`.
 
-## Topics
+## Reading Order
 
-- [Production Build](./production-build) — Build and deploy process
-- [Platforms](./platforms) — Deploy to specific platforms
+1. [Production Build](./production-build) — What `dex build` produces and how to run `build/server`.
+2. [Platforms](./platforms) — Configure and deploy to Vercel, Docker, Cloudflare, Netlify, Railway, and Render.
 
-## Quick Deploy
+## Quick Start
 
 ```bash
-# Build
-bun run build
+# 1. Build production assets and standalone server binary
+dex build
 
-# Deploy build/ directory to your platform
-# See Platforms for specific instructions
+# 2. Or prepare a platform deployment target
+dex deploy docker
 ```

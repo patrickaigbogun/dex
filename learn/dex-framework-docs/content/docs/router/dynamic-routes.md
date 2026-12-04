@@ -1,103 +1,91 @@
 ---
 title: "Dynamic Routes"
+description: "Capture single URL parameters and catch-all path segments in Dex pages and server loaders."
 ---
 
 # Dynamic Routes
 
-Use `[param]` and `[...param]` syntax to create dynamic routes that capture URL segments.
+Use bracket syntax in filenames or folders under `web/pages/` to match dynamic URL segments.
 
-## Basic Dynamic Route
+## Single Dynamic Segment
 
-Create `web/pages/users/[id].tsx`:
+Create `web/pages/users/[id].tsx` to match `/users/:id`:
 
 ```tsx
+// web/pages/users/[id].tsx
 import { useParams } from '@dex/router/client'
 
-export default function User() {
+export default function UserProfile() {
   const { id } = useParams<{ id: string }>()
 
-  return <h1>User: {id}</h1>
+  return <h1>User ID: {id}</h1>
 }
 ```
 
-| URL | Params |
-|-----|--------|
+| Request URL | `useParams()` Value |
+|---|---|
 | `/users/123` | `{ id: '123' }` |
 | `/users/jane.doe` | `{ id: 'jane.doe' }` |
 | `/users/hello%20world` | `{ id: 'hello world' }` |
 
-Matched segments are automatically decoded with `decodeURIComponent` (falling back to the raw segment if percent-encoding is malformed).
+Percent-encoded URL segments are automatically decoded.
 
-## Multiple Parameters
+## Nested Dynamic Segments
 
-Create `web/pages/posts/[year]/[month]/[slug].tsx`:
+You can combine static and dynamic segments in folders:
 
-```tsx
-import { useParams } from '@dex/router/client'
-
-export default function Post() {
-  const { year, month, slug } = useParams<{
-    year: string
-    month: string
-    slug: string
-  }>()
-
-  return (
-    <article>
-      <h1>{slug}</h1>
-      <p>Published: {month}/{year}</p>
-    </article>
-  )
-}
+```text
+web/pages/orgs/[orgId]/projects/[projectId].tsx
 ```
 
-| URL | Params |
-|-----|--------|
-| `/posts/2026/01/hello` | `{ year: '2026', month: '01', slug: 'hello' }` |
+Matches `/orgs/acme/projects/web` with:
 
-## Type Safety
-
-Params are returned as `string` for `[param]` segments and `string[]` for `[...param]` catch-all segments. Parse numeric IDs as needed:
-
-```tsx
-const { id } = useParams<{ id: string }>()
-const userId = Number.parseInt(id, 10)
+```ts
+const { orgId, projectId } = useParams<{ orgId: string; projectId: string }>()
 ```
 
 ## Catch-All Routes
 
-Use `[...param]` to capture zero or more trailing segments as an array of strings:
+Use `[...param]` to match one or more remaining path segments as an array of strings:
 
 ```tsx
-// web/pages/blog/[...slug].tsx
+// web/pages/docs/[...slug].tsx
 import { useParams } from '@dex/router/client'
 
-export default function BlogCatchAll() {
+export default function DocsCatchAll() {
   const { slug } = useParams<{ slug: string[] }>()
 
-  if (!slug || slug.length === 0) return <h1>All Posts</h1>
-
-  return <h1>Post: {slug.join('/')}</h1>
+  return <p>Path segments: {slug.join(' / ')}</p>
 }
 ```
 
-| URL | Params |
-|-----|--------|
-| `/blog` | `{ slug: [] }` |
-| `/blog/2026/release` | `{ slug: ['2026', 'release'] }` |
+| Request URL | `useParams()` Value |
+|---|---|
+| `/docs/intro` | `{ slug: ['intro'] }` |
+| `/docs/adapters/database` | `{ slug: ['adapters', 'database'] }` |
 
-## Precedence & Static Overrides
+## Using Params in Server Loaders
 
-Static routes always take priority over dynamic routes at the same segment position (`Static = 3 > Param = 2 > Catch-All = 1`). For example, `web/pages/users/settings.tsx` always matches `/users/settings` ahead of `web/pages/users/[id].tsx`.
+Dynamic parameters are also passed to `loader({ params })` on the server:
 
-## Dynamic Routes and SSG
+```tsx
+import type { LoaderContext } from '@dex/router'
+import { useLoaderData } from '@dex/router/client'
 
-During `dexPrerender`, only routes where every segment has `kind: 'static'` are prerendered at build time. Dynamic `[param]` and `[...param]` routes fall back to SPA rendering via `dexSpaFallback` and hydrate smoothly on the client.
+export async function loader({ params }: LoaderContext) {
+  return { userId: params.id }
+}
 
-If you render a dynamic component manually during SSR/SSG with `renderToString`, wrap it in `<RouterContext.Provider value={createStaticRouterState('/users/123', { id: '123' })}>` so `useParams()` resolves cleanly.
+export default function UserPage() {
+  const { userId } = useLoaderData<{ userId: string }>()
+  return <h1>User {userId}</h1>
+}
+```
 
-## See Also
+## Route Precedence
 
-- [Routing Rules](./routing-rules) — Route patterns and precedence scoring
-- [Layouts](./layouts) — Layout composition and metadata
-- [Client Navigation](./client-navigation) — Navigation hooks and SSG context
+Static routes always take priority over dynamic `[param]` routes, which take priority over catch-all `[...slug]` routes. For example, `/users/new` matches `web/pages/users/new.tsx` before `web/pages/users/[id].tsx`.
+
+## Next
+
+Learn how to link between routes, prefetch data, and handle navigation state in [Client Navigation](./client-navigation).

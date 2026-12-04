@@ -10,12 +10,13 @@ import (
 	"github.com/patrickaigbogun/dex/cli/internal/core"
 	"github.com/patrickaigbogun/dex/cli/internal/pie"
 	"github.com/patrickaigbogun/dex/cli/internal/runner"
+	"github.com/patrickaigbogun/dex/cli/internal/saviour"
 	"github.com/patrickaigbogun/dex/cli/internal/scaffold"
 	"github.com/patrickaigbogun/dex/cli/internal/version"
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.6.8"
+var Version = "0.6.9"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -36,6 +37,7 @@ Usage:
   dex deploy <vercel|netlify|cloudflare|railway|render|docker> [--dry-run] [--prod]
   dex start [-p]
   dex pie generate [spec-url-or-file] [--out <path>] [--prefix <prefix>]
+  dex saviour [topic|--<topic>|--update|--helpme]
 
 Update options:
   [version]                  Target version/tag (default: latest release)
@@ -100,6 +102,11 @@ Start options:
 Deploy options:
   --dry-run                  Prepare deployment artifacts without invoking provider CLI
   --prod                     Deploy to production (passed through to provider CLI)
+
+Saviour options:
+  [topic] | --<topic>        Show embedded/cached documentation for a topic or alias
+  --helpme                   List all available documentation topics
+  --update                   Refresh cached docs from https://framework.dexx.systems/docs/cli
 
 Tag options:
   patch                      Bump SemVer patch (e.g. v0.1.44 -> v0.1.45)
@@ -233,6 +240,19 @@ Subcommands:
 `)
 }
 
+func subcommandArgs(argv []string, cmd string) []string {
+	out := make([]string, 0, len(argv))
+	removed := false
+	for _, a := range argv {
+		if !removed && a == cmd {
+			removed = true
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 func dbPassthroughArgs(argv []string, sub string) []string {
 	dbIdx := -1
 	for i, a := range argv {
@@ -306,7 +326,7 @@ func run(argv []string) error {
 	}
 
 	if cmd == "" || cmd == "-h" || cmd == "--help" || cmd == "help" || args.HasFlag("h", "help") {
-		if cmd != "sync" && cmd != "install" && cmd != "construct" && cmd != "db" {
+		if cmd != "sync" && cmd != "install" && cmd != "construct" && cmd != "db" && cmd != "saviour" {
 			printUsage(os.Stdout)
 			return nil
 		}
@@ -447,6 +467,9 @@ func run(argv []string) error {
 		}
 		printUsage(os.Stderr)
 		return fmt.Errorf("unknown pie subcommand: %s", sub)
+
+	case "saviour":
+		return saviour.CmdSaviour(subcommandArgs(argv, "saviour"), Version)
 
 	default:
 		printUsage(os.Stderr)

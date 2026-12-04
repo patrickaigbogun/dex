@@ -1,189 +1,147 @@
 ---
 title: "Your First App"
+description: "Step-by-step tutorial to create a Dex app with pages, layouts, server loaders, and an API route."
 ---
 
-# Your First Dex App
+# Your First App
 
-In this tutorial, you'll build a simple blog with Dex. You'll learn how pages, layouts, dynamic routes, API routes, and production builds work together.
+In this guide, you will scaffold a Dex project, add a new page with a server data loader, create a shared layout, and add an API route.
 
-## Prerequisites
-
-- [Bun](https://bun.sh) installed (check with `bun --version`)
-- The **Native Go CLI (`dex`)** installed (check with `dex --version`)
-- A code editor (VS Code recommended)
-
-## Step 1: Create the Project
-
-Scaffold a new Dex application with `dex scaffold`:
+## 1. Scaffold the Project
 
 ```bash
-# Scaffold a new Dex project
-dex scaffold my-blog
-
-# Enter the project directory
-cd my-blog
+dex scaffold hello-dex
+cd hello-dex
 ```
 
-The CLI downloads the template and framework packages (`router`, `server`, `dev`, `pie`) into `packages/`, creates `.dex/metadata.json`, and installs dependencies with `bun install`:
-
-```text
-my-blog/
-├─ .dex/
-│  └─ metadata.json               # Template metadata & version tracking
-├─ dex.config.ts                  # Framework configuration
-├─ package.json                   # Dependencies and scripts
-├─ tsconfig.json                  # TypeScript configuration
-├─ packages/                      # Framework packages (router, server, dev, pie)
-├─ core/
-│  ├─ api/generated.ts            # Generated @dex/pie OpenAPI types & client factory
-│  ├─ bootstrap/                  # dev.ts, build.ts, scripts.ts, web.tsx
-│  ├─ router/.generated/          # Auto-generated routes.ts, layouts.ts, manifest.json
-│  └─ runtime/
-│     ├─ app/index.ts             # Dev Elysia server
-│     └─ server/prod.ts           # Production server source
-├─ lib/
-│  └─ api.ts                      # Configured @dex/pie client
-├─ routes/
-│  └─ api/                        # Elysia API route handlers
-└─ web/
-   ├─ pages/                      # Your React route pages
-   ├─ layouts/                    # Shared & named layouts
-   ├─ public/                     # Static index.html and dev assets
-   └─ styles/                     # Tailwind CSS v4 entrypoint (index.css)
-```
-
-## Step 2: Start the Dev Server
-
-Start the development server with `dex start` (which executes `core/bootstrap/dev.ts`):
+Start the development server:
 
 ```bash
 dex start
 ```
 
-You should see output from the parallel dev tasks (`routes:watch`, `styles:watch`, `client:watch`, `server:dev`) and:
+Visit `http://localhost:7990`. Whenever you edit a page, layout, stylesheet, or config file, your browser reloads automatically.
 
-```text
-Dex starter running at localhost:7990
-```
-
-Open your browser to `http://localhost:7990` to see the welcome page.
-
-## Step 3: Edit the Homepage
-
-Open `web/pages/index.tsx` in your editor:
-
-```tsx
-export default function Home() {
-  return (
-    <div>
-      <h1>Welcome to My Blog</h1>
-      <p>A simple blog built with Dex.</p>
-    </div>
-  )
-}
-
-export const metadata = {
-  title: 'My Blog - Home',
-  description: 'A simple blog built with Dex.',
-}
-```
-
-Save the file. The client watcher rebuilds `web/public/assets/client.js`, and SSE live reload refreshes your browser.
-
-## Step 4: Add a Layout
-
-Edit or create `web/layouts/global.tsx` and use `<Link>` from `@dex/router/client` for client-side navigation with intent prefetching:
-
-```tsx
-import { Link } from '@dex/router/client'
-
-export default function GlobalLayout({ children }: { children: React.ReactNode }) {
-  return (
-    <div>
-      <nav>
-        <Link to="/">Home</Link> | <Link to="/about">About</Link>
-      </nav>
-      <main>{children}</main>
-    </div>
-  )
-}
-```
-
-`core/bootstrap/web.tsx` passes `GlobalLayout` directly to `<FileRouter />`, so every page is wrapped with this layout.
-
-## Step 5: Add an About Page
+## 2. Create a Page with Metadata
 
 Create `web/pages/about.tsx`:
 
 ```tsx
-export default function About() {
-  return (
-    <div>
-      <h1>About This Blog</h1>
-      <p>This is a Dex-powered blog.</p>
-    </div>
-  )
-}
+import { Head, Link } from '@dex/router/client'
 
-export const metadata = {
-  title: 'My Blog - About',
+export default function AboutPage() {
+  return (
+    <main className="max-w-2xl mx-auto px-6 py-12 space-y-4">
+      <Head
+        title="About | Hello Dex"
+        description="Learn more about our application."
+      />
+      <h1 className="text-3xl font-semibold">About</h1>
+      <p>Built with React 19, Bun, and Dex.</p>
+      <Link to="/" className="underline">
+        Back home
+      </Link>
+    </main>
+  )
 }
 ```
 
-Visit `http://localhost:7990/about` to see it.
+Navigate to `http://localhost:7990/about` to see your new route.
 
-## Step 6: Add a Dynamic Route
+## 3. Load Data on the Server
 
-Create `web/pages/posts/[slug].tsx`:
+Export a `loader` function from any page to fetch data on the server, then read it in your component with `useLoaderData()`:
 
 ```tsx
-import { useParams } from '@dex/router/client'
+// web/pages/posts/[slug].tsx
+import type { LoaderContext, Metadata } from '@dex/router'
+import { Head, useLoaderData } from '@dex/router/client'
 
-export default function Post() {
-  const { slug } = useParams<{ slug: string }>()
+export const metadata: Metadata = {
+  renderStrategy: 'ssr',
+}
+
+export async function loader({ params }: LoaderContext) {
+  return {
+    slug: params.slug,
+    loadedAt: new Date().toISOString(),
+  }
+}
+
+export default function PostPage() {
+  const data = useLoaderData<{ slug: string; loadedAt: string }>()
 
   return (
-    <div>
-      <h1>Post: {slug}</h1>
-      <p>This is post number {slug}.</p>
+    <article className="max-w-2xl mx-auto px-6 py-12 space-y-2">
+      <Head title={`Post: ${data.slug}`} />
+      <h1 className="text-2xl font-semibold">{data.slug}</h1>
+      <p className="text-sm opacity-70">Rendered at {data.loadedAt}</p>
+    </article>
+  )
+}
+```
+
+Dex automatically removes server-only `loader` code from browser bundles while keeping `useLoaderData()` working seamlessly across server rendering and client-side navigation.
+
+## 4. Add a Shared Layout
+
+`web/layouts/global.tsx` wraps every page in your app:
+
+```tsx
+import type { PropsWithChildren } from 'react'
+import { Link } from '@dex/router/client'
+
+export default function GlobalLayout({ children }: PropsWithChildren) {
+  return (
+    <div className="min-h-screen flex flex-col">
+      <header className="border-b px-6 py-4 flex gap-4">
+        <Link to="/" className="font-medium">Home</Link>
+        <Link to="/about">About</Link>
+      </header>
+      <div className="flex-1">{children}</div>
     </div>
   )
 }
 ```
 
-Visit `http://localhost:7990/posts/1` or `http://localhost:7990/posts/my-first-post`.
+## 5. Add an API Endpoint
 
-## Step 7: Build for Production
+Add or edit a route module under `routes/api/` and mount it in `routes/api/index.ts`:
 
-Build the application for production using `dex build` (which runs `core/bootstrap/build.ts`):
+```ts
+// routes/api/hello.ts
+import { Elysia, t } from 'elysia'
+
+export const helloRoutes = new Elysia({ prefix: '/hello' }).get(
+  '/:name',
+  ({ params }) => ({ message: `Hello, ${params.name}!` }),
+  {
+    params: t.Object({
+      name: t.String(),
+    }),
+  }
+)
+```
+
+Mount it in `routes/api/index.ts`:
+
+```ts
+import { Elysia } from 'elysia'
+import { helloRoutes } from './hello'
+
+export const apiRoutes = () =>
+  new Elysia({ prefix: '/v1' }).use(helloRoutes)
+```
+
+Test it at `http://localhost:7990/api/v1/hello/dex`.
+
+## 6. Build for Production
 
 ```bash
 dex build
-```
-
-This generates routes and layouts, runs SSG prerendering for static `ssg` routes, compiles Tailwind CSS, bundles the ESM code-split client with `?v=<hash>` cache busting, and compiles `core/runtime/server/prod.ts` into a **Standalone Bun server executable (`build/server`)**.
-
-## Step 8: Run Production Server
-
-Start the production server using `dex start -p`:
-
-```bash
 dex start -p
 ```
 
-Your app is now running in production mode (`NODE_ENV=production`) via `./build/server` at `http://localhost:7990`.
+## Next
 
-## What You Learned
-
-- How to scaffold a Dex project with `dex scaffold <dir>`
-- How pages map to file-based routes in `web/pages/`
-- How layouts wrap pages in `web/layouts/`
-- How dynamic routes work with parameters like `[slug]`
-- How to build (`dex build`) and run the standalone Bun server executable (`dex start -p`)
-
-## Next Steps
-
-- [File-Based Routing](../core-concepts/file-based-routing) — Deep dive into routing patterns
-- [Pages and Layouts](../core-concepts/pages-and-layouts) — Layout composition and metadata
-- [CLI Commands](../cli/commands) — Explore all Dex CLI commands
-- [Configuration](../core-concepts/configuration) — Customize folders, subdomains, fonts, and OpenAPI codegen
+Continue to [How Dex Works](./how-dex-works) to see how Dex connects routing, rendering, and configuration.

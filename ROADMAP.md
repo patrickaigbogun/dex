@@ -135,10 +135,10 @@
 - [x] Unified logging across terminal output and top-level rotating log files with an explicit application logger API, request correlation IDs, outgoing fetch and application console capture, and structured JSON output for production.
 
 ### Documentation Redesign & Guides — v0.6.9
-- [ ] Launch the official site at `framework.dexx.systems` with documentation at `framework.dexx.systems/docs` and update all framework error links to point to it.
-- [ ] Rewrite documentation from a human-first, usage-focused perspective rather than exposing internal framework implementation details.
-- [ ] Fix sidebar ordering so readers can follow a natural linear progression from Getting Started through Deployment and Reference while still jumping directly to any topic.
-- [ ] Add `dex saviour` to the Go CLI with embedded, version-matched documentation, direct webpage links, version footnotes, and an online docs refresh command.
+- [x] Launch the official site at `framework.dexx.systems` with documentation at `framework.dexx.systems/docs` and update all framework error links to point to it.
+- [x] Rewrite documentation from a human-first, usage-focused perspective rather than exposing internal framework implementation details.
+- [x] Fix sidebar ordering so readers can follow a natural linear progression from Getting Started through Deployment and Reference while still jumping directly to any topic.
+- [x] Add `dex saviour` to the Go CLI with embedded, version-matched documentation, direct webpage links, version footnotes, and an online docs refresh command.
 
 ---
 

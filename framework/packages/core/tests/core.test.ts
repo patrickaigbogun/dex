@@ -334,7 +334,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 		const message = (caught as Error).message
 		expect(message).toContain(configPath)
 		expect(message).toContain('Fix:')
-		expect(message).toContain('https://dex.dev/docs/configuration')
+		expect(message).toContain('https://framework.dexx.systems/docs/configuration')
 	})
 
 	it('createDevServer stays alive and serves a 500 dev error HTML page when config/core/index.ts is broken', async () => {
@@ -364,7 +364,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 		expect(html).toContain('Broken dev config boom')
 		expect(html).toContain(configPath)
 		expect(html).toContain('Suggested Fix')
-		expect(html).toContain('https://dex.dev/docs/configuration')
+		expect(html).toContain('https://framework.dexx.systems/docs/configuration')
 		expect(html).toContain('Stack Trace')
 	})
 
@@ -400,7 +400,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 		expect(res.status).toBe(500)
 		const html = await res.text()
 		expect(html).toContain('Broken routes module boom')
-		expect(html).toContain('https://dex.dev/docs/configuration')
+		expect(html).toContain('https://framework.dexx.systems/docs/configuration')
 	})
 
 	it('createProdServer throws when renderStrategy is ssr and no routes are provided', async () => {

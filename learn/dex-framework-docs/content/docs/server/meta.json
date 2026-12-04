@@ -1,0 +1,11 @@
+{
+  "title": "Server",
+  "pages": [
+    "index",
+    "serving-assets",
+    "spa-fallback",
+    "dev-reload",
+    "logging",
+    "production"
+  ]
+}

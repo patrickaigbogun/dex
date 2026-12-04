@@ -2,6 +2,17 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.9] - 2026-12-04
+
+### Added
+- Go CLI `dex saviour` command with embedded, version-matched documentation guides, topic aliases, direct `framework.dexx.systems/docs` links, version footnotes, and online refresh via `dex saviour --update`.
+- New Adapters documentation section covering `config/adapters/`, `dex construct`, Drizzle ORM, Better Auth, storage, email, caching, and queues.
+
+### Changed
+- Converted the documentation site metadata to Fumadocs format across root and subfolder sections to restore linear sidebar ordering from Getting Started through Reference.
+- Rewrote core documentation pages from a human-first, usage-focused perspective aligned with `v0.6` features.
+- Updated all framework error documentation links to `https://framework.dexx.systems/docs`.
+
 ## [v0.6.8] - 2026-12-04
 
 ### Added
