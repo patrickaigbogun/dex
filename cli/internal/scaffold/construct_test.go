@@ -148,10 +148,15 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 
 	var installedRoot string
 	var installedDeps []string
+	var installedDevDeps []string
 	origRunBunAdd := runBunAddFunc
-	runBunAddFunc = func(root string, deps []string) error {
+	runBunAddFunc = func(root string, deps []string, dev bool) error {
 		installedRoot = root
-		installedDeps = append([]string(nil), deps...)
+		if dev {
+			installedDevDeps = append(installedDevDeps, deps...)
+		} else {
+			installedDeps = append(installedDeps, deps...)
+		}
 		return nil
 	}
 	t.Cleanup(func() { runBunAddFunc = origRunBunAdd })
@@ -163,23 +168,33 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	if fileExists(filepath.Join(adaptersDir, "db.ts")) {
 		t.Fatal("dry-run should not create config/adapters/db.ts")
 	}
+	if fileExists(filepath.Join(tmpDir, "drizzle.config.ts")) {
+		t.Fatal("dry-run should not create drizzle.config.ts")
+	}
 	if fileExists(filepath.Join(tmpDir, ".env.example")) {
 		t.Fatal("dry-run should not create .env.example")
 	}
-	if len(installedDeps) != 0 {
-		t.Fatalf("dry-run should not invoke bun add, got %v", installedDeps)
+	if len(installedDeps) != 0 || len(installedDevDeps) != 0 {
+		t.Fatalf("dry-run should not invoke bun add, got deps=%v devDeps=%v", installedDeps, installedDevDeps)
 	}
 
-	// Normal run installs peer deps and creates .env.example without duplicating REDIS_URL (shared by cache & queue)
+	// Normal run installs runtime + dev peer deps and creates .env.example without duplicating REDIS_URL (shared by cache & queue)
 	if err := CmdConstruct(core.ParseArgs([]string{"construct"})); err != nil {
 		t.Fatalf("CmdConstruct failed: %v", err)
 	}
 	if installedRoot != tmpDir {
 		t.Fatalf("installedRoot = %q, want %q", installedRoot, tmpDir)
 	}
-	wantDeps := []string{"drizzle-orm", "drizzle-kit", "better-auth", "bullmq"}
+	wantDeps := []string{"drizzle-orm", "better-auth", "bullmq"}
 	if !reflect.DeepEqual(installedDeps, wantDeps) {
 		t.Fatalf("installedDeps = %v, want %v", installedDeps, wantDeps)
+	}
+	wantDevDeps := []string{"drizzle-kit"}
+	if !reflect.DeepEqual(installedDevDeps, wantDevDeps) {
+		t.Fatalf("installedDevDeps = %v, want %v", installedDevDeps, wantDevDeps)
+	}
+	if !fileExists(filepath.Join(tmpDir, "drizzle.config.ts")) {
+		t.Fatal("expected drizzle.config.ts to be created when db adapter is enabled")
 	}
 
 	envBytes, err := os.ReadFile(filepath.Join(tmpDir, ".env.example"))
@@ -188,5 +203,246 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	}
 	if strings.Count(string(envBytes), "REDIS_URL=") != 1 {
 		t.Fatalf("expected exactly one REDIS_URL in .env.example:\n%s", string(envBytes))
+	}
+}
+
+func TestCmdConstructParsesHelperExportsAndTruthyValues(t *testing.T) {
+	tmpDir := t.TempDir()
+	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
+	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	indexContent := `import { defineAdaptersConfig } from '@dex/core'
+
+export type Helper = { x: string }
+export interface ConfigHint { y: number }
+export const helper = { a: 1 }
+
+export default defineAdaptersConfig({
+	db: true,
+	cache: true,
+	storage: false || true,
+	mail: !true,
+	queue: 0,
+})
+`
+	if err := os.WriteFile(filepath.Join(adaptersDir, "index.ts"), []byte(indexContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+
+	for _, name := range []string{"db.ts", "cache.ts", "storage.ts"} {
+		if !fileExists(filepath.Join(adaptersDir, name)) {
+			t.Fatalf("expected config/adapters/%s to be created", name)
+		}
+	}
+	for _, name := range []string{"mail.ts", "queue.ts"} {
+		if fileExists(filepath.Join(adaptersDir, name)) {
+			t.Fatalf("did not expect falsy config/adapters/%s to be created", name)
+		}
+	}
+	if !fileExists(filepath.Join(tmpDir, "drizzle.config.ts")) {
+		t.Fatal("expected drizzle.config.ts to be created")
+	}
+}
+
+func TestCmdConstructDrizzleConfigScaffoldingAndPreserveExisting(t *testing.T) {
+	t.Run("scaffolds drizzle.config.ts when db enabled and preserves existing", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		adaptersDir := filepath.Join(tmpDir, "config", "adapters")
+		if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(adaptersDir, "index.ts"),
+			[]byte("export default { db: true }\n"),
+			0o644,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		origWd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(tmpDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+		if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+			t.Fatalf("CmdConstruct failed: %v", err)
+		}
+
+		drizzlePath := filepath.Join(tmpDir, "drizzle.config.ts")
+		gotBytes, err := os.ReadFile(drizzlePath)
+		if err != nil {
+			t.Fatalf("failed to read drizzle.config.ts: %v", err)
+		}
+		got := string(gotBytes)
+		if !strings.Contains(got, "@dex/adapter-db") || !strings.Contains(got, "createDrizzleConfig(") {
+			t.Fatalf("unexpected drizzle.config.ts contents:\n%s", got)
+		}
+
+		customDrizzle := "export default { schema: './custom/schema.ts' }\n"
+		if err := os.WriteFile(drizzlePath, []byte(customDrizzle), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+			t.Fatalf("second CmdConstruct failed: %v", err)
+		}
+		afterBytes, err := os.ReadFile(drizzlePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterBytes) != customDrizzle {
+			t.Fatalf("drizzle.config.ts was overwritten: got %q, want %q", string(afterBytes), customDrizzle)
+		}
+	})
+
+	t.Run("does not scaffold drizzle.config.ts when db is disabled", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		adaptersDir := filepath.Join(tmpDir, "config", "adapters")
+		if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(adaptersDir, "index.ts"),
+			[]byte("export default { cache: true }\n"),
+			0o644,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		origWd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(tmpDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+		if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+			t.Fatalf("CmdConstruct failed: %v", err)
+		}
+		if fileExists(filepath.Join(tmpDir, "drizzle.config.ts")) {
+			t.Fatal("did not expect drizzle.config.ts when db adapter is disabled")
+		}
+	})
+}
+
+func TestWriteFileIfMissingAndCopyFileRejectSymlinks(t *testing.T) {
+	t.Run("writeFileIfMissing rejects dangling symlink", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		outsideTarget := filepath.Join(t.TempDir(), "pwned.txt")
+		danglingPath := filepath.Join(tmpDir, "drizzle.config.ts")
+		if err := os.Symlink(outsideTarget, danglingPath); err != nil {
+			t.Fatal(err)
+		}
+
+		err := writeFileIfMissing(tmpDir, danglingPath, "secret")
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, statErr := os.Stat(outsideTarget); !os.IsNotExist(statErr) {
+			t.Fatalf("expected dangling symlink target not to be created")
+		}
+	})
+
+	t.Run("writeFileIfMissing rejects symlinked parent directory", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		outsideDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(tmpDir, "config"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(tmpDir, "config", "adapters")); err != nil {
+			t.Fatal(err)
+		}
+
+		target := filepath.Join(tmpDir, "config", "adapters", "db.ts")
+		err := writeFileIfMissing(tmpDir, target, "content")
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error for symlinked parent dir, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(outsideDir, "db.ts")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected file not to be written through symlinked directory")
+		}
+	})
+
+	t.Run("writeFileIfMissing preserves existing regular file", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		target := filepath.Join(tmpDir, "keep.txt")
+		if err := os.WriteFile(target, []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFileIfMissing(tmpDir, target, "replaced"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "original" {
+			t.Fatalf("got %q, want %q", string(got), "original")
+		}
+	})
+
+	t.Run("copyFile rejects dangling symlink under root", func(t *testing.T) {
+		srcDir := t.TempDir()
+		srcFile := filepath.Join(srcDir, "app.ts")
+		if err := os.WriteFile(srcFile, []byte("console.log(1)\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		dstRoot := t.TempDir()
+		outsideTarget := filepath.Join(t.TempDir(), "escape.ts")
+		dstFile := filepath.Join(dstRoot, "src", "app.ts")
+		if err := os.MkdirAll(filepath.Dir(dstFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideTarget, dstFile); err != nil {
+			t.Fatal(err)
+		}
+
+		err := copyFile(dstRoot, srcFile, dstFile)
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error from copyFile, got %v", err)
+		}
+		if _, statErr := os.Stat(outsideTarget); !os.IsNotExist(statErr) {
+			t.Fatalf("expected copyFile not to create dangling symlink target")
+		}
+	})
+}
+
+func TestVerifyAssetSHA256RemovesPoisonedCacheHit(t *testing.T) {
+	tmpDir := t.TempDir()
+	cachedFile := filepath.Join(tmpDir, "dex-package-core.tgz")
+	if err := os.WriteFile(cachedFile, []byte("poisoned-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sums := map[string]string{
+		"dex-package-core.tgz": strings.Repeat("0", 64),
+	}
+	err := verifyAssetSHA256("owner/dex", "v0.6.5", "dex-package-core.tgz", cachedFile, "hit", sums, nil)
+	if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+		t.Fatalf("expected checksum verification error, got %v", err)
+	}
+	if _, statErr := os.Stat(cachedFile); !os.IsNotExist(statErr) {
+		t.Fatalf("expected poisoned cache hit file to be removed, statErr=%v", statErr)
 	}
 }

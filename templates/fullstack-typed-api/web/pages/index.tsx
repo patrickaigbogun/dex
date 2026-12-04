@@ -14,7 +14,7 @@ export default function TasksPage() {
 
   async function loadTasks() {
     try {
-      const res = await api.api.tasks.get()
+      const res = await api.tasks.get()
       if (res.data) {
         setTasks(res.data as Task[])
       }
@@ -30,7 +30,7 @@ export default function TasksPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!title.trim()) return
-    const res = await api.api.tasks.post({ title })
+    const res = await api.tasks.post({ body: { title } })
     if (res.data) {
       setTasks([...tasks, res.data as Task])
       setTitle('')

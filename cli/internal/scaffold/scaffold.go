@@ -263,6 +263,7 @@ func verifyAssetSHA256(repo, tag, asset, filePath, cache string, sums map[string
 			return fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
 		}
 		if actual != expected {
+			_ = os.Remove(filePath)
 			return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
 		}
 	}
@@ -471,7 +472,59 @@ func normalizeVersionTag(tag string) string {
 	return tag
 }
 
-func copyFile(src, dst string) error {
+func rejectSymlinksUnderRoot(rootDir, targetPath string) error {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path %s escapes root %s", targetPath, rootDir)
+	}
+
+	cur := absRoot
+	if info, err := os.Lstat(cur); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to follow symlink: %s", cur)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	if rel == "." {
+		return nil
+	}
+
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to follow symlink: %s", cur)
+		}
+	}
+	return nil
+}
+
+func copyFile(dstRoot, src, dst string) error {
+	if err := rejectSymlinksUnderRoot(dstRoot, dst); err != nil {
+		return err
+	}
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -729,9 +782,21 @@ func runBunInstall(root string) error {
 	})
 }
 
-func writeFileIfMissing(path string, content string) error {
-	if fileExists(path) {
+func writeFileIfMissing(rootDir, path, content string) error {
+	if rootDir != "" {
+		if err := rejectSymlinksUnderRoot(rootDir, path); err != nil {
+			return err
+		}
+	}
+	info, err := os.Lstat(path)
+	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to follow symlink: %s", path)
+		}
 		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -742,7 +807,7 @@ func writeFileIfMissing(path string, content string) error {
 func scaffoldMissingStarterFiles(root string, packages []string) error {
 	if slices.Contains(packages, "router") {
 		if !fileExists(filepath.Join(root, "web", "pages")) {
-			if err := writeFileIfMissing(filepath.Join(root, "web", "pages", "index.tsx"), `export const metadata = { title: 'Dex App' }
+			if err := writeFileIfMissing(root, filepath.Join(root, "web", "pages", "index.tsx"), `export const metadata = { title: 'Dex App' }
 
 export default function Page() {
 	return (
@@ -757,7 +822,7 @@ export default function Page() {
 			}
 		}
 		if !fileExists(filepath.Join(root, "web", "public", "index.html")) {
-			if err := writeFileIfMissing(filepath.Join(root, "web", "public", "index.html"), `<!doctype html>
+			if err := writeFileIfMissing(root, filepath.Join(root, "web", "public", "index.html"), `<!doctype html>
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
@@ -791,14 +856,14 @@ export default function Page() {
 `); err != nil {
 				return err
 			}
-			if err := writeFileIfMissing(filepath.Join(root, "web", "styles", "index.css"), "@import \"tailwindcss\";\n"); err != nil {
+			if err := writeFileIfMissing(root, filepath.Join(root, "web", "styles", "index.css"), "@import \"tailwindcss\";\n"); err != nil {
 				return err
 			}
 		}
 	}
 
 	if slices.Contains(packages, "server") && !fileExists(filepath.Join(root, "routes", "api")) {
-		if err := writeFileIfMissing(filepath.Join(root, "routes", "api", "index.ts"), `import { Elysia } from 'elysia'
+		if err := writeFileIfMissing(root, filepath.Join(root, "routes", "api", "index.ts"), `import { Elysia } from 'elysia'
 
 export const apiRoutes = () =>
 	new Elysia({ prefix: '/v1' }).get('/health', () => ({ ok: true }))
@@ -808,7 +873,7 @@ export const apiRoutes = () =>
 	}
 
 	if slices.Contains(packages, "pie") && !fileExists(filepath.Join(root, "lib", "api.ts")) {
-		if err := writeFileIfMissing(filepath.Join(root, "lib", "api.ts"), `import { createPie } from '@dex/pie'
+		if err := writeFileIfMissing(root, filepath.Join(root, "lib", "api.ts"), `import { createPie } from '@dex/pie'
 import type { ApiRoutes } from '../.dex/generated/api'
 
 export const api = createPie<ApiRoutes>({
@@ -1285,7 +1350,7 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 				}
 			}
 
-			if err := copyFile(src, dst); err != nil {
+			if err := copyFile(found.Root, src, dst); err != nil {
 				return err
 			}
 			fmt.Printf("   ✓ %s\n", file)

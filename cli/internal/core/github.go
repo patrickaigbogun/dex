@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -140,13 +141,14 @@ func FetchTimeout() time.Duration {
 		return 30 * time.Second
 	}
 	ms, err := strconv.ParseFloat(raw, 64)
-	if err != nil || ms < 0 {
+	if err != nil || math.IsNaN(ms) || math.IsInf(ms, 0) || ms <= 0 {
 		return 30 * time.Second
 	}
-	if ms == 0 {
-		return 1 * time.Nanosecond
+	d := time.Duration(ms * float64(time.Millisecond))
+	if d <= 0 {
+		return 30 * time.Second
 	}
-	return time.Duration(ms * float64(time.Millisecond))
+	return d
 }
 
 func doRequestWithTimeout(reqURL string, headers map[string]string) (*http.Response, error) {
@@ -171,6 +173,9 @@ func doRequestWithTimeout(reqURL string, headers map[string]string) (*http.Respo
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
+			}
+			if len(via) > 0 && (via[0].URL.Scheme == "https" || via[len(via)-1].URL.Scheme == "https") && r.URL.Scheme != "https" {
+				return fmt.Errorf("refusing insecure redirect from HTTPS to %s", r.URL.Scheme)
 			}
 			if r.URL.Host != origHost || r.URL.Scheme != "https" {
 				r.Header.Del("Authorization")
@@ -291,9 +296,10 @@ func FetchTemplateDiff(repo, tag string) (*TemplateDiff, error) {
 	if err := ValidateTag(tag); err != nil {
 		return nil, err
 	}
+	base := strings.TrimRight(GitHubWebBaseURL, "/")
 	escapedTag := url.PathEscape(tag)
 	asset := fmt.Sprintf("dex-diff-%s.json", escapedTag)
-	reqURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, escapedTag, asset)
+	reqURL := fmt.Sprintf("%s/%s/releases/download/%s/%s", base, repo, escapedTag, asset)
 
 	resp, err := doRequestWithTimeout(reqURL, nil)
 	if err != nil {
@@ -557,6 +563,9 @@ func DownloadReleaseAsset(rel *ReleaseInfo, repo, tag, assetName string, reportP
 			avail = strings.Join(names, ", ")
 		}
 		return "", fmt.Errorf("missing release asset %s. Available: %s", assetName, avail)
+	}
+	if !strings.HasPrefix(GitHubAPIBaseURL, "http://") && !strings.HasPrefix(downloadURL, "https://") {
+		return "", fmt.Errorf("refusing insecure asset download URL for %s: %s", assetName, downloadURL)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {

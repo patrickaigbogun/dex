@@ -43,7 +43,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
           cache: false
 
       - name: Build dex binary
@@ -144,7 +144,10 @@ jobs:
           set -euo pipefail
           mkdir -p ../dist
           for pkg in core router server dev pie validation; do
-            tar -czf "../dist/dex-package-${pkg}.tgz" -C packages "${pkg}"
+            tar -czf "../dist/dex-package-${pkg}.tgz" --exclude='node_modules' --exclude='tests' -C packages "${pkg}"
+          done
+          for adapter in db auth storage mail cache queue; do
+            tar -czf "../dist/dex-adapter-${adapter}.tgz" --exclude='node_modules' --exclude='tests' -C packages/adapters "${adapter}"
           done
         working-directory: framework
 
@@ -152,7 +155,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: dex-packages
-          path: dist/dex-package-*.tgz
+          path: |
+            dist/dex-package-*.tgz
+            dist/dex-adapter-*.tgz
 
   publish-release:
     name: Publish GitHub Release Assets
@@ -174,7 +179,7 @@ jobs:
           set -euo pipefail
           mkdir -p out
           # binaries
-          for d in dist/dex-*; do
+          for d in dist/dex-linux-* dist/dex-darwin-* dist/dex-windows-*; do
             if [[ -d "$d" ]]; then
               f=$(find "$d" -maxdepth 1 -type f | head -n1 || true)
               if [[ -n "${f}" ]]; then

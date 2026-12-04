@@ -66,17 +66,21 @@ func ParseArgs(argv []string) ParsedArgs {
 			parsed.Flags[key] = val
 			if val == "true" {
 				parsed.BoolFlags[key] = true
+			} else if strings.EqualFold(val, "false") || val == "0" {
+				delete(parsed.BoolFlags, key)
 			}
 			continue
 		}
 
 		key := stripLeadingHyphens(a)
 		if knownBoolFlags[a] {
+			delete(parsed.Flags, key)
 			parsed.BoolFlags[key] = true
 			continue
 		}
 
 		if i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "-") {
+			delete(parsed.Flags, key)
 			parsed.BoolFlags[key] = true
 			continue
 		}
@@ -85,6 +89,8 @@ func ParseArgs(argv []string) ParsedArgs {
 		parsed.Flags[key] = next
 		if next == "true" {
 			parsed.BoolFlags[key] = true
+		} else if strings.EqualFold(next, "false") || next == "0" {
+			delete(parsed.BoolFlags, key)
 		}
 		i++
 	}
@@ -95,7 +101,15 @@ func ParseArgs(argv []string) ParsedArgs {
 // HasFlag returns true if any of the given flag names is set as a boolean flag or non-empty string flag.
 func (p ParsedArgs) HasFlag(names ...string) bool {
 	for _, n := range names {
-		if p.BoolFlags[n] || p.Flags[n] != "" {
+		if v, ok := p.Flags[n]; ok {
+			if strings.EqualFold(v, "false") || v == "0" {
+				continue
+			}
+			if v != "" {
+				return true
+			}
+		}
+		if p.BoolFlags[n] {
 			return true
 		}
 	}

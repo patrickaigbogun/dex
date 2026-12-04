@@ -9,6 +9,8 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 
+const exclude = ['node_modules', 'build', '.git', '.dex', 'bun.lock', 'bun.lockb', 'packages', '.DS_Store']
+
 const isExcluded = (rel: string) => rel.split('/').some((seg) => exclude.includes(seg)) || exclude.includes(rel)
 
 async function walkDir(dir: string, base = ''): Promise<string[]> {

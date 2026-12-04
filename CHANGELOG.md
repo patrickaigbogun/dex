@@ -2,6 +2,16 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.5] - 2026-12-04
+
+### Fixed
+- Fixed template diff generation in the release workflow and excluded test and dependency folders from packaged release archives while adding all six adapter packages to release builds.
+- Fixed release asset publishing so template and package archive directories are not duplicated as CLI binary assets.
+- Fixed Go CLI argument parsing so explicit `--flag=false` and `--flag=0` values evaluate to false, and forwarded all flags cleanly in `dex db`.
+- Hardened archive extraction, template syncing, and file scaffolding against symlink and dangling-symlink traversal, blocked HTTPS-to-HTTP downgrade redirects, evicted poisoned cache hits on checksum mismatch, and fixed zero timeout handling.
+- Improved `dex construct` to handle helper exports before `export default`, scaffold `drizzle.config.ts` when the database adapter is enabled, and install `drizzle-kit` as a development dependency.
+- Fixed curated templates for typed API calls, authentication layout wiring, static metadata exports, and pinned Dockerfiles.
+
 ## [v0.6.4] - 2026-12-04
 
 ### Fixed

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { api } from '../lib/auth'
+import { api } from '../../lib/auth'
 
 export default function ProtectedLayout({ children }: { children: React.ReactNode }) {
   const [checking, setChecking] = useState(true)
@@ -10,7 +10,7 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
       window.location.href = '/login'
       return
     }
-    api.api.auth.me.get().then((res) => {
+    api.auth.me.get().then((res) => {
       if (!res.ok) {
         localStorage.removeItem('auth_token')
         window.location.href = '/login'

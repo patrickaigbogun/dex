@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../../lib/auth'
 
+export const layout = 'protected'
+
 export default function DashboardPage() {
   const [me, setMe] = useState<any>(null)
 
   useEffect(() => {
-    api.api.auth.me.get().then((res) => {
+    api.auth.me.get().then((res) => {
       if (!res.ok) {
         localStorage.removeItem('auth_token')
         window.location.href = '/login'

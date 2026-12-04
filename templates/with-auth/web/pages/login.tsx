@@ -8,7 +8,7 @@ export default function LoginPage() {
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
-    const res = await api.api.auth.login.post({ username, password })
+    const res = await api.auth.login.post({ body: { username, password } })
     if (res.data && (res.data as any).token) {
       localStorage.setItem('auth_token', (res.data as any).token)
       window.location.href = '/dashboard'

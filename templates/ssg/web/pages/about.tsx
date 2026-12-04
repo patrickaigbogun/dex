@@ -1,10 +1,8 @@
 import React from 'react'
 
-export function metadata() {
-  return {
-    title: 'About | Dex SSG',
-    description: 'Learn more about Dex SSG template',
-  }
+export const metadata = {
+  title: 'About | Dex SSG',
+  description: 'Learn more about Dex SSG template',
 }
 
 export default function AboutPage() {

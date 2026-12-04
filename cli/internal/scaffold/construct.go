@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -21,9 +22,18 @@ type envVarEntry struct {
 
 type adapterSpec struct {
 	deps     []string
+	devDeps  []string
 	envVars  []envVarEntry
 	stubBody string
 }
+
+const drizzleConfigBody = `import { createDrizzleConfig } from '@dex/adapter-db'
+import dbConfig from './config/adapters/db'
+
+export default createDrizzleConfig(
+	typeof dbConfig === 'object' && dbConfig !== null ? dbConfig : { schema: './db/schema.ts' },
+)
+`
 
 var knownAdapters = []string{"db", "auth", "storage", "mail", "cache", "queue"}
 
@@ -36,7 +46,8 @@ var adapterConfigCandidates = []string{
 
 var adapterSpecs = map[string]adapterSpec{
 	"db": {
-		deps: []string{"drizzle-orm", "drizzle-kit"},
+		deps:    []string{"drizzle-orm"},
+		devDeps: []string{"drizzle-kit"},
 		envVars: []envVarEntry{
 			{Key: "DATABASE_URL", DefaultVal: "file:./dex.db"},
 		},
@@ -128,13 +139,18 @@ export default {
 
 var runBunAddFunc = runBunAdd
 
-func runBunAdd(root string, deps []string) error {
-	return core.StepRun("Install adapter dependencies (bun add)", func() error {
+func runBunAdd(root string, deps []string, dev bool) error {
+	label := "Install adapter dependencies (bun add)"
+	cmdArgs := append([]string{"add"}, deps...)
+	if dev {
+		label = "Install adapter dev dependencies (bun add -d)"
+		cmdArgs = append([]string{"add", "-d"}, deps...)
+	}
+	return core.StepRun(label, func() error {
 		bunCmd, bunEnv := runner.ResolveBunCmd()
 		if _, err := exec.LookPath(bunCmd); err != nil {
 			return errors.New("bun not found in PATH (pass --no-install to skip)")
 		}
-		cmdArgs := append([]string{"add"}, deps...)
 		cmd := exec.Command(bunCmd, cmdArgs...)
 		cmd.Dir = root
 		cmd.Env = bunEnv
@@ -304,8 +320,13 @@ func skipQuoted(s string, i int) int {
 }
 
 func findExportedObjectStart(s string) int {
-	// Prefer the object literal after `export default` when present.
-	if idx := findKeywordOutsideStrings(s, "export"); idx >= 0 {
+	// Prefer the object literal after `export default` when present,
+	// skipping earlier `export type`, `export interface`, `export const`, etc.
+	for pos := 0; ; {
+		idx := findKeywordOutsideStringsFrom(s, "export", pos)
+		if idx < 0 {
+			break
+		}
 		j := idx + len("export")
 		for j < len(s) && unicode.IsSpace(rune(s[j])) {
 			j++
@@ -326,6 +347,7 @@ func findExportedObjectStart(s string) int {
 				}
 			}
 		}
+		pos = idx + len("export")
 	}
 
 	// Fallback: find the first top-level `{` that is not an `import { ... }` block.
@@ -349,7 +371,11 @@ func findExportedObjectStart(s string) int {
 }
 
 func findKeywordOutsideStrings(s, kw string) int {
-	for i := 0; i <= len(s)-len(kw); i++ {
+	return findKeywordOutsideStringsFrom(s, kw, 0)
+}
+
+func findKeywordOutsideStringsFrom(s, kw string, start int) int {
+	for i := start; i <= len(s)-len(kw); i++ {
 		c := s[i]
 		if c == '\'' || c == '"' || c == '`' {
 			i = skipQuoted(s, i) - 1
@@ -499,18 +525,8 @@ func skipPropertyValue(s string, i int) int {
 }
 
 func isTruthyJSValue(val string) bool {
-	if val == "" {
-		return false
-	}
-	for _, falsy := range []string{"false", "null", "undefined"} {
-		if val == falsy {
-			return false
-		}
-		if strings.HasPrefix(val, falsy) && len(val) > len(falsy) && !isIdentPart(val[len(falsy)]) {
-			return false
-		}
-	}
-	return true
+	trimmed := strings.TrimSpace(val)
+	return !(trimmed == "" || trimmed == "false" || trimmed == "null" || trimmed == "undefined" || trimmed == "0" || trimmed == "!true")
 }
 
 func collectEnvKeys(content string) map[string]bool {
@@ -582,7 +598,7 @@ func appendMissingEnvVars(envExamplePath string, missing []envVarEntry, existing
 	return os.WriteFile(envExamplePath, []byte(b.String()), 0o644)
 }
 
-func collectAdapterDeps(enabled []string) []string {
+func collectSpecDeps(enabled []string, selector func(adapterSpec) []string) []string {
 	seen := make(map[string]bool)
 	var deps []string
 	for _, name := range enabled {
@@ -590,7 +606,7 @@ func collectAdapterDeps(enabled []string) []string {
 		if !ok {
 			continue
 		}
-		for _, dep := range spec.deps {
+		for _, dep := range selector(spec) {
 			if seen[dep] {
 				continue
 			}
@@ -599,6 +615,14 @@ func collectAdapterDeps(enabled []string) []string {
 		}
 	}
 	return deps
+}
+
+func collectAdapterDeps(enabled []string) []string {
+	return collectSpecDeps(enabled, func(s adapterSpec) []string { return s.deps })
+}
+
+func collectAdapterDevDeps(enabled []string) []string {
+	return collectSpecDeps(enabled, func(s adapterSpec) []string { return s.devDeps })
 }
 
 // CmdConstruct reconciles enabled adapters from config/adapters/index.{ts,js,mjs,json},
@@ -655,15 +679,14 @@ Options:
 	dryRun := args.HasFlag("dry-run")
 	noInstall := args.HasFlag("no-install")
 
-	type stubAction struct {
-		name    string
+	type fileAction struct {
 		path    string
 		relPath string
 		exists  bool
 		content string
 	}
 
-	stubs := make([]stubAction, 0, len(enabled))
+	files := make([]fileAction, 0, len(enabled)+1)
 	for _, name := range enabled {
 		spec, ok := adapterSpecs[name]
 		if !ok {
@@ -671,12 +694,20 @@ Options:
 		}
 		rel := filepath.Join("config", "adapters", name+".ts")
 		full := filepath.Join(root, rel)
-		stubs = append(stubs, stubAction{
-			name:    name,
+		files = append(files, fileAction{
 			path:    full,
 			relPath: rel,
 			exists:  fileExists(full),
 			content: spec.stubBody,
+		})
+	}
+	if slices.Contains(enabled, "db") {
+		drizzlePath := filepath.Join(root, "drizzle.config.ts")
+		files = append(files, fileAction{
+			path:    drizzlePath,
+			relPath: "drizzle.config.ts",
+			exists:  fileExists(drizzlePath),
+			content: drizzleConfigBody,
 		})
 	}
 
@@ -687,14 +718,15 @@ Options:
 	}
 
 	deps := collectAdapterDeps(enabled)
+	devDeps := collectAdapterDevDeps(enabled)
 
 	if dryRun {
 		fmt.Printf("\nDry run — enabled adapters: %s\n", strings.Join(enabled, ", "))
-		for _, s := range stubs {
-			if s.exists {
-				fmt.Printf("  skip  %s (already exists)\n", s.relPath)
+		for _, f := range files {
+			if f.exists {
+				fmt.Printf("  skip  %s (already exists)\n", f.relPath)
 			} else {
-				fmt.Printf("  create %s\n", s.relPath)
+				fmt.Printf("  create %s\n", f.relPath)
 			}
 		}
 		if len(missingEnv) > 0 {
@@ -706,22 +738,31 @@ Options:
 		} else {
 			fmt.Println("  skip  .env.example (all keys present)")
 		}
-		if len(deps) > 0 {
-			if noInstall {
-				fmt.Printf("  skip  bun add %s (--no-install)\n", strings.Join(deps, " "))
-			} else {
-				fmt.Printf("  run   bun add %s\n", strings.Join(deps, " "))
-			}
-		} else {
+		if len(deps) == 0 && len(devDeps) == 0 {
 			fmt.Println("  deps  none (Bun-native adapters)")
+		} else {
+			if len(deps) > 0 {
+				if noInstall {
+					fmt.Printf("  skip  bun add %s (--no-install)\n", strings.Join(deps, " "))
+				} else {
+					fmt.Printf("  run   bun add %s\n", strings.Join(deps, " "))
+				}
+			}
+			if len(devDeps) > 0 {
+				if noInstall {
+					fmt.Printf("  skip  bun add -d %s (--no-install)\n", strings.Join(devDeps, " "))
+				} else {
+					fmt.Printf("  run   bun add -d %s\n", strings.Join(devDeps, " "))
+				}
+			}
 		}
 		return nil
 	}
 
 	if err := core.StepRun("Scaffold adapter config stubs", func() error {
-		for _, s := range stubs {
-			if err := writeFileIfMissing(s.path, s.content); err != nil {
-				return fmt.Errorf("failed to write %s: %w", s.relPath, err)
+		for _, f := range files {
+			if err := writeFileIfMissing(root, f.path, f.content); err != nil {
+				return fmt.Errorf("failed to write %s: %w", f.relPath, err)
 			}
 		}
 		return nil
@@ -730,6 +771,9 @@ Options:
 	}
 
 	if len(missingEnv) > 0 {
+		if err := rejectSymlinksUnderRoot(root, envExamplePath); err != nil {
+			return fmt.Errorf("failed to inspect .env.example: %w", err)
+		}
 		if err := core.StepRun("Update root .env.example", func() error {
 			return appendMissingEnvVars(envExamplePath, missingEnv, existingEnv)
 		}); err != nil {
@@ -737,9 +781,16 @@ Options:
 		}
 	}
 
-	if len(deps) > 0 && !noInstall {
-		if err := runBunAddFunc(root, deps); err != nil {
-			return err
+	if !noInstall {
+		if len(deps) > 0 {
+			if err := runBunAddFunc(root, deps, false); err != nil {
+				return err
+			}
+		}
+		if len(devDeps) > 0 {
+			if err := runBunAddFunc(root, devDeps, true); err != nil {
+				return err
+			}
 		}
 	}
 

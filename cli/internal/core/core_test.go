@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseArgs(t *testing.T) {
@@ -564,5 +565,176 @@ func TestLoadDexConfig_SplitSiblingMalformedJSONReturnsError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), serverPath) {
 		t.Fatalf("expected error to reference %s, got: %v", serverPath, err)
+	}
+}
+
+func TestParseArgs_BoolFalseAndZero(t *testing.T) {
+	args := ParseArgs([]string{
+		"deploy",
+		"vercel",
+		"--force=false",
+		"--prod=false",
+		"--dry-run=0",
+		"--no-install=FALSE",
+	})
+	if args.HasFlag("force") {
+		t.Fatalf("expected --force=false to evaluate HasFlag to false")
+	}
+	if args.HasFlag("prod") {
+		t.Fatalf("expected --prod=false to evaluate HasFlag to false")
+	}
+	if args.HasFlag("dry-run") {
+		t.Fatalf("expected --dry-run=0 to evaluate HasFlag to false")
+	}
+	if args.HasFlag("no-install") {
+		t.Fatalf("expected --no-install=FALSE to evaluate HasFlag to false")
+	}
+
+	argsTrue := ParseArgs([]string{"deploy", "vercel", "--force=true", "--prod"})
+	if !argsTrue.HasFlag("force") {
+		t.Fatalf("expected --force=true to evaluate HasFlag to true")
+	}
+	if !argsTrue.HasFlag("prod") {
+		t.Fatalf("expected --prod to evaluate HasFlag to true")
+	}
+
+	argsOverrideFalse := ParseArgs([]string{"--force", "--force=false"})
+	if argsOverrideFalse.HasFlag("force") {
+		t.Fatalf("expected --force followed by --force=false to evaluate HasFlag to false")
+	}
+	argsOverrideTrue := ParseArgs([]string{"--force=false", "--force"})
+	if !argsOverrideTrue.HasFlag("force") {
+		t.Fatalf("expected --force=false followed by --force to evaluate HasFlag to true")
+	}
+}
+
+func TestExtractTemplate_RejectsSymlinkedSubdir(t *testing.T) {
+	tmpDir := t.TempDir()
+	outsideDir := filepath.Join(tmpDir, "outside")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Regular file extraction through a symlinked subdirectory
+	destDir := filepath.Join(tmpDir, "dest-reg")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(destDir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+
+	regTgz := filepath.Join(tmpDir, "reg-subdir.tgz")
+	writeTestArchive(t, regTgz, []tar.Header{
+		{Name: "root/sub/nested/evil.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 0},
+	})
+	if err := ExtractTemplate(regTgz, destDir); err == nil {
+		t.Fatalf("expected ExtractTemplate to reject extraction through symlinked subdirectory")
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "nested", "evil.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected evil.txt not to be created outside destDir, stat err=%v", err)
+	}
+
+	// 2. Directory entry matching a symlinked subdirectory
+	dirTgz := filepath.Join(tmpDir, "dir-subdir.tgz")
+	writeTestArchive(t, dirTgz, []tar.Header{
+		{Name: "root/sub/", Typeflag: tar.TypeDir, Mode: 0o755},
+	})
+	if err := ExtractTemplate(dirTgz, destDir); err == nil {
+		t.Fatalf("expected ExtractTemplate to reject directory entry matching symlinked subdirectory")
+	}
+}
+
+func TestFetchTimeout(t *testing.T) {
+	cases := []struct {
+		env  string
+		want time.Duration
+	}{
+		{"", 30 * time.Second},
+		{"0", 30 * time.Second},
+		{"-100", 30 * time.Second},
+		{"not-a-number", 30 * time.Second},
+		{"1500", 1500 * time.Millisecond},
+	}
+	for _, tc := range cases {
+		t.Setenv("DEX_FETCH_TIMEOUT_MS", tc.env)
+		if got := FetchTimeout(); got != tc.want {
+			t.Errorf("FetchTimeout() with DEX_FETCH_TIMEOUT_MS=%q = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+}
+
+func TestDoRequestWithTimeout_RejectsHTTPSDowngradeRedirect(t *testing.T) {
+	hitHTTP := false
+	httpTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitHTTP = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpTarget.Close()
+
+	httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpTarget.URL+"/asset", http.StatusFound)
+	}))
+	defer httpsSrv.Close()
+
+	origTLS := sharedTransport.TLSClientConfig
+	sharedTransport.TLSClientConfig = httpsSrv.Client().Transport.(*http.Transport).TLSClientConfig
+	t.Cleanup(func() {
+		sharedTransport.TLSClientConfig = origTLS
+		sharedTransport.CloseIdleConnections()
+	})
+
+	resp, err := doRequestWithTimeout(httpsSrv.URL, nil)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatalf("expected HTTPS->HTTP redirect to be rejected, got nil error")
+	}
+	if !strings.Contains(err.Error(), "insecure redirect") {
+		t.Fatalf("expected insecure redirect error, got: %v", err)
+	}
+	if hitHTTP {
+		t.Fatalf("expected HTTP target not to be requested after HTTPS->HTTP redirect rejection")
+	}
+}
+
+func TestDownloadReleaseAsset_RejectsHTTPWhenAPIHTTPS(t *testing.T) {
+	t.Setenv("DEX_CACHE_DIR", t.TempDir())
+	origAPIBase := GitHubAPIBaseURL
+	GitHubAPIBaseURL = "https://api.github.com"
+	t.Cleanup(func() { GitHubAPIBaseURL = origAPIBase })
+
+	rel := &ReleaseInfo{
+		TagName: "v0.6.5",
+		Assets: []ReleaseAsset{
+			{Name: "dex-template-spa.tgz", BrowserDownloadURL: "http://evil.example.com/dex-template-spa.tgz"},
+		},
+	}
+	if _, err := DownloadReleaseAsset(rel, "owner/dex", "v0.6.5", "dex-template-spa.tgz", false); err == nil {
+		t.Fatalf("expected DownloadReleaseAsset to reject non-HTTPS download URL")
+	}
+}
+
+func TestFetchTemplateDiff_UsesGitHubWebBaseURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/owner/dex/releases/download/v0.6.5/dex-diff-v0.6.5.json" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"v0.6.5","changedFiles":["src/app.ts"]}`))
+	}))
+	defer srv.Close()
+
+	origWebBase := GitHubWebBaseURL
+	GitHubWebBaseURL = srv.URL
+	t.Cleanup(func() { GitHubWebBaseURL = origWebBase })
+
+	diff, err := FetchTemplateDiff("owner/dex", "v0.6.5")
+	if err != nil {
+		t.Fatalf("FetchTemplateDiff failed: %v", err)
+	}
+	if diff.Version != "v0.6.5" || len(diff.ChangedFiles) != 1 || diff.ChangedFiles[0] != "src/app.ts" {
+		t.Fatalf("unexpected diff: %+v", diff)
 	}
 }

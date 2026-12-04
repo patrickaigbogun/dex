@@ -3,17 +3,19 @@
 FROM oven/bun:1-slim AS builder
 WORKDIR /app
 
+ARG DEX_VERSION=v0.6.5
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | DEX_INSTALL_DIR=/usr/local/bin bash
+    && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/${DEX_VERSION}/install.sh | DEX_VERSION=${DEX_VERSION} DEX_INSTALL_DIR=/usr/local/bin bash
 
 COPY package.json bun.lock* ./
 COPY packages/ ./packages/
 RUN bun install --no-progress
 
 COPY . .
-RUN dex build
+RUN mkdir -p /app/config && dex build
 
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
@@ -26,7 +28,8 @@ RUN apt-get update \
 
 COPY --from=builder /usr/local/bin/dex /usr/local/bin/dex
 COPY --from=builder --chown=dex:dex /app/build /app/build
-COPY --from=builder --chown=dex:dex /app/dex.config.* /app/
+COPY --from=builder --chown=dex:dex /app/config /app/config
+COPY --from=builder --chown=dex:dex /app/package.json /app/package.json
 
 ENV NODE_ENV=production
 ENV PORT=7990

@@ -75,6 +75,49 @@ func stripFirstComponent(name string) (string, error) {
 	return strings.Join(parts[1:], "/"), nil
 }
 
+// assertNoSymlinkComponents walks each path segment from destDir to targetPath using os.Lstat,
+// returning an error if destDir or any existing directory or leaf component is a symlink.
+func assertNoSymlinkComponents(destDir, targetPath string) error {
+	cleanDest := filepath.Clean(destDir)
+	cleanTarget := filepath.Clean(targetPath)
+
+	rel, err := filepath.Rel(cleanDest, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("unsafe path in template: %s", targetPath)
+	}
+
+	if info, err := os.Lstat(cleanDest); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to extract into symlinked directory: %s", cleanDest)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := cleanDest
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if i == len(parts)-1 {
+				return fmt.Errorf("refusing to overwrite symlink: %s", cur)
+			}
+			return fmt.Errorf("refusing to extract through symlinked directory: %s", cur)
+		}
+	}
+	return nil
+}
+
 // ExtractTemplate extracts a .tar.gz archive to destDir, stripping the top-level directory component.
 func ExtractTemplate(tgzPath, destDir string) error {
 	f, err := os.Open(tgzPath)
@@ -126,6 +169,9 @@ func ExtractTemplate(tgzPath, destDir string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if err := assertNoSymlinkComponents(destDir, outPath); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(outPath, 0o755); err != nil {
 				return err
 			}
@@ -135,6 +181,9 @@ func ExtractTemplate(tgzPath, destDir string) error {
 			}
 			if totalBytes+hdr.Size > maxTotalBytes {
 				return fmt.Errorf("archive exceeds max total extracted size (%d bytes)", maxTotalBytes)
+			}
+			if err := assertNoSymlinkComponents(destDir, outPath); err != nil {
+				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 				return err

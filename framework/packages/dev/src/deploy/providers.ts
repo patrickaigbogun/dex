@@ -40,7 +40,7 @@ const DOCKERFILE_CONTENT = `# syntax=docker/dockerfile:1
 FROM oven/bun:1-slim AS builder
 WORKDIR /app
 
-ARG DEX_VERSION=v0.5.1
+ARG DEX_VERSION=v0.6.5
 
 RUN apt-get update \\
     && apt-get install -y --no-install-recommends ca-certificates curl \\
@@ -116,7 +116,7 @@ const DOCKER_COMPOSE_CONTENT = `services:
     env_file:
       - path: .env
         required: false
-    command: sh -c "command -v dex >/dev/null || (apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/v0.5.1/install.sh | DEX_VERSION=v0.5.1 DEX_INSTALL_DIR=/usr/local/bin bash); bun install --no-progress && dex start"
+    command: sh -c "command -v dex >/dev/null || (apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/v0.6.5/install.sh | DEX_VERSION=v0.6.5 DEX_INSTALL_DIR=/usr/local/bin bash); bun install --no-progress && dex start"
 `
 
 const DOCKERIGNORE_CONTENT = `node_modules

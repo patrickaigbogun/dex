@@ -15,7 +15,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.6.4"
+var Version = "0.6.5"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -233,7 +233,31 @@ Subcommands:
 `)
 }
 
-func cmdDB(args core.ParsedArgs) error {
+func dbPassthroughArgs(argv []string, sub string) []string {
+	dbIdx := -1
+	for i, a := range argv {
+		if a == "db" {
+			dbIdx = i
+			break
+		}
+	}
+	if dbIdx == -1 {
+		return nil
+	}
+	rest := argv[dbIdx+1:]
+	out := make([]string, 0, len(rest))
+	removedSub := false
+	for _, a := range rest {
+		if !removedSub && a == sub {
+			removedSub = true
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func cmdDB(args core.ParsedArgs, argv []string) error {
 	if args.HasFlag("h", "help") {
 		printDBUsage(os.Stdout)
 		return nil
@@ -264,7 +288,7 @@ func cmdDB(args core.ParsedArgs) error {
 		return errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, or config/adapters/index.*)")
 	}
 
-	cmdArgs := append([]string{"drizzle-kit", sub}, args.Positional[2:]...)
+	cmdArgs := append([]string{"drizzle-kit", sub}, dbPassthroughArgs(argv, sub)...)
 	return runner.RunCommand("bunx", cmdArgs, root, nil)
 }
 
@@ -341,7 +365,7 @@ func run(argv []string) error {
 		return scaffold.CmdConstruct(args)
 
 	case "db":
-		return cmdDB(args)
+		return cmdDB(args, argv)
 
 	case "sync":
 		return scaffold.CmdSync(args)
