@@ -2,6 +2,21 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.0] - 2026-12-04
+
+### Added
+- In-process `Bun.build` client and Vercel bundling with support for custom build plugins.
+- Automatic AST-based stripping of server-only `loader` exports and server imports from client browser bundles.
+- Native Elysia Standard Schema validation support with `dexValidationErrorHandler` for consistent validation error responses across both built-in schemas and external libraries like Zod, Valibot, and ArkType.
+- Graceful server shutdown on `SIGINT` and `SIGTERM` with direct port binding and automatic retry when a port is in use.
+
+### Changed
+- Upgraded core dependencies to React `19.3.1`, Elysia `1.4.32`, and Eden `1.4.9`.
+- Replaced regex HTML manipulation in head metadata, Google Fonts, and prerender injection with `Bun.HTMLRewriter`.
+- Replaced hand-rolled dev-reload SSE framing and overlapping file watchers with native Elysia `sse` streaming and clean watcher teardown.
+- Refactored `<Head />` to render native React 19 metadata elements and updated `useHead` to clean up tags and restore document titles on unmount.
+- Replaced route generation subprocesses in builds with direct in-process generation, and adopted `Bun.env`, `Bun.Glob`, and `Bun.CryptoHasher`.
+
 ## [v0.5.9] - 2026-12-02
 
 ### Fixed
