@@ -25,6 +25,16 @@ export type DexServerConfig = {
         headerName?: string;
         ignorePaths?: string[];
     };
+    logging?: boolean | {
+        level?: 'debug' | 'info' | 'warn' | 'error';
+        format?: 'pretty' | 'json';
+        file?: boolean;
+        dir?: string;
+        maxSizeBytes?: number;
+        maxFiles?: number;
+        captureConsole?: boolean;
+        logFetch?: boolean;
+    };
 };
 export type DexApiConfig = {
     spec?: string;

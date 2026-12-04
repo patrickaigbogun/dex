@@ -5,13 +5,18 @@ import { Elysia } from 'elysia'
 import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
+	createLogger,
 	dexAssetsRoute,
+	dexLoggerPlugin,
 	dexPrettyLogger,
 	dexSpaFallback,
+	installConsoleCapture,
+	installFetchLogging,
 	listenOnAvailablePort,
 	registerGracefulShutdown,
+	setDefaultLogger,
 } from '@dex/server'
-import { loadProjectConfig, normalizeConfig, type DexCoreConfig } from './config'
+import { loadProjectConfig, normalizeConfig, type DexCoreConfig, type DexServerConfig } from './config'
 import { runPluginHook } from './plugins'
 
 const API_ENTRY_CANDIDATES = [
@@ -67,6 +72,68 @@ function normalizeProdServerArgs(rootDirOrOpts?: string | ProdServerOptions): Pr
 	return rootDirOrOpts ?? {}
 }
 
+const loggerCleanups = new WeakMap<object, () => void>()
+
+function mountServerLogger(
+	app: any,
+	resolvedRoot: string,
+	logging: DexServerConfig['logging']
+): { app: any; cleanup: () => void } {
+	if (!logging) {
+		setDefaultLogger(null)
+		return {
+			app: app.use(dexPrettyLogger()),
+			cleanup: () => {},
+		}
+	}
+	const opts = typeof logging === 'object' ? logging : {}
+	const logDir = opts.dir ? path.resolve(resolvedRoot, opts.dir) : path.join(resolvedRoot, 'logs')
+	const serverLogger = createLogger({
+		level: opts.level,
+		format: opts.format,
+		file: opts.file ?? true,
+		dir: logDir,
+		maxSizeBytes: opts.maxSizeBytes,
+		maxFiles: opts.maxFiles,
+	})
+	const cleanups: Array<() => void> = []
+	let cleaned = false
+	const cleanup = () => {
+		if (cleaned) return
+		cleaned = true
+		for (let i = cleanups.length - 1; i >= 0; i--) {
+			try {
+				cleanups[i]!()
+			} catch {
+				// ignore cleanup errors
+			}
+		}
+		setDefaultLogger(null)
+		try {
+			serverLogger.close()
+		} catch {
+			// ignore close errors
+		}
+	}
+
+	try {
+		setDefaultLogger(serverLogger)
+		if (opts.captureConsole) {
+			cleanups.push(installConsoleCapture(serverLogger))
+		}
+		if (opts.logFetch) {
+			cleanups.push(installFetchLogging(serverLogger))
+		}
+		const mountedApp = app
+			.use(dexLoggerPlugin({ logger: serverLogger }))
+			.onStop(cleanup)
+		return { app: mountedApp, cleanup }
+	} catch (err) {
+		cleanup()
+		throw err
+	}
+}
+
 /**
  * Compose the Elysia production server for a Dex project with opt-in API and static build mounting.
  */
@@ -76,7 +143,11 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 	const resolvedRoot = resolved.rootDir
 	const config = opts.config ? normalizeConfig(opts.config) : await loadProjectConfig(resolvedRoot)
 
-	let app: any = new Elysia().use(dexPrettyLogger())
+	let cleanupServerLogger: (() => void) | undefined
+	try {
+		const mounted = mountServerLogger(new Elysia(), resolvedRoot, config.server?.logging)
+		let app: any = mounted.app
+		cleanupServerLogger = mounted.cleanup
 
 	const serverExtras = dexServer as Record<string, any>
 	if (config.server?.compression !== false && typeof serverExtras.dexCompression === 'function') {
@@ -236,8 +307,15 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 		)
 	}
 
-	app = await runPluginHook(config.plugins, 'onServer', app, { rootDir: resolvedRoot, mode: 'prod' })
-	return app
+		app = await runPluginHook(config.plugins, 'onServer', app, { rootDir: resolvedRoot, mode: 'prod' })
+		if (cleanupServerLogger && app && typeof app === 'object') {
+			loggerCleanups.set(app, cleanupServerLogger)
+		}
+		return app
+	} catch (err) {
+		cleanupServerLogger?.()
+		throw err
+	}
 }
 
 /**
@@ -249,12 +327,18 @@ export async function startProdServer(rootDirOrOpts?: string | ProdServerOptions
 	const config = opts.config ? normalizeConfig(opts.config) : await loadProjectConfig(resolved.rootDir)
 	const app = await createProdServer({ ...opts, config })
 
+	let port: number
 	const basePort = Number(process.env.PORT ?? config.port ?? config.server?.port ?? 7990)
-	if (!Number.isFinite(basePort) || basePort <= 0) {
-		throw new Error(`Invalid PORT: ${process.env.PORT ?? config.port}`)
-	}
+	try {
+		if (!Number.isFinite(basePort) || basePort <= 0) {
+			throw new Error(`Invalid PORT: ${process.env.PORT ?? config.port}`)
+		}
 
-	const port = listenOnAvailablePort(app, basePort)
+		port = listenOnAvailablePort(app, basePort)
+	} catch (err) {
+		loggerCleanups.get(app)?.()
+		throw err
+	}
 	registerGracefulShutdown(app)
 	if (port !== basePort) {
 		console.log(`Port ${basePort} is in use. Using ${port} instead.`)

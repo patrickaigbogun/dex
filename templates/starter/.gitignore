@@ -2,5 +2,6 @@ node_modules/
 web/public/assets/
 .dex/
 build/
+logs/
 *.log
 *.bun

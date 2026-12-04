@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { Elysia } from 'elysia'
@@ -8,6 +8,7 @@ import {
 	defineConfig,
 	defineServerConfig,
 	dexMacros,
+	logger,
 	mountWebHandler,
 	normalizeConfig,
 } from '../src/index'
@@ -258,6 +259,100 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 			} else {
 				process.env.DEX_API_ONLY = prevApiOnly
 			}
+		}
+	})
+
+	it('wires logger singleton to server logging dir in createProdServer and resets on stop', async () => {
+		const dir = await makeTempDir('dex-core-logging-')
+		const tmpLogsDir = path.join(dir, 'logs')
+		const stdoutSpy = spyOn(process.stdout, 'write').mockImplementation(() => true)
+
+		const app = await createProdServer({
+			rootDir: dir,
+			config: defineConfig({
+				server: defineServerConfig({
+					compression: false,
+					logging: { dir: tmpLogsDir },
+				}),
+			}),
+			apiModule: {
+				api: () =>
+					new Elysia().get('/user-action', () => {
+						logger.info('from-user-code', { ok: true })
+						return { ok: true }
+					}),
+			},
+		})
+
+		try {
+			app.listen(0)
+			const port = app.server?.port
+			expect(typeof port).toBe('number')
+
+			const res = await fetch(`http://127.0.0.1:${port}/api/user-action`)
+			expect(res.status).toBe(200)
+			expect(await res.json()).toEqual({ ok: true })
+		} finally {
+			await app.stop()
+			stdoutSpy.mockRestore()
+		}
+
+		const rawLog = await readFile(path.join(tmpLogsDir, 'dex.log'), 'utf8')
+		const entries = rawLog
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line) as Record<string, unknown>)
+
+		const userEntry = entries.find((e) => e.msg === 'from-user-code')
+		expect(userEntry).toBeDefined()
+		expect(userEntry?.ok).toBe(true)
+
+		const httpEntry = entries.find(
+			(e) => e.msg === 'request completed' && e.path === '/api/user-action'
+		)
+		expect(httpEntry).toBeDefined()
+		expect(httpEntry?.status).toBe(200)
+	})
+
+	it('restores console, fetch, and default logger when createProdServer fails during initialization', async () => {
+		const dir = await makeTempDir('dex-core-log-init-fail-')
+		const tmpLogsDir = path.join(dir, 'logs')
+		const origConsoleLog = console.log
+		const origFetch = globalThis.fetch
+
+		await expect(
+			createProdServer({
+				rootDir: dir,
+				config: defineConfig({
+					server: defineServerConfig({
+						compression: false,
+						logging: {
+							dir: tmpLogsDir,
+							captureConsole: true,
+							logFetch: true,
+						},
+					}),
+					plugins: [
+						{
+							name: 'failing-plugin',
+							onServer() {
+								throw new Error('plugin init boom')
+							},
+						},
+					],
+				}),
+			})
+		).rejects.toThrow('plugin init boom')
+
+		expect(console.log).toBe(origConsoleLog)
+		expect(globalThis.fetch).toBe(origFetch)
+
+		const stdoutSpy = spyOn(process.stdout, 'write').mockImplementation(() => true)
+		try {
+			logger.info('after-failed-init')
+			expect(stdoutSpy).toHaveBeenCalledTimes(1)
+		} finally {
+			stdoutSpy.mockRestore()
 		}
 	})
 })

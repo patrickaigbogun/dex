@@ -2,6 +2,15 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.8] - 2026-12-04
+
+### Added
+- Built-in structured logging via `logger` and `createLogger` exported from `@dex/core` and `@dex/server`, supporting `debug`, `info`, `warn`, `error`, and scoped `child` loggers.
+- Persistent top-level `logs/dex.log` output with automatic size and daily UTC rotation, symlink protection, and configurable retention, with `logs/` added to `.gitignore`.
+- Elysia request correlation middleware via `dexLoggerPlugin` issuing and echoing `x-request-id` headers, deriving per-request `log` instances, and redacting raw request bodies from validation errors.
+- Optional `installConsoleCapture` and `installFetchLogging` helpers that record application console calls and outgoing HTTP requests with stripped query strings and credentials without duplicating terminal output.
+- Configurable `server.logging` support in development and production servers that automatically routes the shared `logger` singleton to `logs/dex.log` and cleans up cleanly on stop or startup errors.
+
 ## [v0.6.7] - 2026-12-04
 
 ### Added

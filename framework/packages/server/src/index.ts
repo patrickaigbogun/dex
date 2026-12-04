@@ -665,4 +665,5 @@ export * from './render'
 export * from './csrf'
 export * from './compression'
 export * from './dev-console'
+export * from './logger'
 
