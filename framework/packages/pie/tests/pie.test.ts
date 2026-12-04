@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { createPie } from '../src/client'
 import { generateApi } from '../src/generator'
+import { generatePieFromElysia } from '../src/index'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -579,6 +580,132 @@ paths:
 			expect(generatedCode).toContain('(_item_id: string | number | { "item-id": string | number }):')
 			expect(generatedCode).toContain('"filter-by"?: string')
 			expect(generatedCode).toContain('Promise<PieResponse<_Bad_Schema__alert_1_, unknown>>')
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+})
+
+describe('generatePieFromElysia', () => {
+	it('fetches /openapi/json from an Elysia app and generates a valid typed Pie client file', async () => {
+		const capturedRequests: string[] = []
+		const elysiaOpenApiSpec = {
+			openapi: '3.0.3',
+			info: { title: 'Elysia Todo API', version: '1.2.0' },
+			components: {
+				schemas: {
+					Todo: {
+						type: 'object',
+						required: ['id', 'title'],
+						properties: {
+							id: { type: 'string' },
+							title: { type: 'string' },
+							done: { type: 'boolean' },
+						},
+					},
+				},
+			},
+			paths: {
+				'/api/todos': {
+					get: {
+						responses: {
+							'200': {
+								content: {
+									'application/json': {
+										schema: {
+											type: 'array',
+											items: { $ref: '#/components/schemas/Todo' },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				'/api/todos/{todoId}': {
+					get: {
+						parameters: [
+							{ name: 'todoId', in: 'path', required: true, schema: { type: 'string' } },
+						],
+						responses: {
+							'200': {
+								content: {
+									'application/json': {
+										schema: { $ref: '#/components/schemas/Todo' },
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		const mockElysiaApp = {
+			handle: async (req: Request) => {
+				capturedRequests.push(req.url)
+				const url = new URL(req.url)
+				if (url.pathname === '/openapi/json') {
+					return new Response(JSON.stringify(elysiaOpenApiSpec), {
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+					})
+				}
+				return new Response('Not Found', { status: 404 })
+			},
+		}
+
+		const tmpDir = path.join(os.tmpdir(), `dex-pie-elysia-test-${Date.now()}`)
+		mkdirSync(tmpDir, { recursive: true })
+		const outFile = path.join(tmpDir, 'generated/elysia-client.ts')
+
+		try {
+			const resultPath = await generatePieFromElysia(mockElysiaApp, {
+				outFile,
+				clientName: 'createTodoClient',
+			})
+
+			expect(capturedRequests).toEqual(['http://localhost/openapi/json'])
+			expect(resultPath).toBe(outFile)
+
+			const generatedCode = readFileSync(outFile, 'utf8')
+			expect(generatedCode).toContain('// Title: Elysia Todo API')
+			expect(generatedCode).toContain('// Version: 1.2.0')
+			expect(generatedCode).toContain('export interface Todo')
+			expect(generatedCode).toContain('export type ApiRoutes =')
+			expect(generatedCode).toContain('todos:')
+			expect(generatedCode).toContain('(todoId: string | number | { todoId: string | number }):')
+			expect(generatedCode).toContain('Promise<PieResponse<Todo[], unknown>>')
+			expect(generatedCode).toContain('export function createApiClient')
+			expect(generatedCode).toContain('export const createTodoClient = createApiClient')
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('throws when Elysia OpenAPI endpoint returns non-200 or invalid JSON', async () => {
+		const tmpDir = path.join(os.tmpdir(), `dex-pie-elysia-err-test-${Date.now()}`)
+		mkdirSync(tmpDir, { recursive: true })
+		const outFile = path.join(tmpDir, 'client.ts')
+
+		try {
+			await expect(
+				generatePieFromElysia(
+					{
+						handle: async () => new Response('Not Found', { status: 404, statusText: 'Not Found' }),
+					},
+					{ openapiPath: '/docs/json', outFile }
+				)
+			).rejects.toThrow(/expected 200 OK, got 404/)
+
+			await expect(
+				generatePieFromElysia(
+					{
+						handle: async () => new Response('not-json', { status: 200 }),
+					},
+					{ outFile }
+				)
+			).rejects.toThrow(/Invalid JSON/)
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}

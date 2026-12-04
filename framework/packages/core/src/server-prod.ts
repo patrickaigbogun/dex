@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
+import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
 	dexAssetsRoute,
@@ -76,6 +77,21 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 	const config = opts.config ? normalizeConfig(opts.config) : await loadProjectConfig(resolvedRoot)
 
 	let app: any = new Elysia().use(dexPrettyLogger())
+
+	const serverExtras = dexServer as Record<string, any>
+	if (config.server?.compression !== false && typeof serverExtras.dexCompression === 'function') {
+		app = app.use(
+			serverExtras.dexCompression(
+				typeof config.server?.compression === 'object' ? config.server.compression : {}
+			)
+		)
+	}
+
+	if (config.server?.csrf && typeof serverExtras.dexCsrf === 'function') {
+		app = app.use(
+			serverExtras.dexCsrf(typeof config.server.csrf === 'object' ? config.server.csrf : {})
+		)
+	}
 
 	let apiMod: any = opts.apiModule
 	if (!apiMod) {

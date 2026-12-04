@@ -21,6 +21,10 @@ export declare function sortRoutesByPrecedence<T extends {
 }>(routes: T[]): T[];
 export declare function fileToLayoutName(relPosixNoExt: string): string;
 /**
+ * Detect whether a route module exports a `loader` binding using Bun's AST transpiler scanner.
+ */
+export declare function detectLoaderExport(src: string, filePath: string): boolean;
+/**
  * Generate layout loader map from the layouts directory.
  */
 export declare function generateLayouts(opts?: {

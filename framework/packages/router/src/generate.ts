@@ -158,8 +158,23 @@ type RouteCacheEntry = {
 
 const ROUTE_CACHE_VERSION = 3
 
-const LOADER_EXPORT_RE =
-	/export\s+(?:async\s+)?function\s+loader\b|export\s+(?:const|let|var)\s+loader\b|export\s*\{[^}]*\bloader\b[^}]*\}/
+/**
+ * Detect whether a route module exports a `loader` binding using Bun's AST transpiler scanner.
+ */
+export function detectLoaderExport(src: string, filePath: string): boolean {
+	const loader = filePath.endsWith('.tsx')
+		? 'tsx'
+		: filePath.endsWith('.jsx')
+			? 'jsx'
+			: filePath.endsWith('.ts')
+				? 'ts'
+				: 'js'
+	try {
+		return new Bun.Transpiler({ loader }).scan(src).exports.includes('loader')
+	} catch {
+		return false
+	}
+}
 
 type RouteCache = {
 	version: typeof ROUTE_CACHE_VERSION
@@ -385,7 +400,7 @@ export async function generateFsRoutes(opts?: {
 			const importPath = toPosix(path.relative(outTsDirAbs, abs))
 			const importPathNormalized = importPath.startsWith('.') ? importPath : './' + importPath
 			const source = await readFile(abs, 'utf8')
-			const hasLoader = LOADER_EXPORT_RE.test(source)
+			const hasLoader = detectLoaderExport(source, abs)
 			route = { file: rel, path: routePath, segments, hasLoader, importPath: importPathNormalized }
 		}
 

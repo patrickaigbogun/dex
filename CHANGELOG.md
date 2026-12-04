@@ -2,6 +2,19 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.2] - 2026-12-04
+
+### Added
+- Built-in CSRF protection via `dexCsrf` backed by `Bun.CSRF`.
+- Automatic Zstd and Gzip response compression via `dexCompression` backed by `Bun.zstdCompressSync` and `Bun.gzipSync`, enabled by default in production.
+- Browser-to-terminal console forwarding in development via `dexDevConsoleRouter` and `injectDevConsoleScript`.
+- Native `Bun.CookieMap` cookie access passed directly into route `loader` contexts.
+- Declarative Elysia route caching macros via `dexMacros` and Web Standard handler mounting via `mountWebHandler`.
+- Direct Elysia OpenAPI-to-Pie client generation via `generatePieFromElysia`.
+
+### Changed
+- Replaced regex-based `loader` export detection in route generation with `Bun.Transpiler.scan`.
+
 ## [v0.6.1] - 2026-12-04
 
 ### Changed

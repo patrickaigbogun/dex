@@ -509,11 +509,13 @@ export function createDexRenderer(opts: DexRendererOptions) {
 
 		const runLoader = async (): Promise<unknown> => {
 			if (typeof pageMod.loader !== 'function') return undefined
+			const cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '')
 			return await pageMod.loader({
 				params: match.params,
 				query: url.searchParams,
 				request,
 				url,
+				cookies,
 			})
 		}
 
@@ -742,11 +744,13 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			)
 		}
 
+		const cookies = new Bun.CookieMap(ctx.request.headers.get('cookie') ?? '')
 		const data = await pageMod.loader({
 			params: match.params,
 			query: targetUrl.searchParams,
 			request: ctx.request,
 			url: targetUrl,
+			cookies,
 		})
 
 		return Response.json(

@@ -22,6 +22,8 @@ export type DexServerConfig = {
 	watchDirs?: string[]
 	subdomains?: Record<string, string>
 	fonts?: Record<string, any>
+	compression?: boolean | { threshold?: number }
+	csrf?: boolean | { secret?: string; ignorePaths?: string[] }
 }
 
 export type DexApiConfig = {

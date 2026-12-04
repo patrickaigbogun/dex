@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
+import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
 	dexAssetsRoute,
@@ -181,7 +182,14 @@ export async function createDevServer(
 		}
 		const config = opts?.preloadedConfig ?? (await loadProjectConfig(resolvedRoot))
 
-		let app: any = new Elysia().use(dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' }))
+		let app: any = new Elysia().use(
+			dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' || p === '/__dev/console' })
+		)
+
+		const dexDevConsoleRouter = (dexServer as Record<string, any>).dexDevConsoleRouter
+		if (typeof dexDevConsoleRouter === 'function') {
+			app = app.use(dexDevConsoleRouter())
+		}
 
 		const apiEntry = resolveApiEntry(resolvedRoot)
 		if (apiEntry) {
