@@ -7,23 +7,21 @@ import {
   Globe,
   Layers,
   ShieldCheck,
-  Sparkles,
   Terminal,
+  Type,
   Zap,
 } from 'lucide-react';
 
 const pillars = [
   {
     name: 'Native Go CLI',
-    slug: 'cli',
     href: '/docs/cli',
     icon: Terminal,
     description:
-      'Sub-5ms standalone Go binary for scaffolding, upstream template syncing, multi-version switching, builds, and OpenAPI codegen.',
+      'Standalone Go binary for scaffolding, upstream template syncing, multi-version switching, builds, and OpenAPI codegen.',
   },
   {
     name: 'Router',
-    slug: '@dex/router',
     href: '/docs/router',
     icon: Layers,
     description:
@@ -31,7 +29,6 @@ const pillars = [
   },
   {
     name: 'Server',
-    slug: '@dex/server',
     href: '/docs/server',
     icon: Globe,
     description:
@@ -39,15 +36,13 @@ const pillars = [
   },
   {
     name: 'Pie API Client',
-    slug: '@dex/pie',
     href: '/docs/pie',
     icon: Code2,
     description:
-      'Framework-agnostic typed route-tree HTTP client with JSON/YAML OpenAPI code generation, lifecycle hooks, and idempotent retries.',
+      'Framework-agnostic typed route-tree HTTP client with JSON and YAML OpenAPI code generation, lifecycle hooks, and idempotent retries.',
   },
   {
     name: 'Dev & Build',
-    slug: '@dex/dev',
     href: '/docs/dev',
     icon: Zap,
     description:
@@ -57,37 +52,37 @@ const pillars = [
 
 const highlights = [
   {
-    title: '6 MB Native Go CLI',
+    title: 'Native Go CLI',
     icon: Cpu,
     description:
-      'Zero-dependency Go binary with sub-5ms startup, ~/.dex multi-version management, interactive template sync, and release diffing.',
+      'Zero-dependency Go binary with multi-version management, interactive template sync, and release diffing.',
   },
   {
     title: 'ESM Code Splitting & Cache Busting',
     icon: Zap,
     description:
-      'Production builds emit client.js and content-hashed chunks/[name]-[hash].js with automatic ?v=<hash> asset cache busting in HTML.',
+      'Production builds emit content-hashed JavaScript chunks with automatic asset cache busting in HTML.',
   },
   {
     title: 'Subdomain Mounting & Canonical Redirects',
     icon: Globe,
     description:
-      'Map subdomains like docs or admin to route prefixes in dex.config.ts with clean client URLs and canonical 308 redirects.',
+      'Map subdomains like docs or admin to route prefixes with clean client URLs and canonical 308 redirects.',
   },
   {
-    title: 'Google Variable Fonts & Tailwind v4 @theme',
-    icon: Sparkles,
+    title: 'Google Variable Fonts & Tailwind v4',
+    icon: Type,
     description:
-      'Configure fonts once in dex.config.ts to inject preconnect links, CSS variables, utility classes, and Tailwind v4 @theme definitions.',
+      'Configure fonts once to inject preconnect links, CSS variables, utility classes, and Tailwind v4 theme definitions.',
   },
   {
     title: 'SSG Prerendering & Head Metadata',
     icon: BookOpen,
     description:
-      'Pre-render static routes to build/__ssg/ with RouterContext.Provider, Open Graph/Twitter tags, and Google Fonts baked into HTML.',
+      'Pre-render static routes with Open Graph tags, Twitter cards, and Google Fonts baked into HTML.',
   },
   {
-    title: '@dex/pie YAML OpenAPI & Retry Safety',
+    title: 'YAML OpenAPI & Retry Safety',
     icon: ShieldCheck,
     description:
       'Generate typed route trees from JSON or YAML OpenAPI specs and retry idempotent methods safely with exponential backoff and jitter.',
@@ -100,11 +95,6 @@ export default function HomePage() {
       <section className="relative overflow-hidden border-b border-fd-border">
         <div className="mx-auto max-w-6xl px-6 py-20 sm:py-24">
           <div className="mx-auto max-w-3xl text-center">
-            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-fd-border bg-fd-secondary/60 px-3.5 py-1.5 text-xs font-medium text-fd-foreground">
-              <Sparkles className="size-3.5 text-fd-primary" />
-              <span>Dex v0.5.0 • Native Go CLI &amp; Bun Runtime</span>
-            </div>
-
             <h1 className="text-4xl font-bold tracking-tight text-fd-foreground sm:text-6xl">
               Composable, Bun-First Full-Stack Framework
             </h1>
@@ -172,13 +162,8 @@ dex scaffold my-app && cd my-app && dex start`}</code>
                 className="group flex flex-col justify-between rounded-xl border border-fd-border bg-fd-card p-6 transition-colors hover:border-fd-primary/50 hover:bg-fd-accent/40"
               >
                 <div>
-                  <div className="mb-4 flex items-center justify-between">
-                    <div className="inline-flex size-10 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary/60 text-fd-foreground">
-                      <Icon className="size-5" />
-                    </div>
-                    <span className="rounded-md border border-fd-border bg-fd-secondary/40 px-2.5 py-0.5 text-xs font-medium text-fd-muted-foreground">
-                      {pillar.slug}
-                    </span>
+                  <div className="mb-4 inline-flex size-10 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary/60 text-fd-foreground">
+                    <Icon className="size-5" />
                   </div>
                   <h3 className="text-lg font-semibold text-fd-foreground">{pillar.name}</h3>
                   <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground">
@@ -200,19 +185,15 @@ dex scaffold my-app && cd my-app && dex start`}</code>
         <div className="mx-auto max-w-6xl px-6 py-16 sm:py-20">
           <div className="mb-10 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div className="max-w-2xl">
-              <div className="mb-2 inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-fd-primary">
-                <Sparkles className="size-3.5" />
-                <span>Release Highlights</span>
-              </div>
               <h2 className="text-2xl font-bold tracking-tight text-fd-foreground sm:text-3xl">
-                What&apos;s New in v0.5.0
+                Key Capabilities
               </h2>
             </div>
             <Link
               href="/docs/getting-started"
               className="inline-flex items-center gap-1.5 text-sm font-medium text-fd-primary hover:underline"
             >
-              <span>Get started with v0.5.0</span>
+              <span>Get started</span>
               <ArrowRight className="size-4" />
             </Link>
           </div>
