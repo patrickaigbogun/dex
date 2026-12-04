@@ -40,7 +40,7 @@ type DexMetadata struct {
 }
 
 // DefaultPackages lists the default framework packages bundled into scaffolded projects.
-var DefaultPackages = []string{"core", "router", "server", "dev", "pie", "validation"}
+var DefaultPackages = []string{"shared", "core", "router", "server", "dev", "pie", "validation"}
 
 var configCandidates = []string{
 	filepath.Join("config", "core", "index.ts"),
@@ -83,7 +83,7 @@ func ResolveEnabledPackages(root string) []string {
 		{"validation", "validation"},
 	}
 
-	pkgs := []string{"core"}
+	pkgs := []string{"shared", "core"}
 	foundAnySplit := false
 	for _, m := range mapping {
 		if hasConfigVariant(coreConfigDir, m.configName) {

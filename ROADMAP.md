@@ -128,7 +128,7 @@
 - [x] **Security, Compression & API Ergonomics — v0.6.2** — Built-in CSRF protection, native cookie helpers in loaders and middleware, Zstd and Gzip response compression, browser-to-terminal dev console forwarding, declarative Elysia macros, Web Standard handler mounting, and automatic OpenAPI generation feeding directly into the typed API client.
 - [x] **Full-Stack Adapters — v0.6.3** — Modular adapter architecture with dedicated adapter configuration and `dex construct`, first-class Drizzle ORM with `dex db` commands, Better Auth integration, S3, local filesystem, and browser storage, SMTP and HTTP email, Redis caching, and BullMQ-backed queues.
 - [x] **Full-Codebase Hardening — v0.6.4 – v0.6.5** — Hardened CSRF double-submit verification, wired dev console forwarding, extended compression to responses, fixed SMTP `STARTTLS` and timeouts, hardened Go CLI symlink and redirect safety, fixed boolean flag parsing and `dex db` flag passthrough, repaired release packaging, and fixed curated templates.
-- [ ] **Shared Core Utilities — v0.6.6** — Extract duplicated config loading, lazy environment resolution, formatted error reporting, and path and URL safety helpers into a single zero-dependency shared package used across all core packages and adapters.
+- [x] **Shared Core Utilities — v0.6.6** — Extracted duplicated config loading, lazy environment resolution, formatted error reporting, and path and URL safety helpers into a single zero-dependency shared package used across core packages and adapters.
 
 ### Plugin Architecture Expansion — v0.6.7
 - [ ] Formalize plugin and hook interfaces aligned with the new runtime and adapter APIs for:

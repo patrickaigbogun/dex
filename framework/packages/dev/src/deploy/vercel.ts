@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
+import { loadConfigFile } from '@dex/shared'
 import { dexBuildClient, dexPrepareBuild, dexPrerender, resolveProjectPaths } from '../tasks'
 
 export type VercelBuildOptions = {
@@ -90,49 +90,29 @@ async function updateBuildHtmlCacheBusting(buildDir: string, clientHash: string 
 	}
 }
 
+const SUBDOMAINS_CONFIG_CANDIDATES = [
+	'config/core/index.ts',
+	'config/core/index.js',
+	'config/core/index.mjs',
+	'config/core/index.json',
+	'dex.config.ts',
+	'dex.config.js',
+	'dex.config.mjs',
+	'dex.config.json',
+	'config/dex.config.ts',
+	'config/dex.config.js',
+	'config/dex.config.mjs',
+	'config/dex.config.json',
+] as const
+
 async function loadSubdomainsConfig(rootDir: string): Promise<Record<string, string>> {
-	const candidates = [
-		'config/core/index.ts',
-		'config/core/index.js',
-		'config/core/index.mjs',
-		'config/core/index.json',
-		'dex.config.ts',
-		'dex.config.js',
-		'dex.config.mjs',
-		'dex.config.json',
-		'config/dex.config.ts',
-		'config/dex.config.js',
-		'config/dex.config.mjs',
-		'config/dex.config.json',
-	]
-	for (const filename of candidates) {
-		const cfgPath = path.join(rootDir, filename)
-		if (!existsSync(cfgPath)) continue
-		try {
-			if (filename.endsWith('.json')) {
-				const raw = JSON.parse(await readFile(cfgPath, 'utf8'))
-				const subdomains = raw?.subdomains ?? raw?.server?.subdomains
-				if (subdomains && typeof subdomains === 'object') {
-					return subdomains as Record<string, string>
-				}
-				return {}
-			}
-			const mod: any = await import(pathToFileURL(cfgPath).href + `?t=${Date.now()}`)
-			const cfg = mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod
-			const subdomains = cfg?.subdomains ?? cfg?.server?.subdomains
-			if (subdomains && typeof subdomains === 'object') {
-				return subdomains as Record<string, string>
-			}
-			return {}
-		} catch (err) {
-			const cause = err instanceof Error ? err.message : String(err)
-			throw new Error(
-				`Failed to load Dex configuration at ${cfgPath}: ${cause}\n` +
-					`Fix: Check the syntax and exports of ${filename}.\n` +
-					`Docs: https://dex.dev/docs/configuration`,
-				{ cause: err }
-			)
-		}
+	const loaded = await loadConfigFile<Record<string, any>>(rootDir, SUBDOMAINS_CONFIG_CANDIDATES, {
+		docsPath: '/configuration',
+	})
+	const cfg = loaded?.config
+	const subdomains = cfg?.subdomains ?? cfg?.server?.subdomains
+	if (subdomains && typeof subdomains === 'object') {
+		return subdomains as Record<string, string>
 	}
 	return {}
 }

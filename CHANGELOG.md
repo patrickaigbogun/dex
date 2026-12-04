@@ -2,6 +2,15 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.6] - 2026-12-04
+
+### Added
+- Zero-dependency `@dex/shared` leaf package consolidating lazy environment resolution, formatted error reporting with docs links, unified config file loading, and URL and relative-path safety helpers.
+
+### Changed
+- Deduplicated config file discovery and loading across `@dex/core` and `@dex/dev` to use `@dex/shared`, rejecting non-object and null configuration exports consistently.
+- Added `@dex/shared` to workspace type builds, release package archives, and Go CLI default and split-config package resolution.
+
 ## [v0.6.5] - 2026-12-04
 
 ### Fixed

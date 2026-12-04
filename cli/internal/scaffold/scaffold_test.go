@@ -323,7 +323,7 @@ func TestResolveEnabledPackages(t *testing.T) {
 			}
 		}
 		got := core.ResolveEnabledPackages(dir)
-		want := []string{"core", "router", "server", "pie", "validation"}
+		want := []string{"shared", "core", "router", "server", "pie", "validation"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("ResolveEnabledPackages = %v, want %v", got, want)
 		}
@@ -361,7 +361,7 @@ func TestCmdInstall_ReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 
 	repo := "testowner/dex"
 	tag := "v0.4.0"
-	pkgs := []string{"core", "router", "server", "pie"}
+	pkgs := []string{"shared", "core", "router", "server", "pie"}
 	sums := make(map[string]string)
 	for _, pkg := range pkgs {
 		asset := "dex-package-" + pkg + ".tgz"
@@ -548,7 +548,7 @@ func TestCmdSync_PackageUpgradeHappyPath(t *testing.T) {
 
 	repo := "testowner/dex"
 	targetTag := "v0.4.0"
-	pkgs := []string{"core", "router"}
+	pkgs := []string{"shared", "core", "router"}
 	sums := make(map[string]string)
 	for _, pkg := range pkgs {
 		asset := "dex-package-" + pkg + ".tgz"

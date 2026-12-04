@@ -1,0 +1,300 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+	DEX_DOCS_BASE_URL,
+	assertSafeRelativePath,
+	formatDexError,
+	hasUnsafeUrlScheme,
+	isSafeHttpUrl,
+	lazyEnv,
+	loadConfigFile,
+	missingPeerDepError,
+	resolveValueOrEnv,
+} from '../src/index';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = 'dex-shared-test-'): string {
+	const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	while (tempDirs.length > 0) {
+		const dir = tempDirs.pop()!;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+describe('@dex/shared env helpers', () => {
+	it('lazyEnv reads Bun.env lazily and reflects mutations', () => {
+		const key = 'DEX_SHARED_TEST_LAZY_ENV';
+		const prev = Bun.env[key];
+		delete Bun.env[key];
+		try {
+			expect(lazyEnv(key)).toBeUndefined();
+			Bun.env[key] = 'first-value';
+			expect(lazyEnv(key)).toBe('first-value');
+			Bun.env[key] = 'updated-value';
+			expect(lazyEnv(key)).toBe('updated-value');
+			delete Bun.env[key];
+			expect(lazyEnv(key)).toBeUndefined();
+		} finally {
+			if (prev === undefined) {
+				delete Bun.env[key];
+			} else {
+				Bun.env[key] = prev;
+			}
+		}
+	});
+
+	it('lazyEnv reads variables set via process.env', () => {
+		const key = 'DEX_SHARED_TEST_PROCESS_FALLBACK';
+		const prevProc = process.env[key];
+		delete process.env[key];
+		try {
+			expect(lazyEnv(key)).toBeUndefined();
+			process.env[key] = 'from-process-env';
+			expect(lazyEnv(key)).toBe('from-process-env');
+		} finally {
+			if (prevProc === undefined) {
+				delete process.env[key];
+			} else {
+				process.env[key] = prevProc;
+			}
+		}
+	});
+
+	it('resolveValueOrEnv resolves explicit string, lazy getter override, or env fallback', () => {
+		const key = 'DEX_SHARED_TEST_RESOLVE_ENV';
+		const prev = Bun.env[key];
+		Bun.env[key] = 'from-env';
+		try {
+			expect(resolveValueOrEnv('explicit-str', key)).toBe('explicit-str');
+
+			let dynamic = 'initial-getter';
+			const getter = () => dynamic;
+			expect(resolveValueOrEnv(getter, key)).toBe('initial-getter');
+			dynamic = 'updated-getter';
+			expect(resolveValueOrEnv(getter, key)).toBe('updated-getter');
+
+			expect(resolveValueOrEnv(undefined, key)).toBe('from-env');
+			expect(resolveValueOrEnv(() => undefined, key)).toBe('from-env');
+
+			delete Bun.env[key];
+			expect(resolveValueOrEnv(undefined, key)).toBeUndefined();
+		} finally {
+			if (prev === undefined) {
+				delete Bun.env[key];
+			} else {
+				Bun.env[key] = prev;
+			}
+		}
+	});
+});
+
+describe('@dex/shared error helpers', () => {
+	it('exports DEX_DOCS_BASE_URL', () => {
+		expect(DEX_DOCS_BASE_URL).toBe('https://dex.dev/docs');
+	});
+
+	it('formatDexError formats message, Fix, Docs, and preserves cause', () => {
+		const rootCause = new Error('ENOENT');
+		const err = formatDexError({
+			message: 'Could not read config',
+			fix: 'Create dex.config.ts',
+			docsPath: 'configuration',
+			cause: rootCause,
+		});
+
+		expect(err).toBeInstanceOf(Error);
+		expect(err.cause).toBe(rootCause);
+		expect(err.message).toContain('Could not read config');
+		expect(err.message).toContain('Fix: Create dex.config.ts');
+		expect(err.message).toContain('Docs: https://dex.dev/docs/configuration');
+
+		const leadingSlash = formatDexError({
+			message: 'Broken route',
+			docsPath: '/routing',
+		});
+		expect(leadingSlash.message).toContain('Docs: https://dex.dev/docs/routing');
+		expect(leadingSlash.message).not.toContain('Fix:');
+	});
+
+	it('missingPeerDepError produces actionable dex construct and bun add guidance', () => {
+		const err = missingPeerDepError('drizzle-orm', 'database adapter');
+		expect(err).toBeInstanceOf(Error);
+		expect(err.message).toContain('drizzle-orm');
+		expect(err.message).toContain('database adapter');
+		expect(err.message).toContain('dex construct');
+		expect(err.message).toContain('bun add drizzle-orm');
+	});
+});
+
+describe('@dex/shared loadConfigFile', () => {
+	it('returns null when no candidate files exist', async () => {
+		const dir = makeTempDir();
+		// Directory with candidate name should be ignored
+		mkdirSync(path.join(dir, 'dex.config.json'));
+		const result = await loadConfigFile(dir, ['dex.config.ts', 'dex.config.json']);
+		expect(result).toBeNull();
+	});
+
+	it('loads valid JSON config and respects candidate order', async () => {
+		const dir = makeTempDir();
+		writeFileSync(path.join(dir, 'second.json'), JSON.stringify({ port: 9999 }), 'utf8');
+		writeFileSync(path.join(dir, 'first.json'), JSON.stringify({ port: 4100, name: 'dex' }), 'utf8');
+
+		const result = await loadConfigFile<{ port: number; name: string }>(dir, [
+			'missing.ts',
+			'first.json',
+			'second.json',
+		]);
+
+		expect(result).not.toBeNull();
+		expect(result!.path).toBe(path.join(dir, 'first.json'));
+		expect(result!.config).toEqual({ port: 4100, name: 'dex' });
+	});
+
+	it('loads valid TS/JS configs unwrapping default, dexConfig, config, or module', async () => {
+		const dir1 = makeTempDir();
+		writeFileSync(path.join(dir1, 'dex.config.ts'), `export default { mode: 'spa', port: 3001 };\n`, 'utf8');
+		const res1 = await loadConfigFile<{ mode: string; port: number }>(dir1, ['dex.config.ts']);
+		expect(res1?.config).toEqual({ mode: 'spa', port: 3001 });
+
+		const dir2 = makeTempDir();
+		writeFileSync(path.join(dir2, 'dex.config.ts'), `export const dexConfig = { port: 3002 };\n`, 'utf8');
+		const res2 = await loadConfigFile<{ port: number }>(dir2, ['dex.config.ts']);
+		expect(res2?.config).toEqual({ port: 3002 });
+
+		const dir3 = makeTempDir();
+		writeFileSync(path.join(dir3, 'dex.config.mjs'), `export const config = { port: 3003 };\n`, 'utf8');
+		const res3 = await loadConfigFile<{ port: number }>(dir3, ['dex.config.mjs']);
+		expect(res3?.config).toEqual({ port: 3003 });
+	});
+
+	it('throws formatted DexError on broken JSON config', async () => {
+		const dir = makeTempDir();
+		const cfgPath = path.join(dir, 'dex.config.json');
+		writeFileSync(cfgPath, '{ invalid json', 'utf8');
+
+		let caught: unknown;
+		try {
+			await loadConfigFile(dir, ['dex.config.json'], {
+				label: 'dex-core',
+				docsPath: '/configuration',
+			});
+		} catch (err) {
+			caught = err;
+		}
+
+		expect(caught).toBeInstanceOf(Error);
+		const error = caught as Error;
+		expect(error.message).toContain('[dex-core]');
+		expect(error.message).toContain(cfgPath);
+		expect(error.message).toContain('Fix:');
+		expect(error.message).toContain('Docs: https://dex.dev/docs/configuration');
+		expect(error.cause).toBeDefined();
+	});
+
+	it('throws formatted DexError on broken TS config', async () => {
+		const dir = makeTempDir();
+		const cfgPath = path.join(dir, 'dex.config.ts');
+		writeFileSync(cfgPath, `throw new Error('boom in config');\n`, 'utf8');
+
+		let caught: unknown;
+		try {
+			await loadConfigFile(dir, ['dex.config.ts'], {
+				label: 'dex-router',
+				docsPath: 'configuration',
+			});
+		} catch (err) {
+			caught = err;
+		}
+
+		expect(caught).toBeInstanceOf(Error);
+		const error = caught as Error;
+		expect(error.message).toContain('[dex-router]');
+		expect(error.message).toContain(cfgPath);
+		expect(error.message).toContain('boom in config');
+		expect(error.message).toContain('Fix:');
+		expect(error.message).toContain('Docs: https://dex.dev/docs/configuration');
+		expect(error.cause).toBeInstanceOf(Error);
+	});
+});
+
+describe('@dex/shared safety helpers', () => {
+	it('hasUnsafeUrlScheme catches dangerous schemes, control chars, and protocol-relative/backslash bypasses', () => {
+		expect(hasUnsafeUrlScheme('javascript:alert(1)')).toBe(true);
+		expect(hasUnsafeUrlScheme('JAVASCRIPT:alert(1)')).toBe(true);
+		expect(hasUnsafeUrlScheme('data:text/html,<script>alert(1)</script>')).toBe(true);
+		expect(hasUnsafeUrlScheme('vbscript:msgbox(1)')).toBe(true);
+		expect(hasUnsafeUrlScheme('\x00\x1f  javascript:alert(1)')).toBe(true);
+		expect(hasUnsafeUrlScheme('java\tscript:alert(1)')).toBe(true);
+		expect(hasUnsafeUrlScheme('da\x01ta:text/html,hi')).toBe(true);
+		expect(hasUnsafeUrlScheme('//evil.com')).toBe(true);
+		expect(hasUnsafeUrlScheme('/\\evil.com')).toBe(true);
+		expect(hasUnsafeUrlScheme('\\/evil.com')).toBe(true);
+		expect(hasUnsafeUrlScheme('\\\\evil.com')).toBe(true);
+		expect(hasUnsafeUrlScheme('\x00\\\\evil.com')).toBe(true);
+		expect(hasUnsafeUrlScheme('\x01\\/evil.com')).toBe(true);
+		expect(hasUnsafeUrlScheme('  /\\evil.com')).toBe(true);
+
+		expect(hasUnsafeUrlScheme('https://dex.dev/docs')).toBe(false);
+		expect(hasUnsafeUrlScheme('http://localhost:3000/api')).toBe(false);
+		expect(hasUnsafeUrlScheme('/safe/path')).toBe(false);
+		expect(hasUnsafeUrlScheme('relative/path')).toBe(false);
+		expect(hasUnsafeUrlScheme('mailto:hi@dex.dev')).toBe(false);
+	});
+
+	it('isSafeHttpUrl allows relative paths and http/https URLs while rejecting unsafe URLs', () => {
+		expect(isSafeHttpUrl('https://dex.dev/docs')).toBe(true);
+		expect(isSafeHttpUrl('http://localhost:3000/test?a=1#b')).toBe(true);
+		expect(isSafeHttpUrl('/dashboard')).toBe(true);
+		expect(isSafeHttpUrl('docs/getting-started')).toBe(true);
+		expect(isSafeHttpUrl('./local')).toBe(true);
+		expect(isSafeHttpUrl('?page=2')).toBe(true);
+		expect(isSafeHttpUrl('#section')).toBe(true);
+
+		expect(isSafeHttpUrl('')).toBe(false);
+		expect(isSafeHttpUrl('   ')).toBe(false);
+		expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+		expect(isSafeHttpUrl('data:text/plain,hi')).toBe(false);
+		expect(isSafeHttpUrl('vbscript:x')).toBe(false);
+		expect(isSafeHttpUrl('ftp://example.com')).toBe(false);
+		expect(isSafeHttpUrl('file:///etc/passwd')).toBe(false);
+		expect(isSafeHttpUrl('mailto:test@example.com')).toBe(false);
+		expect(isSafeHttpUrl('//evil.com')).toBe(false);
+		expect(isSafeHttpUrl('/\\evil.com')).toBe(false);
+		expect(isSafeHttpUrl('\\/evil.com')).toBe(false);
+		expect(isSafeHttpUrl('\\\\evil.com')).toBe(false);
+		expect(isSafeHttpUrl('\x00https://example.com')).toBe(false);
+		expect(isSafeHttpUrl('ht\ttp://example.com')).toBe(false);
+	});
+
+	it('assertSafeRelativePath accepts valid relative paths and rejects traversal/unsafe inputs', () => {
+		const baseDir = path.resolve('/tmp/dex-safe-root');
+
+		expect(assertSafeRelativePath(baseDir, 'app.ts')).toBe(path.join(baseDir, 'app.ts'));
+		expect(assertSafeRelativePath(baseDir, 'src/routes/index.tsx')).toBe(
+			path.join(baseDir, 'src/routes/index.tsx')
+		);
+		expect(assertSafeRelativePath(baseDir, './nested/file..v2.ts')).toBe(
+			path.join(baseDir, 'nested/file..v2.ts')
+		);
+		expect(assertSafeRelativePath(baseDir, '.env.local')).toBe(path.join(baseDir, '.env.local'));
+
+		expect(() => assertSafeRelativePath(baseDir, '')).toThrow();
+		expect(() => assertSafeRelativePath(baseDir, 'foo\0bar.ts')).toThrow(/null/i);
+		expect(() => assertSafeRelativePath(baseDir, 'foo\\bar.ts')).toThrow(/backslash/i);
+		expect(() => assertSafeRelativePath(baseDir, '..\\secret.txt')).toThrow(/backslash/i);
+		expect(() => assertSafeRelativePath(baseDir, '/etc/passwd')).toThrow(/leading slash/i);
+		expect(() => assertSafeRelativePath(baseDir, '..')).toThrow(/traversal/i);
+		expect(() => assertSafeRelativePath(baseDir, '../outside.txt')).toThrow(/traversal/i);
+		expect(() => assertSafeRelativePath(baseDir, 'src/../../outside.txt')).toThrow(/traversal/i);
+		expect(() => assertSafeRelativePath(baseDir, 'src/../file.ts')).toThrow(/traversal/i);
+	});
+});

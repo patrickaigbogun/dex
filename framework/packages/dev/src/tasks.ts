@@ -1,12 +1,13 @@
 import { spawnGroup } from './index'
 import type { BunPlugin } from 'bun'
-import { existsSync, readdirSync, readFileSync, realpathSync, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, watch as fsWatch, type FSWatcher } from 'node:fs'
 import { mkdir, rm, readFile, writeFile, cp as fsCp } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import React from 'react'
 import { prerender } from 'react-dom/static'
 import { getPublicEnvDefines, injectHeadMeta, injectGoogleFonts, type DexFontsConfig } from '@dex/server'
+import { loadConfigFile } from '@dex/shared'
 import type { RenderStrategy } from '@dex/router'
 import { generateFsRoutes, generateLayouts, watchFsRoutes } from '@dex/router/generate'
 import ts from 'typescript'
@@ -100,26 +101,10 @@ const CONFIG_CANDIDATES = [
 ] as const
 
 async function loadDevProjectConfig(rootDir: string): Promise<Record<string, any>> {
-	for (const rel of CONFIG_CANDIDATES) {
-		const candidate = path.join(rootDir, rel)
-		if (!existsSync(candidate)) continue
-		try {
-			if (candidate.endsWith('.json')) {
-				return JSON.parse(readFileSync(candidate, 'utf8')) ?? {}
-			}
-			const mod: any = await import(`${pathToFileURL(candidate).href}?t=${Date.now()}`)
-			return mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod ?? {}
-		} catch (err) {
-			const cause = err instanceof Error ? err.message : String(err)
-			throw new Error(
-				`Failed to load Dex configuration at ${candidate}: ${cause}\n` +
-					`Fix: Check the syntax and exports of ${rel} (it should export a valid config object or valid JSON).\n` +
-					`Docs: https://dex.dev/docs/configuration`,
-				{ cause: err }
-			)
-		}
-	}
-	return {}
+	const loaded = await loadConfigFile<Record<string, any>>(rootDir, CONFIG_CANDIDATES, {
+		docsPath: '/configuration',
+	})
+	return loaded?.config ?? {}
 }
 
 function resolveBuildOutDirRel(cfg: Record<string, any>): string {

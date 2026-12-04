@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import type { RenderStrategy } from '@dex/router'
+import { loadConfigFile } from '@dex/shared'
 import type { DexPlugin } from './plugins'
 
 export type DexRenderStrategy = RenderStrategy
@@ -206,29 +205,8 @@ export function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
  */
 export async function loadProjectConfig(rootDir = process.cwd()): Promise<DexCoreConfig> {
 	const resolvedRoot = path.resolve(rootDir)
-
-	for (const rel of CORE_CONFIG_CANDIDATES) {
-		const candidate = path.join(resolvedRoot, rel)
-		if (!existsSync(candidate)) continue
-
-		try {
-			if (candidate.endsWith('.json')) {
-				const raw = JSON.parse(readFileSync(candidate, 'utf8')) as DexCoreConfig
-				return normalizeConfig(raw ?? {})
-			}
-			const mod: any = await import(`${pathToFileURL(candidate).href}?t=${Date.now()}`)
-			const raw: DexCoreConfig = mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod ?? {}
-			return normalizeConfig(raw)
-		} catch (err) {
-			const cause = err instanceof Error ? err.message : String(err)
-			throw new Error(
-				`Failed to load Dex configuration at ${candidate}: ${cause}\n` +
-					`Fix: Check the syntax and exports of ${rel} (it should export a valid config object or valid JSON).\n` +
-					`Docs: https://dex.dev/docs/configuration`,
-				{ cause: err }
-			)
-		}
-	}
-
-	return normalizeConfig({})
+	const loaded = await loadConfigFile<DexCoreConfig>(resolvedRoot, CORE_CONFIG_CANDIDATES, {
+		docsPath: '/configuration',
+	})
+	return normalizeConfig(loaded?.config ?? {})
 }

@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { types } from 'node:util'
+import { loadConfigFile } from '@dex/shared'
 
 export type DexAdapterEntry<T = Record<string, unknown>> = boolean | T
 
@@ -74,34 +74,34 @@ export function getEnabledAdapters(cfg: DexAdaptersConfig): string[] {
 export async function loadAdaptersConfig(rootDir = process.cwd()): Promise<DexAdaptersConfig> {
 	const resolvedRoot = path.resolve(rootDir)
 
-	for (const rel of ADAPTERS_CONFIG_CANDIDATES) {
-		const candidate = path.join(resolvedRoot, rel)
-		if (!existsSync(candidate)) continue
+	let loaded: Awaited<ReturnType<typeof loadConfigFile<unknown>>>
+	try {
+		loaded = await loadConfigFile<unknown>(resolvedRoot, ADAPTERS_CONFIG_CANDIDATES)
+	} catch (err) {
+		const cause = err instanceof Error ? err.message : String(err)
+		throw new Error(`Failed to load Dex adapters configuration: ${cause}`, { cause: err })
+	}
 
-		try {
-			let raw: unknown
-			if (candidate.endsWith('.json')) {
-				raw = JSON.parse(readFileSync(candidate, 'utf8'))
-			} else {
-				const mod: any = await import(`${pathToFileURL(candidate).href}?t=${Date.now()}`)
-				const hasDefault = mod != null && typeof mod === 'object' && 'default' in mod
-				raw = hasDefault ? mod.default : (mod?.adaptersConfig ?? mod?.config ?? mod)
-			}
+	if (!loaded) {
+		return {}
+	}
 
-			if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-				throw new Error(`Expected an object export or JSON object in ${rel}`)
-			}
-
-			return raw as DexAdaptersConfig
-		} catch (err) {
-			const cause = err instanceof Error ? err.message : String(err)
-			throw new Error(
-				`Failed to load Dex adapters configuration at ${candidate}: ${cause}\n` +
-					`Fix: Check the syntax and exports of ${rel} (it should export a valid adapters config object or valid JSON).`,
-				{ cause: err }
-			)
+	let raw: unknown = loaded.config
+	if (types.isModuleNamespaceObject(raw)) {
+		const mod = raw as Record<string, unknown>
+		if ('default' in mod) {
+			raw = mod.default
+		} else if ('adaptersConfig' in mod) {
+			raw = mod.adaptersConfig
 		}
 	}
 
-	return {}
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+		throw new Error(
+			`Failed to load Dex adapters configuration at ${loaded.path}: Expected an object export or JSON object\n` +
+				`Fix: Check the syntax and exports of ${path.relative(resolvedRoot, loaded.path)} (it should export a valid adapters config object or valid JSON).`
+		)
+	}
+
+	return raw as DexAdaptersConfig
 }

@@ -19,12 +19,58 @@
         "react-dom": "19.3.1",
       },
     },
+    "packages/adapters/auth": {
+      "name": "@dex/adapter-auth",
+      "version": "0.6.3",
+      "dependencies": {
+        "elysia": "^1.4.21",
+      },
+      "peerDependencies": {
+        "better-auth": ">=1.0.0",
+      },
+      "optionalPeers": [
+        "better-auth",
+      ],
+    },
+    "packages/adapters/cache": {
+      "name": "@dex/adapter-cache",
+      "version": "0.6.3",
+    },
+    "packages/adapters/db": {
+      "name": "@dex/adapter-db",
+      "version": "0.6.3",
+      "peerDependencies": {
+        "drizzle-orm": ">=0.30.0",
+      },
+      "optionalPeers": [
+        "drizzle-orm",
+      ],
+    },
+    "packages/adapters/mail": {
+      "name": "@dex/adapter-mail",
+      "version": "0.6.3",
+    },
+    "packages/adapters/queue": {
+      "name": "@dex/adapter-queue",
+      "version": "0.6.3",
+      "peerDependencies": {
+        "bullmq": "^5.0.0",
+      },
+      "optionalPeers": [
+        "bullmq",
+      ],
+    },
+    "packages/adapters/storage": {
+      "name": "@dex/adapter-storage",
+      "version": "0.6.3",
+    },
     "packages/core": {
       "name": "@dex/core",
       "version": "0.5.0",
       "dependencies": {
         "@dex/router": "workspace:*",
         "@dex/server": "workspace:*",
+        "@dex/shared": "workspace:*",
         "elysia": "^1.4.21",
       },
       "devDependencies": {
@@ -41,6 +87,7 @@
       "version": "0.5.0",
       "dependencies": {
         "@dex/server": "workspace:*",
+        "@dex/shared": "workspace:*",
       },
       "devDependencies": {
         "@types/react": "^19.2.14",
@@ -88,6 +135,10 @@
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
       },
+    },
+    "packages/shared": {
+      "name": "@dex/shared",
+      "version": "0.6.6",
     },
     "packages/validation": {
       "name": "@dex/validation",
@@ -147,6 +198,18 @@
 
     "@changesets/write": ["@changesets/write@0.4.0", "", { "dependencies": { "@changesets/types": "^6.1.0", "fs-extra": "^7.0.1", "human-id": "^4.1.1", "prettier": "^2.7.1" } }, "sha512-CdTLvIOPiCNuH71pyDu3rA+Q0n65cmAbXnwWH84rKGiFumFzkmHNT8KHTMEchcxN+Kl8I54xGUhJ7l3E7X396Q=="],
 
+    "@dex/adapter-auth": ["@dex/adapter-auth@workspace:packages/adapters/auth"],
+
+    "@dex/adapter-cache": ["@dex/adapter-cache@workspace:packages/adapters/cache"],
+
+    "@dex/adapter-db": ["@dex/adapter-db@workspace:packages/adapters/db"],
+
+    "@dex/adapter-mail": ["@dex/adapter-mail@workspace:packages/adapters/mail"],
+
+    "@dex/adapter-queue": ["@dex/adapter-queue@workspace:packages/adapters/queue"],
+
+    "@dex/adapter-storage": ["@dex/adapter-storage@workspace:packages/adapters/storage"],
+
     "@dex/core": ["@dex/core@workspace:packages/core"],
 
     "@dex/dev": ["@dex/dev@workspace:packages/dev"],
@@ -156,6 +219,8 @@
     "@dex/router": ["@dex/router@workspace:packages/router"],
 
     "@dex/server": ["@dex/server@workspace:packages/server"],
+
+    "@dex/shared": ["@dex/shared@workspace:packages/shared"],
 
     "@dex/validation": ["@dex/validation@workspace:packages/validation"],
 
