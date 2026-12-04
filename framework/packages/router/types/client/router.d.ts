@@ -28,15 +28,19 @@ export declare function findMatchingRoute(routes: Route[], pathname: string): {
  * Apply route or dynamic head metadata to `document.title` and `<meta>` tags.
  */
 export declare function applyMetadata(meta?: Metadata): void;
-export type HeadProps = Metadata;
+export type HeadProps = Metadata & {
+    canonical?: string;
+    children?: React.ReactNode;
+};
 /**
- * Update document `<title>` and `<meta>` tags from a component effect.
+ * Imperatively update `document.title` and `<meta>` tags from a component effect,
+ * cleaning up any `<meta>` tags created by this hook on unmount.
  */
 export declare function useHead(meta?: Metadata): void;
 /**
- * Declarative head metadata component that updates `<title>` and `<meta>` tags on mount/update.
+ * Declarative head metadata component powered by React 19 native `<title>`, `<meta>`, and `<link>` hoisting.
  */
-export declare function Head(props: HeadProps): null;
+export declare function Head(props: HeadProps): import("react/jsx-runtime").JSX.Element;
 export declare function resolveLayoutName(sel: LayoutSelector | undefined): string | undefined;
 /**
  * Access route params from the current match.

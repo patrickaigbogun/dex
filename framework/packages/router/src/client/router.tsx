@@ -61,9 +61,7 @@ function getLazyRouteView(
 		}
 
 		function ResolvedRouteView() {
-			useEffect(() => {
-				applyMetadata(pageMod.metadata)
-			}, [])
+			useHead(pageMod.metadata)
 
 			const pageContent = <Page />
 			return Layout ? <Layout>{pageContent}</Layout> : pageContent
@@ -372,7 +370,20 @@ function isSafeMetaUrl(val?: string): boolean {
 	return true
 }
 
-function upsertMetaTag(attr: 'name' | 'property', key: string, value: string) {
+function removeDomNode(node: { remove?: () => void; parentNode?: { removeChild?: (child: any) => any } | null }) {
+	if (typeof node.remove === 'function') {
+		node.remove()
+	} else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+		node.parentNode.removeChild(node)
+	}
+}
+
+function upsertMetaTag(
+	attr: 'name' | 'property',
+	key: string,
+	value: string,
+	createdTags?: HTMLMetaElement[]
+) {
 	if (typeof document === 'undefined') return
 	const selector = `meta[${attr}="${key}"]`
 	let tag = document.querySelector?.(selector) as HTMLMetaElement | null
@@ -385,6 +396,7 @@ function upsertMetaTag(attr: 'name' | 'property', key: string, value: string) {
 			;(tag as any)[attr] = key
 		}
 		document.head.appendChild(tag)
+		createdTags?.push(tag)
 	}
 	if (typeof tag.setAttribute === 'function') {
 		tag.setAttribute('content', value)
@@ -392,55 +404,80 @@ function upsertMetaTag(attr: 'name' | 'property', key: string, value: string) {
 	tag.content = value
 }
 
-/**
- * Apply route or dynamic head metadata to `document.title` and `<meta>` tags.
- */
-export function applyMetadata(meta?: Metadata) {
-	if (!meta || typeof document === 'undefined') return
+function applyMetadataInternal(meta?: Metadata, createdTags?: HTMLMetaElement[]): string | undefined {
+	if (!meta || typeof document === 'undefined') return undefined
 	const title = typeof meta.title === 'string' ? meta.title : meta.ogTitle
 	if (typeof title === 'string') {
 		document.title = title
 	}
 
 	if (typeof meta.description === 'string') {
-		upsertMetaTag('name', 'description', meta.description)
+		upsertMetaTag('name', 'description', meta.description, createdTags)
 	}
 
 	const ogTitle = typeof meta.ogTitle === 'string' ? meta.ogTitle : meta.title
 	if (typeof ogTitle === 'string') {
-		upsertMetaTag('property', 'og:title', ogTitle)
+		upsertMetaTag('property', 'og:title', ogTitle, createdTags)
 	}
 
 	const ogDescription = typeof meta.ogDescription === 'string' ? meta.ogDescription : meta.description
 	if (typeof ogDescription === 'string') {
-		upsertMetaTag('property', 'og:description', ogDescription)
+		upsertMetaTag('property', 'og:description', ogDescription, createdTags)
 	}
 
 	if (typeof meta.ogImage === 'string' && isSafeMetaUrl(meta.ogImage)) {
-		upsertMetaTag('property', 'og:image', meta.ogImage)
+		upsertMetaTag('property', 'og:image', meta.ogImage, createdTags)
+	}
+
+	if (typeof meta.ogVideo === 'string' && isSafeMetaUrl(meta.ogVideo)) {
+		upsertMetaTag('property', 'og:video', meta.ogVideo, createdTags)
 	}
 
 	if (typeof meta.ogType === 'string') {
-		upsertMetaTag('property', 'og:type', meta.ogType)
+		upsertMetaTag('property', 'og:type', meta.ogType, createdTags)
 	}
 
 	if (typeof meta.url === 'string' && isSafeMetaUrl(meta.url)) {
-		upsertMetaTag('property', 'og:url', meta.url)
+		upsertMetaTag('property', 'og:url', meta.url, createdTags)
 	}
 
 	if (typeof meta.twitterCard === 'string') {
-		upsertMetaTag('name', 'twitter:card', meta.twitterCard)
+		upsertMetaTag('name', 'twitter:card', meta.twitterCard, createdTags)
 	}
+
+	return typeof title === 'string' ? title : undefined
 }
 
-export type HeadProps = Metadata
+/**
+ * Apply route or dynamic head metadata to `document.title` and `<meta>` tags.
+ */
+export function applyMetadata(meta?: Metadata) {
+	applyMetadataInternal(meta)
+}
+
+export type HeadProps = Metadata & {
+	canonical?: string
+	children?: React.ReactNode
+}
 
 /**
- * Update document `<title>` and `<meta>` tags from a component effect.
+ * Imperatively update `document.title` and `<meta>` tags from a component effect,
+ * cleaning up any `<meta>` tags created by this hook on unmount.
  */
 export function useHead(meta?: Metadata): void {
 	useEffect(() => {
-		applyMetadata(meta)
+		if (!meta || typeof document === 'undefined') return
+		const createdTags: HTMLMetaElement[] = []
+		const prevTitle = document.title
+		const appliedTitle = applyMetadataInternal(meta, createdTags)
+		return () => {
+			for (const tag of createdTags) {
+				removeDomNode(tag)
+			}
+			if (typeof appliedTitle === 'string' && document.title === appliedTitle) {
+				document.title = prevTitle
+			}
+		}
 	}, [
 		meta?.title,
 		meta?.description,
@@ -455,11 +492,36 @@ export function useHead(meta?: Metadata): void {
 }
 
 /**
- * Declarative head metadata component that updates `<title>` and `<meta>` tags on mount/update.
+ * Declarative head metadata component powered by React 19 native `<title>`, `<meta>`, and `<link>` hoisting.
  */
 export function Head(props: HeadProps) {
-	useHead(props)
-	return null
+	const title = typeof props.title === 'string' ? props.title : props.ogTitle
+	const description = typeof props.description === 'string' ? props.description : undefined
+	const ogTitle = typeof props.ogTitle === 'string' ? props.ogTitle : props.title
+	const ogDescription = typeof props.ogDescription === 'string' ? props.ogDescription : props.description
+	const ogImage = typeof props.ogImage === 'string' && isSafeMetaUrl(props.ogImage) ? props.ogImage : undefined
+	const ogVideo = typeof props.ogVideo === 'string' && isSafeMetaUrl(props.ogVideo) ? props.ogVideo : undefined
+	const ogType = typeof props.ogType === 'string' ? props.ogType : undefined
+	const ogUrl = typeof props.url === 'string' && isSafeMetaUrl(props.url) ? props.url : undefined
+	const canonicalUrl =
+		typeof props.canonical === 'string' && isSafeMetaUrl(props.canonical) ? props.canonical : ogUrl
+	const twitterCard = typeof props.twitterCard === 'string' ? props.twitterCard : undefined
+
+	return (
+		<>
+			{typeof title === 'string' ? <title>{title}</title> : null}
+			{typeof description === 'string' ? <meta name="description" content={description} /> : null}
+			{typeof ogTitle === 'string' ? <meta property="og:title" content={ogTitle} /> : null}
+			{typeof ogDescription === 'string' ? <meta property="og:description" content={ogDescription} /> : null}
+			{ogImage ? <meta property="og:image" content={ogImage} /> : null}
+			{ogVideo ? <meta property="og:video" content={ogVideo} /> : null}
+			{ogType ? <meta property="og:type" content={ogType} /> : null}
+			{ogUrl ? <meta property="og:url" content={ogUrl} /> : null}
+			{canonicalUrl ? <link rel="canonical" href={canonicalUrl} /> : null}
+			{twitterCard ? <meta name="twitter:card" content={twitterCard} /> : null}
+			{props.children}
+		</>
+	)
 }
 
 export function resolveLayoutName(sel: LayoutSelector | undefined): string | undefined {

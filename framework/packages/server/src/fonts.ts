@@ -135,7 +135,6 @@ export function injectGoogleFonts(html: string, fonts?: DexFontsConfig): string 
 	const entries = normalizeFonts(fonts)
 	if (entries.length === 0) return html
 	if (html.includes('id="dex-fonts-theme"')) return html
-	if (!/<\/head>/i.test(html)) return html
 
 	const tags: string[] = []
 	const url = buildGoogleFontsUrl(fonts!)
@@ -158,7 +157,13 @@ export function injectGoogleFonts(html: string, fonts?: DexFontsConfig): string 
 
 	tags.push(`<style id="dex-fonts-theme">\n:root {\n${rootVars}\n}\n${utilityClasses}\n</style>`)
 
-	return html.replace(/<\/head>/i, () => `\t\t${tags.join('\n\t\t')}\n\t</head>`)
+	return new HTMLRewriter()
+		.on('head', {
+			element(el) {
+				el.append(`\t\t${tags.join('\n\t\t')}\n\t`, { html: true })
+			},
+		})
+		.transform(html)
 }
 
 /**

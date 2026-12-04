@@ -1,6 +1,9 @@
+import type { BunPlugin } from 'bun';
 export type DexTaskOptions = {
     rootDir: string;
     defineArgs?: string[];
+    define?: Record<string, string>;
+    plugins?: BunPlugin[];
     noWatch?: boolean;
 };
 export type ResolvedProjectPaths = {
@@ -20,8 +23,13 @@ export declare function ensureGeneratedClientEntry(rootDir: string, paths?: {
     isLegacy: boolean;
     clientEntry: string;
 }): Promise<void>;
+/**
+ * Bun bundler plugin that strips server-only `loader` exports from page modules
+ * so `Bun.build()` drops unused server-only imports and secrets from client bundles.
+ */
+export declare function createStripLoaderPlugin(pagesDirAbs: string): BunPlugin;
 export declare function dexPrepareBuild({ rootDir }: DexTaskOptions): Promise<void>;
-export declare function dexBuildClient({ rootDir, defineArgs }: DexTaskOptions): Promise<void>;
+export declare function dexBuildClient({ rootDir, defineArgs, define, plugins }: DexTaskOptions): Promise<void>;
 export declare function dexBuild({ rootDir, defineArgs }: DexTaskOptions): Promise<void>;
 export declare function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions): Promise<void>;
 export type DexPrerenderOptions = DexTaskOptions & {};

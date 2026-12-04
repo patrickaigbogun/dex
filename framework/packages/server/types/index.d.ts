@@ -95,7 +95,12 @@ export declare function dexDevReloadRouter(opts?: {
                 query: unknown;
                 headers: unknown;
                 response: {
-                    200: Response;
+                    200: AsyncGenerator<{
+                        readonly retry: 250;
+                    } | {
+                        readonly event: "reload";
+                        readonly data: "now";
+                    }, "Not found" | undefined, unknown>;
                 };
             };
         };

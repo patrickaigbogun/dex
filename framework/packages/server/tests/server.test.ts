@@ -8,6 +8,8 @@ import {
 	generateFontThemeCss,
 	injectGoogleFonts,
 	injectHeadMeta,
+	listenOnAvailablePort,
+	registerGracefulShutdown,
 } from '../src/index'
 import path from 'node:path'
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -227,6 +229,26 @@ describe('dexSpaFallback', () => {
 		expect(out).toContain("<title>Price $' &amp; $&amp; Special</title>")
 		expect(out).toContain('content="Desc $&#39; here"')
 		expect(out).toContain('<body><p>Body</p></body>')
+	})
+
+	it('handles </head> inside an inline <script> tag safely via HTMLRewriter', () => {
+		const htmlWithScript =
+			'<!DOCTYPE html><html><head><title>Old</title><script>const tag = "</head>";</script></head><body><div id="root"></div></body></html>'
+		const out = injectHeadMeta(htmlWithScript, {
+			title: 'Safe Title',
+			description: 'Safe Desc',
+		})
+		expect(out).toContain('<title>Safe Title</title>')
+		expect(out).toContain('<script>const tag = "</head>";</script>')
+		// Meta tags must be injected before the real </head>, not inside the script literal
+		expect(out).toContain('<script>const tag = "</head>";</script>\t\t<meta name="description" content="Safe Desc" />')
+		expect(out.indexOf('<meta name="description"')).toBeGreaterThan(out.indexOf('</script>'))
+		expect(out.indexOf('<meta name="description"')).toBeLessThan(out.lastIndexOf('</head>'))
+
+		const noTitleHtml =
+			'<!DOCTYPE html><html><head><script>const tag = "</head>";</script></head><body></body></html>'
+		const outNoTitle = injectHeadMeta(noTitleHtml, { title: 'Added Title' })
+		expect(outNoTitle).toContain('<script>const tag = "</head>";</script>\t\t<title>Added Title</title>')
 	})
 
 	it('ignores untrusted X-Forwarded-Host unless trustProxy is true', async () => {
@@ -502,7 +524,12 @@ describe('dexDevReloadRouter', () => {
 			expect(devRes.headers.get('content-type')).toBe('text/event-stream')
 			const reader = devRes.body!.getReader()
 			const first = await reader.read()
-			expect(new TextDecoder().decode(first.value)).toContain('retry: 250')
+			const rawValue: unknown = !first.done && first.value !== undefined ? first.value : undefined
+			const chunk =
+				typeof rawValue === 'string'
+					? rawValue
+					: new TextDecoder().decode(rawValue as Uint8Array | undefined)
+			expect(chunk).toContain('retry: 250')
 			await reader.cancel()
 
 			process.env.NODE_ENV = 'production'
@@ -511,6 +538,131 @@ describe('dexDevReloadRouter', () => {
 			expect(prodRes.status).toBe(404)
 		} finally {
 			process.env.NODE_ENV = prevEnv
+		}
+	})
+
+	it('emits reload SSE on watched file change and cleans up watchers on stop()', async () => {
+		const prevEnv = process.env.NODE_ENV
+		const tmpDir = path.join(os.tmpdir(), `dex-test-reload-${Date.now()}`)
+		mkdirSync(tmpDir, { recursive: true })
+		const watchedFile = path.join(tmpDir, 'client.js')
+		writeFileSync(watchedFile, 'console.log(1);')
+
+		const devApp = new Elysia().use(
+			dexDevReloadRouter({
+				watchDirs: [tmpDir],
+				watchFiles: [watchedFile],
+			})
+		)
+
+		try {
+			process.env.NODE_ENV = 'development'
+			const port = listenOnAvailablePort(devApp, 0)
+			const res = await fetch(`http://localhost:${port}/__dev/reload`)
+			expect(res.status).toBe(200)
+			expect(res.headers.get('content-type')).toContain('text/event-stream')
+
+			const reader = res.body!.getReader()
+			const decoder = new TextDecoder()
+			const first = await reader.read()
+			expect(decoder.decode(first.value)).toContain('retry: 250')
+
+			await new Promise((r) => setTimeout(r, 120))
+			writeFileSync(watchedFile, 'console.log(2);')
+
+			const second = await Promise.race([
+				reader.read(),
+				new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for SSE reload')), 2000)),
+			])
+			const payload = decoder.decode(second.value)
+			expect(payload).toContain('event: reload')
+			expect(payload).toContain('data: now')
+
+			await reader.cancel()
+		} finally {
+			process.env.NODE_ENV = prevEnv
+			await devApp.stop(true).catch(() => {})
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('does not reopen watchers or stream after stop() and keeps stop() idempotent', async () => {
+		const prevEnv = process.env.NODE_ENV
+		let stopCount = 0
+		const devApp = new Elysia()
+			.onStop(() => {
+				stopCount++
+			})
+			.use(
+				dexDevReloadRouter({
+					watchDirs: ['/nonexistent/dex-watch-dir'],
+					watchFiles: ['/nonexistent/dex-watch-file.js'],
+				})
+			)
+		try {
+			process.env.NODE_ENV = 'development'
+			const port = listenOnAvailablePort(devApp, 0)
+			await devApp.stop(true)
+			expect(stopCount).toBe(1)
+
+			// Calling handle() after stop() must not reset stopped = false or yield SSE events
+			const res = await devApp.handle(new Request(`http://localhost:${port}/__dev/reload`))
+			expect(res.status).toBe(200)
+			if (res.body) {
+				const reader = res.body.getReader()
+				const next = await reader.read()
+				expect(next.done).toBe(true)
+			}
+		} finally {
+			process.env.NODE_ENV = prevEnv
+			if (devApp.server) {
+				await devApp.stop(true).catch(() => {})
+			}
+		}
+	})
+})
+
+describe('registerGracefulShutdown', () => {
+	it('calls app.stop(true) once on signal and detaches listeners', async () => {
+		const stopCalls: Array<boolean | undefined> = []
+		let onStopCb: (() => unknown) | undefined
+		const mockApp = {
+			stop: async (closeActiveConnections?: boolean) => {
+				stopCalls.push(closeActiveConnections)
+			},
+			onStop: (cb: () => unknown) => {
+				onStopCb = cb
+			},
+			server: {},
+		}
+
+		const beforeSigint = process.listenerCount('SIGINT')
+		const cleanup = registerGracefulShutdown(mockApp)
+		expect(process.listenerCount('SIGINT')).toBe(beforeSigint + 1)
+		expect(onStopCb).toBe(cleanup)
+
+		process.emit('SIGINT', 'SIGINT')
+		await new Promise((r) => setTimeout(r, 10))
+
+		expect(stopCalls).toEqual([true])
+		expect(process.listenerCount('SIGINT')).toBe(beforeSigint)
+		cleanup()
+	})
+})
+
+describe('listenOnAvailablePort', () => {
+	it('retries directly on EADDRINUSE without TOCTOU probe', async () => {
+		const blocker = Bun.serve({ port: 0, reusePort: false, fetch: () => new Response('busy') })
+		const app = new Elysia().get('/health', () => 'ok')
+		try {
+			const boundPort = listenOnAvailablePort(app, blocker.port!, 10)
+			expect(boundPort).toBeGreaterThan(blocker.port!)
+			const res = await fetch(`http://localhost:${boundPort}/health`)
+			expect(res.status).toBe(200)
+			expect(await res.text()).toBe('ok')
+		} finally {
+			await app.stop(true).catch(() => {})
+			blocker.stop(true)
 		}
 	})
 })

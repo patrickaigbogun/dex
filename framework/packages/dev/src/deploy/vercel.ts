@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
 import { dexBuildClient, dexPrepareBuild, dexPrerender, resolveProjectPaths } from '../tasks'
 
 export type VercelBuildOptions = {
@@ -42,7 +42,7 @@ async function runChecked(cmd: string[], cwd: string, label: string): Promise<vo
 async function computeShortHash(filePath: string): Promise<string | null> {
 	if (!existsSync(filePath)) return null
 	const content = await readFile(filePath)
-	return createHash('sha256').update(content).digest('hex').slice(0, 8)
+	return new Bun.CryptoHasher('sha256').update(content).digest('hex').slice(0, 8)
 }
 
 function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHash: string | null): string {
@@ -67,17 +67,13 @@ function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHas
 	return out
 }
 
-async function collectHtmlFiles(dir: string, skipTopDirs = true): Promise<string[]> {
+async function collectHtmlFiles(dir: string): Promise<string[]> {
 	const files: string[] = []
-	const entries = await readdir(dir, { withFileTypes: true })
-	for (const entry of entries) {
-		const fullPath = path.join(dir, entry.name)
-		if (entry.isDirectory()) {
-			if (skipTopDirs && (entry.name === 'assets' || entry.name === '__ssg')) continue
-			files.push(...(await collectHtmlFiles(fullPath, false)))
-		} else if (entry.isFile() && entry.name.endsWith('.html')) {
-			files.push(fullPath)
-		}
+	const glob = new Bun.Glob('**/*.html')
+	for await (const rel of glob.scan({ cwd: dir, onlyFiles: true })) {
+		const norm = rel.split(path.sep).join('/')
+		if (norm.startsWith('assets/') || norm.startsWith('__ssg/')) continue
+		files.push(path.join(dir, rel))
 	}
 	return files
 }
@@ -233,26 +229,15 @@ export async function dexBuildVercel(
 	const hasWebHtml = existsSync(path.join(rootDir, 'web', 'public', 'index.html'))
 
 	if (paths.isLegacy || hasPages) {
-		await runChecked(
-			[
-				'bunx',
-				'--bun',
-				'dex-router',
-				'generate',
-				'--pagesDir',
-				'web/pages',
-				'--layoutsDir',
-				'web/layouts',
-				'--outRoutesTs',
-				paths.outRoutesTs,
-				'--outRoutesJson',
-				paths.outRoutesJson,
-				'--outLayoutsTs',
-				paths.outLayoutsTs,
-			],
-			rootDir,
-			'dex-router generate'
-		)
+		await generateFsRoutes({
+			pagesDir: path.join(rootDir, 'web/pages'),
+			outTs: path.join(rootDir, paths.outRoutesTs),
+			outJson: path.join(rootDir, paths.outRoutesJson),
+		})
+		await generateLayouts({
+			layoutsDir: path.join(rootDir, 'web/layouts'),
+			outTs: path.join(rootDir, paths.outLayoutsTs),
+		})
 	}
 
 	const buildDir = path.join(rootDir, 'build')
@@ -329,21 +314,36 @@ export async function dexBuildVercel(
 
 	await writeFile(tempEntryPath, entrySource, 'utf8')
 	try {
-		await runChecked(
-			[
-				'bun',
-				'build',
-				tempEntryPath,
-				'--target',
-				'node',
-				'--format',
-				'esm',
-				'--outfile',
-				path.join(funcDir, 'index.mjs'),
-			],
-			rootDir,
-			'bun build api.func'
-		)
+		const formatLogs = (logs: Array<{ message: string; position?: { file?: string; line?: number; column?: number } | null }>) =>
+			logs
+				.map((log) => {
+					const pos = log.position
+					const loc = pos?.file ? `${pos.file}:${pos.line ?? 0}:${pos.column ?? 0}: ` : ''
+					return `${loc}${log.message}`
+				})
+				.join('\n')
+
+		let apiBuildResult: Bun.BuildOutput
+		try {
+			apiBuildResult = await Bun.build({
+				entrypoints: [tempEntryPath],
+				outdir: funcDir,
+				target: 'node',
+				format: 'esm',
+				naming: {
+					entry: 'index.mjs',
+				},
+			})
+		} catch (err: any) {
+			const logs = Array.isArray(err?.errors) ? err.errors : []
+			const details = formatLogs(logs)
+			const fallback = err instanceof Error ? err.message : String(err)
+			throw new Error(`bun build api.func failed:\n${details || fallback}`, { cause: err })
+		}
+		if (!apiBuildResult.success) {
+			const details = formatLogs(apiBuildResult.logs)
+			throw new Error(`bun build api.func failed:\n${details || 'Unknown Bun.build() error'}`)
+		}
 	} finally {
 		await rm(tempEntryPath, { force: true })
 	}

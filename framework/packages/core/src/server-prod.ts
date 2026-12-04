@@ -2,7 +2,14 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
-import { createDexRenderer, dexAssetsRoute, dexPrettyLogger, dexSpaFallback, findAvailablePort } from '@dex/server'
+import {
+	createDexRenderer,
+	dexAssetsRoute,
+	dexPrettyLogger,
+	dexSpaFallback,
+	listenOnAvailablePort,
+	registerGracefulShutdown,
+} from '@dex/server'
 import { loadProjectConfig, normalizeConfig, type DexCoreConfig } from './config'
 import { runPluginHook } from './plugins'
 
@@ -230,12 +237,12 @@ export async function startProdServer(rootDirOrOpts?: string | ProdServerOptions
 		throw new Error(`Invalid PORT: ${process.env.PORT ?? config.port}`)
 	}
 
-	const port = await findAvailablePort(basePort)
+	const port = listenOnAvailablePort(app, basePort)
+	registerGracefulShutdown(app)
 	if (port !== basePort) {
 		console.log(`Port ${basePort} is in use. Using ${port} instead.`)
 	}
 
-	app.listen({ port, reusePort: false })
 	console.log(`Dex prod server running at http://${app.server?.hostname ?? 'localhost'}:${app.server?.port ?? port}`)
 	return app
 }

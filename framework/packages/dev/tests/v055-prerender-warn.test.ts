@@ -272,4 +272,33 @@ export default function DashPage() {
 
 		await expect(dexBuildVercel({ rootDir: dir })).rejects.toThrow(/Broken vercel config/)
 	})
+
+	it('dexPrerender replaces nested <div> inside <div id="root"> cleanly via HTMLRewriter', async () => {
+		const dir = await setupProject({
+			appStrategy: 'ssg',
+			pages: [
+				{
+					file: 'index.tsx',
+					routePath: '/',
+					code: `export default function NestedRootTest() { return <main><h1>Rendered Content</h1></main> }\n`,
+				},
+			],
+			skipPrepare: true,
+		})
+
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html>\n<html><head><title>Nested</title></head><body><div id="root"><div class="spinner"><span>Loading...</span></div></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+			'utf8'
+		)
+
+		await dexPrepareBuild({ rootDir: dir })
+		await dexPrerender({ rootDir: dir })
+
+		const html = await readFile(path.join(dir, 'build', '__ssg', 'index.html'), 'utf8')
+		expect(html).toContain('Rendered Content')
+		expect(html).toMatch(/<div id="root">[\s\S]*<h1>Rendered Content<\/h1>[\s\S]*<\/div><script/)
+		expect(html).not.toContain('spinner')
+		expect(html).not.toContain('Loading...')
+	})
 })

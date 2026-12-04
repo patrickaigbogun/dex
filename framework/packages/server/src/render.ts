@@ -51,17 +51,7 @@ function isSafeMetaUrl(val: string): boolean {
  * Inject head title, description, Open Graph, and Twitter metadata into HTML before </head>.
  */
 export function injectHeadMeta(html: string, meta: DexHeadMeta): string {
-	let out = html
 	const title = meta.title || meta.ogTitle
-	if (title) {
-		const escapedTitle = escapeHtmlText(title)
-		if (/<title>[\s\S]*?<\/title>/i.test(out)) {
-			out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapedTitle}</title>`)
-		} else {
-			out = out.replace(/<\/head>/i, () => `<title>${escapedTitle}</title>\n\t</head>`)
-		}
-	}
-
 	const tags: string[] = []
 	const desc = meta.description || meta.ogDescription
 	if (desc) {
@@ -93,10 +83,38 @@ export function injectHeadMeta(html: string, meta: DexHeadMeta): string {
 	const twitterCard = meta.twitterCard || (safeOgImage ? 'summary_large_image' : 'summary')
 	tags.push(`<meta name="twitter:card" content="${escapeHtmlAttr(twitterCard)}" />`)
 
-	if (tags.length > 0) {
-		out = out.replace(/<\/head>/i, () => `\t\t${tags.join('\n\t\t')}\n\t</head>`)
+	let hasTitle = false
+	const rewriter = new HTMLRewriter()
+
+	if (title) {
+		rewriter.on('head > title', {
+			element(el) {
+				if (!hasTitle) {
+					hasTitle = true
+					el.setInnerContent(title, { html: false })
+				}
+			},
+		})
 	}
-	return out
+
+	rewriter.on('head', {
+		element(el) {
+			el.onEndTag((endTag) => {
+				const parts: string[] = []
+				if (title && !hasTitle) {
+					parts.push(`<title>${escapeHtmlText(title)}</title>`)
+				}
+				if (tags.length > 0) {
+					parts.push(...tags)
+				}
+				if (parts.length > 0) {
+					endTag.before(`\t\t${parts.join('\n\t\t')}\n\t`, { html: true })
+				}
+			})
+		},
+	})
+
+	return rewriter.transform(html)
 }
 
 /**

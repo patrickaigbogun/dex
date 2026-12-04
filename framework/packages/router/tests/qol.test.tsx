@@ -19,7 +19,7 @@ import {
 	type RedirectProps,
 	type RouterState,
 } from '../src/client/router'
-import type { Route } from '../src/types'
+import type { Metadata, Route } from '../src/types'
 
 const originalWindow = (globalThis as any).window
 const originalDocument = (globalThis as any).document
@@ -472,7 +472,14 @@ function createMockDocument() {
 		title: '',
 		head: {
 			appendChild(el: any) {
+				el.parentNode = doc.head
 				metaTags.push(el)
+				return el
+			},
+			removeChild(el: any) {
+				const idx = metaTags.indexOf(el)
+				if (idx !== -1) metaTags.splice(idx, 1)
+				el.parentNode = null
 				return el
 			},
 		},
@@ -482,6 +489,7 @@ function createMockDocument() {
 				tagName: tagName.toUpperCase(),
 				attrs,
 				content: '',
+				parentNode: null,
 				setAttribute(k: string, v: string) {
 					attrs[k] = v
 					if (k === 'content') el.content = v
@@ -489,6 +497,9 @@ function createMockDocument() {
 				},
 				getAttribute(k: string) {
 					return attrs[k]
+				},
+				remove() {
+					doc.head.removeChild(el)
 				},
 			}
 			return el
@@ -710,41 +721,114 @@ describe('applyMetadata & <Head />', () => {
 		expect(doc.querySelector('meta[property="og:url"]')?.content).toBe('https://example.com/posts/1')
 	})
 
-	it('<Head /> and useHead() update metadata reactively on mount and prop changes', () => {
-		const doc = createMockDocument()
+	it('<Head /> renders native React 19 <title>, <meta>, and <link> tags hoisted into <head> during renderToReadableStream SSR', async () => {
+		function ArticlePage() {
+			return (
+				<article>
+					<Head
+						title="SSR Hoisted Title"
+						description="Native React 19 hoisting"
+						ogTitle="OG Hoisted Title"
+						ogDescription="OG Description"
+						ogImage="https://example.com/cover.png"
+						ogType="article"
+						url="https://example.com/articles/1"
+						twitterCard="summary_large_image"
+					>
+						<link rel="icon" href="/favicon.ico" />
+					</Head>
+					<h1>Article Body</h1>
+				</article>
+			)
+		}
 
-		const mounted = mountHookComponent(Head, {
+		const stream = await renderToReadableStream(
+			<html>
+				<head />
+				<body>
+					<ArticlePage />
+				</body>
+			</html>
+		)
+		await stream.allReady
+		const html = await new Response(stream).text()
+
+		const headMatch = /<head>([\s\S]*?)<\/head>/.exec(html)
+		expect(headMatch).not.toBeNull()
+		const headHtml = headMatch![1]!
+
+		expect(headHtml).toContain('<title>SSR Hoisted Title</title>')
+		expect(headHtml).toContain('<meta name="description" content="Native React 19 hoisting"/>')
+		expect(headHtml).toContain('<meta property="og:title" content="OG Hoisted Title"/>')
+		expect(headHtml).toContain('<meta property="og:description" content="OG Description"/>')
+		expect(headHtml).toContain('<meta property="og:image" content="https://example.com/cover.png"/>')
+		expect(headHtml).toContain('<meta property="og:type" content="article"/>')
+		expect(headHtml).toContain('<meta property="og:url" content="https://example.com/articles/1"/>')
+		expect(headHtml).toContain('<link rel="canonical" href="https://example.com/articles/1"/>')
+		expect(headHtml).toContain('<meta name="twitter:card" content="summary_large_image"/>')
+		expect(headHtml).toContain('<link rel="icon" href="/favicon.ico"/>')
+		expect(html).toContain('<body><article><h1>Article Body</h1></article></body>')
+
+		// Unsafe URLs must be omitted in native <Head /> output
+		const unsafeMarkup = renderToStaticMarkup(
+			<Head
+				title="Safe Title"
+				ogImage="javascript:alert(1)"
+				ogVideo="data:text/html,<script>alert(1)</script>"
+				url="javascript:alert(2)"
+				canonical="data:text/plain,bad"
+			/>
+		)
+		expect(unsafeMarkup).toContain('<title>Safe Title</title>')
+		expect(unsafeMarkup).not.toContain('og:image')
+		expect(unsafeMarkup).not.toContain('og:video')
+		expect(unsafeMarkup).not.toContain('og:url')
+		expect(unsafeMarkup).not.toContain('canonical')
+	})
+
+	it('useHead() updates document metadata on mount/rerender and cleans up created tags on unmount', () => {
+		const doc = createMockDocument()
+		doc.title = 'Original Site Title'
+
+		// Pre-existing tag should be updated but NOT deleted on unmount
+		const existingTag = doc.createElement('meta')
+		existingTag.setAttribute('name', 'twitter:card')
+		existingTag.setAttribute('content', 'summary')
+		doc.head.appendChild(existingTag)
+
+		function DynamicPage(props: Metadata) {
+			useHead(props)
+			return null
+		}
+
+		const mounted = mountHookComponent<Metadata>(DynamicPage, {
 			title: 'Initial Dynamic Title',
+			description: 'Dynamic description',
 			ogImage: 'https://example.com/a.png',
-			twitterCard: 'summary',
 		})
 
-		expect(mounted.getOutput()).toBeNull()
 		expect(doc.title).toBe('Initial Dynamic Title')
+		expect(doc.querySelector('meta[name="description"]')?.content).toBe('Dynamic description')
 		expect(doc.querySelector('meta[property="og:title"]')?.content).toBe('Initial Dynamic Title')
 		expect(doc.querySelector('meta[property="og:image"]')?.content).toBe('https://example.com/a.png')
-		expect(doc.querySelector('meta[name="twitter:card"]')?.content).toBe('summary')
 
+		// Rerender removes description and replaces with url; old created tags are cleaned up first
 		mounted.rerender({
 			title: 'Updated Dynamic Title',
 			ogImage: 'javascript:alert(2)',
 			url: '/posts/dynamic',
 		})
 		expect(doc.title).toBe('Updated Dynamic Title')
-		expect(doc.querySelector('meta[property="og:image"]')?.content).toBe('https://example.com/a.png')
+		expect(doc.querySelector('meta[name="description"]')).toBeNull()
+		expect(doc.querySelector('meta[property="og:image"]')).toBeNull()
 		expect(doc.querySelector('meta[property="og:url"]')?.content).toBe('/posts/dynamic')
 
-		// Also verify useHead directly
-		function DynamicPage() {
-			useHead({ title: 'Hook Title', description: 'Via hook' })
-			return null
-		}
-		const hookMounted = mountHookComponent(DynamicPage, {})
-		expect(doc.title).toBe('Hook Title')
-		expect(doc.querySelector('meta[name="description"]')?.content).toBe('Via hook')
-
+		// Unmount removes all tags created by useHead and restores title, keeping pre-existing tags
 		mounted.unmount()
-		hookMounted.unmount()
+		expect(doc.title).toBe('Original Site Title')
+		expect(doc.querySelector('meta[property="og:title"]')).toBeNull()
+		expect(doc.querySelector('meta[property="og:url"]')).toBeNull()
+		expect(doc.querySelector('meta[name="twitter:card"]')?.content).toBe('summary')
 	})
 })
 

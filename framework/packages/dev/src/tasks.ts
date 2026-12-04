@@ -1,20 +1,20 @@
 import { spawnGroup } from './index'
-import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, rm, copyFile, readFile, writeFile, cp as fsCp, readdir } from 'node:fs/promises'
+import type { BunPlugin } from 'bun'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdir, rm, readFile, writeFile, cp as fsCp } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import React from 'react'
 import { prerender } from 'react-dom/static'
 import { getPublicEnvDefines, injectHeadMeta, injectGoogleFonts, type DexFontsConfig } from '@dex/server'
 import type { RenderStrategy } from '@dex/router'
-
-const ENTRY_NAMING = 'client.[ext]'
+import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
+import ts from 'typescript'
 
 async function computeShortHash(filePath: string): Promise<string | null> {
 	if (!existsSync(filePath)) return null
 	const content = await readFile(filePath)
-	return createHash('sha256').update(content).digest('hex').slice(0, 8)
+	return new Bun.CryptoHasher('sha256').update(content).digest('hex').slice(0, 8)
 }
 
 function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHash: string | null): string {
@@ -39,17 +39,13 @@ function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHas
 	return out
 }
 
-async function collectHtmlFiles(dir: string, skipAssetsDir = true): Promise<string[]> {
+async function collectHtmlFiles(dir: string): Promise<string[]> {
 	const files: string[] = []
-	const entries = await readdir(dir, { withFileTypes: true })
-	for (const entry of entries) {
-		const fullPath = path.join(dir, entry.name)
-		if (entry.isDirectory()) {
-			if (skipAssetsDir && entry.name === 'assets') continue
-			files.push(...(await collectHtmlFiles(fullPath, false)))
-		} else if (entry.isFile() && entry.name.endsWith('.html')) {
-			files.push(fullPath)
-		}
+	const glob = new Bun.Glob('**/*.html')
+	for await (const rel of glob.scan({ cwd: dir, onlyFiles: true })) {
+		const norm = rel.split(path.sep).join('/')
+		if (norm.startsWith('assets/')) continue
+		files.push(path.join(dir, rel))
 	}
 	return files
 }
@@ -69,6 +65,8 @@ async function updateBuildHtmlCacheBusting(buildDir: string, clientHash: string 
 export type DexTaskOptions = {
 	rootDir: string
 	defineArgs?: string[]
+	define?: Record<string, string>
+	plugins?: BunPlugin[]
 	noWatch?: boolean
 }
 
@@ -370,6 +368,227 @@ function stripDevReloadScript(html: string): string {
 	)
 }
 
+function parseDefineArgs(defineArgs: string[]): Record<string, string> {
+	const define: Record<string, string> = {}
+	for (let i = 0; i < defineArgs.length; i++) {
+		const arg = defineArgs[i]
+		let expr: string | undefined
+		if (arg === '--define' || arg === '-d') {
+			expr = defineArgs[++i]
+		} else if (arg?.startsWith('--define=')) {
+			expr = arg.slice('--define='.length)
+		}
+		if (!expr) continue
+		const eqIdx = expr.indexOf('=')
+		if (eqIdx === -1) continue
+		const key = expr.slice(0, eqIdx).trim()
+		const val = expr.slice(eqIdx + 1)
+		if (key) {
+			define[key] = val
+		}
+	}
+	return define
+}
+
+function formatBuildLogs(logs: Array<{ message: string; position?: { file?: string; line?: number; column?: number } | null }>): string {
+	return logs
+		.map((log) => {
+			const pos = log.position
+			const loc = pos?.file ? `${pos.file}:${pos.line ?? 0}:${pos.column ?? 0}: ` : ''
+			return `${loc}${log.message}`
+		})
+		.join('\n')
+}
+
+
+type TextEdit = {
+	start: number
+	end: number
+	replacement: string
+}
+
+function getScriptKind(filePath: string): ts.ScriptKind {
+	const ext = path.extname(filePath).toLowerCase()
+	if (ext === '.tsx') return ts.ScriptKind.TSX
+	if (ext === '.jsx') return ts.ScriptKind.JSX
+	if (ext === '.ts') return ts.ScriptKind.TS
+	if (ext === '.js') return ts.ScriptKind.JS
+	return ts.ScriptKind.TSX
+}
+
+function hasNamedExportModifier(node: ts.Node): boolean {
+	if (!ts.canHaveModifiers(node)) return false
+	const modifiers = ts.getModifiers(node)
+	if (!modifiers) return false
+	let hasExport = false
+	let hasDefault = false
+	for (const mod of modifiers) {
+		if (mod.kind === ts.SyntaxKind.ExportKeyword) hasExport = true
+		else if (mod.kind === ts.SyntaxKind.DefaultKeyword) hasDefault = true
+	}
+	return hasExport && !hasDefault
+}
+
+function blankPreservingNewlines(source: string, start: number, end: number): string {
+	return source.slice(start, end).replace(/[^\r\n]/g, '')
+}
+
+function isLoaderDeclarator(decl: ts.VariableDeclaration): boolean {
+	return ts.isIdentifier(decl.name) && decl.name.text === 'loader'
+}
+
+function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
+	const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, getScriptKind(filePath))
+	const edits: TextEdit[] = []
+
+	const addBlank = (start: number, end: number) => {
+		if (end > start) {
+			edits.push({ start, end, replacement: blankPreservingNewlines(source, start, end) })
+		}
+	}
+
+	for (const stmt of sf.statements) {
+		if (ts.isFunctionDeclaration(stmt)) {
+			if (hasNamedExportModifier(stmt) && stmt.name?.text === 'loader') {
+				addBlank(stmt.getStart(sf), stmt.getEnd())
+			}
+			continue
+		}
+
+		if (ts.isVariableStatement(stmt)) {
+			if (!hasNamedExportModifier(stmt)) continue
+			const decls = stmt.declarationList.declarations
+			if (decls.length === 0) continue
+
+			const isLoaderList = decls.map(isLoaderDeclarator)
+			if (!isLoaderList.some(Boolean)) continue
+
+			if (isLoaderList.every(Boolean)) {
+				addBlank(stmt.getStart(sf), stmt.getEnd())
+				continue
+			}
+
+			// Mixed declarations (e.g. `export const a = 1, loader = ...`):
+			// Remove only the `loader` declarator(s) while preserving surrounding declarators.
+			const firstKeptIdx = isLoaderList.indexOf(false)
+			if (firstKeptIdx > 0) {
+				addBlank(decls[0]!.getStart(sf), decls[firstKeptIdx]!.getStart(sf))
+			}
+
+			let i = firstKeptIdx + 1
+			let lastKeptIdx = firstKeptIdx
+			while (i < decls.length) {
+				if (!isLoaderList[i]) {
+					lastKeptIdx = i
+					i++
+					continue
+				}
+				let runEnd = i
+				while (runEnd + 1 < decls.length && isLoaderList[runEnd + 1]) {
+					runEnd++
+				}
+				addBlank(decls[lastKeptIdx]!.getEnd(), decls[runEnd]!.getEnd())
+				i = runEnd + 1
+			}
+			continue
+		}
+
+		if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+			if (stmt.isTypeOnly) continue
+			const elements = stmt.exportClause.elements
+			if (elements.length === 0) continue
+
+			const isRemoved = elements.map((spec) => !spec.isTypeOnly && spec.name.text === 'loader')
+			if (!isRemoved.some(Boolean)) continue
+
+			if (isRemoved.every(Boolean)) {
+				addBlank(stmt.getStart(sf), stmt.getEnd())
+				continue
+			}
+
+			const kept = elements
+				.filter((_, idx) => !isRemoved[idx])
+				.map((spec) => source.slice(spec.getStart(sf), spec.getEnd()))
+			const clauseStart = stmt.exportClause.getStart(sf)
+			const clauseEnd = stmt.exportClause.getEnd()
+			const origNewlines = source.slice(clauseStart, clauseEnd).replace(/[^\n]/g, '')
+			edits.push({
+				start: clauseStart,
+				end: clauseEnd,
+				replacement: `{ ${kept.join(', ')}${origNewlines} }`,
+			})
+		}
+	}
+
+	if (edits.length === 0) return source
+
+	edits.sort((a, b) => a.start - b.start)
+	let out = ''
+	let cursor = 0
+	for (const edit of edits) {
+		if (edit.start < cursor) continue
+		out += source.slice(cursor, edit.start)
+		out += edit.replacement
+		cursor = edit.end
+	}
+	out += source.slice(cursor)
+	return out
+}
+
+/**
+ * Bun bundler plugin that strips server-only `loader` exports from page modules
+ * so `Bun.build()` drops unused server-only imports and secrets from client bundles.
+ */
+export function createStripLoaderPlugin(pagesDirAbs: string): BunPlugin {
+	const resolvedPagesDir = path.resolve(pagesDirAbs)
+	let realPagesDir = resolvedPagesDir
+	try {
+		realPagesDir = realpathSync(resolvedPagesDir)
+	} catch {
+		// ignore if pagesDir does not exist yet
+	}
+
+	const isInsidePagesDir = (targetPath: string): boolean => {
+		const resolvedTarget = path.resolve(targetPath)
+		const relResolved = path.relative(resolvedPagesDir, resolvedTarget)
+		if (relResolved !== '' && !relResolved.startsWith('..') && !path.isAbsolute(relResolved)) {
+			return true
+		}
+		const relReal = path.relative(realPagesDir, resolvedTarget)
+		return relReal !== '' && !relReal.startsWith('..') && !path.isAbsolute(relReal)
+	}
+
+	return {
+		name: 'dex-strip-loader',
+		setup(build) {
+			build.onLoad({ filter: /\.(tsx|ts|jsx|js)$/ }, async (args) => {
+				if (!isInsidePagesDir(args.path)) return undefined
+				const source = await Bun.file(args.path).text()
+				if (!/\bloader\b/.test(source)) return undefined
+
+				const stripped = stripLoaderExports(source, args.path)
+				if (stripped === source) return undefined
+
+				const ext = path.extname(args.path).slice(1).toLowerCase()
+				const loader = ext === 'tsx' || ext === 'ts' || ext === 'jsx' || ext === 'js' ? ext : 'tsx'
+				return { contents: stripped, loader }
+			})
+		},
+	}
+}
+
+async function generateProjectRoutes(rootDir: string, paths: ResolvedProjectPaths): Promise<void> {
+	await generateFsRoutes({
+		pagesDir: path.join(rootDir, 'web/pages'),
+		outTs: path.join(rootDir, paths.outRoutesTs),
+		outJson: path.join(rootDir, paths.outRoutesJson),
+	})
+	await generateLayouts({
+		layoutsDir: path.join(rootDir, 'web/layouts'),
+		outTs: path.join(rootDir, paths.outLayoutsTs),
+	})
+}
+
 export async function dexPrepareBuild({ rootDir }: DexTaskOptions) {
 	const cfg = await loadDevProjectConfig(rootDir)
 	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(cfg))
@@ -379,42 +598,51 @@ export async function dexPrepareBuild({ rootDir }: DexTaskOptions) {
 	await writeFile(path.join(buildDir, 'index.html'), stripDevReloadScript(rawHtml), 'utf8')
 }
 
-export async function dexBuildClient({ rootDir, defineArgs = [] }: DexTaskOptions) {
+export async function dexBuildClient({ rootDir, defineArgs = [], define, plugins }: DexTaskOptions) {
 	const paths = resolveProjectPaths(rootDir)
 	const cfg = await loadDevProjectConfig(rootDir)
 	const outDirRel = resolveBuildOutDirRel(cfg)
 	const resolvedDefineArgs = defineArgs && defineArgs.length > 0 ? defineArgs : getPublicEnvDefines(rootDir)
+	const mergedDefine: Record<string, string> = {
+		...parseDefineArgs(resolvedDefineArgs),
+		...(define ?? {}),
+	}
+	const pagesDirRel = cfg?.pagesDir ?? cfg?.router?.pagesDir ?? 'web/pages'
+	const pagesDirAbs = path.resolve(rootDir, pagesDirRel)
+	const cfgPlugins = Array.isArray(cfg?.build?.plugins) ? (cfg.build.plugins as BunPlugin[]) : []
+	const extraPlugins = Array.isArray(plugins) ? plugins : []
+	const allPlugins: BunPlugin[] = [createStripLoaderPlugin(pagesDirAbs), ...cfgPlugins, ...extraPlugins]
+
 	await ensureGeneratedClientEntry(rootDir, paths)
 
-	const proc = Bun.spawn(
-		[
-			'bun',
-			'build',
-			paths.clientEntry,
-			'--target', // TODO: Make these configurable?
-			'browser',
-			'--splitting',
-			'--format',
-			'esm',
-			'--minify',
-			'--outdir',
-			path.posix.join(outDirRel, 'assets'),
-			'--entry-naming',
-			ENTRY_NAMING,
-			'--chunk-naming',
-			'chunks/[name]-[hash].[ext]',
-			...resolvedDefineArgs,
-		],
-		{ 
-			cwd: rootDir,
-			stdout: 'inherit',
-			stderr: 'inherit',
-			stdin: 'inherit'
-		}
-	)
+	let buildResult: Bun.BuildOutput
+	try {
+		buildResult = await Bun.build({
+			entrypoints: [path.resolve(rootDir, paths.clientEntry)],
+			outdir: path.resolve(rootDir, outDirRel, 'assets'),
+			target: 'browser',
+			format: 'esm',
+			splitting: true,
+			minify: true,
+			naming: {
+				entry: 'client.js',
+				chunk: 'chunks/[name]-[hash].[ext]',
+				asset: 'media/[name]-[hash].[ext]',
+			},
+			define: mergedDefine,
+			plugins: allPlugins,
+		})
+	} catch (err: any) {
+		const logs = Array.isArray(err?.errors) ? err.errors : []
+		const details = formatBuildLogs(logs)
+		const fallback = err instanceof Error ? err.message : String(err)
+		throw new Error(`Client build failed:\n${details || fallback}`, { cause: err })
+	}
 
-	const code = await proc.exited
-	if (code !== 0) process.exit(code)
+	if (!buildResult.success) {
+		const details = formatBuildLogs(buildResult.logs)
+		throw new Error(`Client build failed:\n${details || 'Unknown Bun.build() error'}`)
+	}
 }
 
 export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
@@ -429,31 +657,7 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 
 	// 1. Generate routes
 	if (paths.isLegacy || hasPages) {
-		const genProc = Bun.spawn(
-			[
-				'bunx',
-				'--bun',
-				'dex-router',
-				'generate',
-				'--pagesDir',
-				'web/pages',
-				'--layoutsDir',
-				'web/layouts',
-				'--outRoutesTs',
-				paths.outRoutesTs,
-				'--outRoutesJson',
-				paths.outRoutesJson,
-				'--outLayoutsTs',
-				paths.outLayoutsTs,
-			],
-			{ 
-				cwd: rootDir, 
-				stdout: 'inherit', 
-				stderr: 'inherit', 
-				stdin: 'inherit' 
-			}
-		)
-		if ((await genProc.exited) !== 0) process.exit(1)
+		await generateProjectRoutes(rootDir, paths)
 	}
 	await runOnGeneratePlugins(rootDir, cfg)
 
@@ -516,32 +720,7 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 
 	// Generate routes once before starting watchers (or single-shot build)
 	if (paths.isLegacy || hasPages) {
-		const proc = Bun.spawn(
-			[
-				'bunx',
-				'--bun',
-				'dex-router',
-				'generate',
-				'--pagesDir',
-				'web/pages',
-				'--layoutsDir',
-				'web/layouts',
-				'--outRoutesTs',
-				paths.outRoutesTs,
-				'--outRoutesJson',
-				paths.outRoutesJson,
-				'--outLayoutsTs',
-				paths.outLayoutsTs,
-			],
-			{
-				cwd: rootDir,
-				stdout: 'inherit',
-				stderr: 'inherit',
-				stdin: 'inherit'
-			}
-		)
-		const code = await proc.exited
-		if (code !== 0) process.exit(code)
+		await generateProjectRoutes(rootDir, paths)
 	}
 	const devCfg = await loadDevProjectConfig(rootDir)
 	await runOnGeneratePlugins(rootDir, devCfg)
@@ -712,19 +891,21 @@ function isStaticRoute(segments: any[] | undefined) {
 	return segments.every((s) => s && s.kind === 'static')
 }
 
-function injectIntoIndexHtml(indexHtml: string, rendered: string) {
-	const emptyRoot = '<div id="root"></div>'
-	const emptyIdx = indexHtml.indexOf(emptyRoot)
-	if (emptyIdx !== -1) {
-		return indexHtml.slice(0, emptyIdx) + `<div id="root">${rendered}</div>` + indexHtml.slice(emptyIdx + emptyRoot.length)
+async function injectIntoIndexHtml(indexHtml: string, rendered: string): Promise<string> {
+	let found = false
+	const rewritten = await new HTMLRewriter()
+		.on('div#root', {
+			element(el) {
+				found = true
+				el.setInnerContent(rendered, { html: true })
+			},
+		})
+		.transform(new Response(indexHtml))
+		.text()
+	if (!found) {
+		throw new Error('Could not find <div id="root"> in index.html')
 	}
-	const open = '<div id="root">'
-	const close = '</div>'
-	const i = indexHtml.indexOf(open)
-	if (i === -1) throw new Error('Could not find <div id="root"> in index.html')
-	const j = indexHtml.indexOf(close, i + open.length)
-	if (j === -1) throw new Error('Could not find closing </div> for #root in index.html')
-	return indexHtml.slice(0, i + open.length) + rendered + indexHtml.slice(j)
+	return rewritten
 }
 
 export type DexPrerenderOptions = DexTaskOptions & {
@@ -927,8 +1108,8 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			content = React.createElement(RouterContext.Provider, { value: staticState }, content)
 		}
 
-		const finalizeHtml = (renderedBody: string): string => {
-			let cleanHtml = injectIntoIndexHtml(indexHtml, renderedBody)
+		const finalizeHtml = async (renderedBody: string): Promise<string> => {
+			let cleanHtml = await injectIntoIndexHtml(indexHtml, renderedBody)
 			const hasHeadMeta = Boolean(
 				pageMeta.title ||
 					pageMeta.description ||
@@ -969,7 +1150,7 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			}
 
 			const preludeBody = await new Response(prelude).text()
-			const preludeHtml = finalizeHtml(preludeBody)
+			const preludeHtml = await finalizeHtml(preludeBody)
 			const routeSegRel = routePath.replace(/^\/+|\/+$/g, '')
 			const pprRouteDir = routeSegRel ? path.join(pprDir, routeSegRel) : pprDir
 			await mkdir(pprRouteDir, { recursive: true })
@@ -987,7 +1168,7 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			},
 		})
 		const html = await new Response(prelude).text()
-		const cleanHtml = finalizeHtml(html)
+		const cleanHtml = await finalizeHtml(html)
 
 		const outPath = routePath === '/' ? 'index.html' : routePath.endsWith('/') ? routePath + 'index.html' : routePath + '/index.html'
 		const fullOutPath = path.join(ssgDir, outPath)

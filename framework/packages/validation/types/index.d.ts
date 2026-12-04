@@ -172,6 +172,24 @@ export type DexValidatedData<TParams extends Schema<any> | undefined = undefined
     body: InferOrUndefined<TBody>;
 };
 /**
+ * Global Elysia error-handler plugin that formats Elysia's native `VALIDATION` errors
+ * (from `v.*`, Zod, Valibot, ArkType, or TypeBox) and `ValidationError` into HTTP 422
+ * `{ error: 'Validation failed', issues }` JSON responses.
+ */
+export declare function dexValidationErrorHandler(): <TApp extends Elysia<any, any, any, any, any, any, any>>(app: TApp) => Elysia<any, any, any, {
+    schema: any;
+    standaloneSchema: any;
+    macro: any;
+    macroFn: any;
+    parser: any;
+    response: {
+        200: {
+            error: string;
+            issues: ValidationIssue[];
+        };
+    };
+}, any, any, any>;
+/**
  * Elysia middleware/guard helper that validates `params`, `query`, and `body`.
  * Returns HTTP 422 `{ error: 'Validation failed', issues }` on failure and attaches `validated` on success.
  */

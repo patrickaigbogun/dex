@@ -1,6 +1,6 @@
 import path from 'node:path'
-import { statSync, watch, watchFile, existsSync } from 'node:fs'
-import { Elysia } from 'elysia'
+import { watch, existsSync, type FSWatcher } from 'node:fs'
+import { Elysia, sse } from 'elysia'
 import { injectGoogleFonts, type DexFontsConfig } from './fonts'
 import { injectHeadMeta, type DexHeadMeta } from './render'
 
@@ -64,13 +64,14 @@ export function dexAssetsRoute(opts: {
 	})
 }
 
-type SSEClient = {
-	controller: ReadableStreamDefaultController<Uint8Array>
+type ReloadClient = {
+	pendingReload: boolean
+	wake: (() => void) | null
 }
 
 function resolveList(base: string, list?: string[]) {
 	if (!list || list.length === 0) return []
-	return list.map((p) => path.resolve(base, p))
+	return Array.from(new Set(list.map((p) => path.resolve(base, p))))
 }
 
 /**
@@ -85,7 +86,6 @@ export function dexDevReloadRouter(opts?: {
 	pollIntervalMs?: number
 }) {
 	const isProd = process.env.NODE_ENV === 'production'
-	const pollIntervalMs = opts?.pollIntervalMs ?? 250
 	const cwd = path.resolve(process.cwd())
 
 	const fromUserFiles = resolveList(cwd, opts?.watchFiles)
@@ -98,44 +98,43 @@ export function dexDevReloadRouter(opts?: {
 		? fromUserDirs
 		: resolveList(cwd, DEFAULT_DEV_WATCH_DIRS)
 
-	const sseClients = new Set<SSEClient>()
+	const clients = new Set<ReloadClient>()
+	const watchers = new Set<FSWatcher>()
 	let devWatcherStarted = false
+	let stopped = false
 	let lastReloadAt = 0
-	let devPollStarted = false
-	const devMtimeMs = new Map<string, number>()
 
 	function broadcastReload() {
+		if (stopped) return
 		const now = Date.now()
 		if (now - lastReloadAt < 100) return
 		lastReloadAt = now
 
-		const encoder = new TextEncoder()
-		const payload = encoder.encode(`event: reload\ndata: now\n\n`)
-		for (const c of sseClients) {
-			try {
-				c.controller.enqueue(payload)
-			} catch {
-				// Client stream is closed; clean up disconnected SSE client
-				sseClients.delete(c)
+		for (const client of clients) {
+			client.pendingReload = true
+			if (client.wake) {
+				const wake = client.wake
+				client.wake = null
+				wake()
 			}
 		}
 	}
 
 	function ensureDevWatcher() {
-		if (isProd || devWatcherStarted) return
+		if (isProd || stopped || devWatcherStarted) return
 		devWatcherStarted = true
 
-		// Directory watches - only from explicit or defaults (no hard-coded strings)
 		for (const dir of watchDirs) {
 			if (!existsSync(dir)) continue
 			try {
-				watch(dir, (_event, filename) => {
+				const watcher = watch(dir, (_event, filename) => {
 					if (typeof filename !== 'string') {
 						broadcastReload()
 						return
 					}
 					if (filename.endsWith('.js') || filename.endsWith('.css')) broadcastReload()
 				})
+				watchers.add(watcher)
 			} catch (err) {
 				console.error(`[dex-dev-reload] failed to watch dir ${dir}:`, err)
 			}
@@ -144,65 +143,87 @@ export function dexDevReloadRouter(opts?: {
 		for (const file of watchFiles) {
 			if (!existsSync(file)) continue
 			try {
-				watchFile(file, { interval: 200 }, () => broadcastReload())
+				const watcher = watch(file, () => broadcastReload())
+				watchers.add(watcher)
 			} catch (err) {
 				console.error(`[dex-dev-reload] failed to watch file ${file}:`, err)
 			}
 		}
-
-		if (!devPollStarted && watchFiles.length > 0) {
-			devPollStarted = true
-			for (const file of watchFiles) {
-				if (!existsSync(file)) continue
-				try {
-					devMtimeMs.set(file, statSync(file).mtimeMs)
-				} catch (err) {
-					console.error(`[dex-dev-reload] failed to stat file ${file}:`, err)
-				}
-			}
-			setInterval(() => {
-				for (const file of watchFiles) {
-					if (!existsSync(file)) continue
-					let mtimeMs: number | undefined
-					try {
-						mtimeMs = statSync(file).mtimeMs
-					} catch (err) {
-						console.error(`[dex-dev-reload] failed to stat file ${file}:`, err)
-						continue
-					}
-
-					const prev = devMtimeMs.get(file)
-					devMtimeMs.set(file, mtimeMs)
-					if (prev !== undefined && mtimeMs !== prev) broadcastReload()
-				}
-			}, pollIntervalMs)
-		}
 	}
 
-	return new Elysia().get('/__dev/reload', () => {
-		if (isProd) return new Response('Not found', { status: 404 })
-		ensureDevWatcher()
+	function stopAll() {
+		if (stopped) return
+		stopped = true
+		devWatcherStarted = false
+		for (const watcher of watchers) {
+			try {
+				watcher.close()
+			} catch {
+				// ignore close errors during shutdown
+			}
+		}
+		watchers.clear()
+		for (const client of clients) {
+			if (client.wake) {
+				const wake = client.wake
+				client.wake = null
+				wake()
+			}
+		}
+		clients.clear()
+	}
 
-		let client: SSEClient | undefined
-		const stream = new ReadableStream<Uint8Array>({
-			start(controller) {
-				client = { controller }
-				sseClients.add(client)
-				controller.enqueue(new TextEncoder().encode(`retry: 250\n\n`))
-			},
-			cancel() {
-				if (client) sseClients.delete(client)
-			},
-		})
+	return new Elysia()
+		.onStop(stopAll)
+		.get('/__dev/reload', async function* ({ request, set }) {
+			if (isProd) {
+				set.status = 404
+				return 'Not found'
+			}
+			if (stopped) return
+			ensureDevWatcher()
 
-		return new Response(stream, {
-			headers: {
-				'content-type': 'text/event-stream',
-				'cache-control': 'no-store',
-				connection: 'keep-alive',
-			},
+			const client: ReloadClient = {
+				pendingReload: false,
+				wake: null,
+			}
+			clients.add(client)
+
+			const onAbort = () => {
+				clients.delete(client)
+				if (client.wake) {
+					const wake = client.wake
+					client.wake = null
+					wake()
+				}
+			}
+			request.signal.addEventListener('abort', onAbort, { once: true })
+
+			try {
+				yield sse({ retry: 250 })
+
+				while (!stopped && !request.signal.aborted) {
+					if (!client.pendingReload) {
+						await new Promise<void>((resolve) => {
+							if (stopped || request.signal.aborted || client.pendingReload) {
+								resolve()
+								return
+							}
+							client.wake = resolve
+						})
+					}
+					if (stopped || request.signal.aborted) break
+					if (client.pendingReload) {
+						client.pendingReload = false
+						yield sse({ event: 'reload', data: 'now' })
+					}
+				}
+			} finally {
+				request.signal.removeEventListener('abort', onAbort)
+				clients.delete(client)
+				client.wake = null
+			}
 		})
-	})
 }
 
 function resolveSsgHtmlPath(
@@ -534,7 +555,7 @@ export function dexSpaFallback(opts: {
 function shouldUseColor() {
 	if (process.env.NO_COLOR) return false
 	if (process.env.NODE_ENV === 'production') return false
-	return Boolean(process.stdout.isTTY)
+	return Bun.enableANSIColors
 }
 
 function formatPrefix(level: PrettyLogLevel, useColor: boolean) {
@@ -571,28 +592,34 @@ export function dexPrettyLogger(opts?: {
 			.onRequest(({ request }) => {
 				starts.set(request, performance.now())
 			})
-			.onAfterResponse(({ request, set }) => {
-				const url = new URL(request.url)
-				if (opts?.ignore?.(url.pathname)) return
+			.onAfterResponse(({ request, path: pathname, set }) => {
+				if (opts?.ignore?.(pathname)) return
 
 				const start = starts.get(request)
 				const ms = start === undefined ? undefined : Math.max(0, performance.now() - start)
 				const status = typeof set.status === 'number' ? set.status : 200
-				const pathWithQuery = includeQuery ? `${url.pathname}${url.search}` : url.pathname
+				let pathWithQuery = pathname
+				if (includeQuery) {
+					const qIdx = request.url.indexOf('?')
+					if (qIdx !== -1) {
+						const hashIdx = request.url.indexOf('#', qIdx)
+						const search = hashIdx === -1 ? request.url.slice(qIdx) : request.url.slice(qIdx, hashIdx)
+						pathWithQuery = `${pathname}${search}`
+					}
+				}
 
 				const prefix = formatPrefix('info', useColor)
 				const statusText = formatStatus(status, useColor)
 				const msText = ms === undefined ? '' : ` ${ms.toFixed(1)}ms`
 				console.log(`${prefix} ${request.method} ${pathWithQuery} ${statusText}${msText}`)
 			})
-			.onError(({ request, error, set }) => {
-				const url = new URL(request.url)
-				if (opts?.ignore?.(url.pathname)) return
+			.onError(({ request, path: pathname, error, set }) => {
+				if (opts?.ignore?.(pathname)) return
 
 				const status = typeof set.status === 'number' ? set.status : 500
 				const prefix = formatPrefix('error', useColor)
 				const statusText = formatStatus(status, useColor)
-				console.error(`${prefix} ${request.method} ${url.pathname} ${statusText}`)
+				console.error(`${prefix} ${request.method} ${pathname} ${statusText}`)
 				console.error(error)
 			})
 }

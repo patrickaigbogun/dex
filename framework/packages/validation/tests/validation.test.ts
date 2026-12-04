@@ -6,6 +6,7 @@ import { RouterContext, createStaticRouterState } from '@dex/router/client'
 import {
 	ValidationError,
 	dexValidate,
+	dexValidationErrorHandler,
 	normalizeQueryInput,
 	safeValidate,
 	v,
@@ -308,6 +309,257 @@ describe('dexValidate Elysia middleware', () => {
 		expect(badJson.error).toBe('Validation failed')
 		expect(badJson.issues.length).toBe(3)
 		expect(badJson.issues.map((i) => i.path)).toEqual([['id'], ['verbose'], ['name']])
+	})
+})
+
+describe('Elysia 1.4 native Standard Schema validation + dexValidationErrorHandler', () => {
+	it('validates params, query, and body natively with v.object without wrapper middleware', async () => {
+		const subPlugin = new Elysia({ prefix: '/nested' }).post(
+			'/items/:id',
+			({ params, query, body }) => ({ params, query, body }),
+			{
+				params: v.object({ id: v.coerce.number({ int: true, min: 1 }) }),
+				query: v.object({ verbose: v.coerce.boolean().default(false) }),
+				body: v.object({ name: v.string({ min: 2 }) }),
+			}
+		)
+
+		const app = new Elysia()
+			.use(dexValidationErrorHandler())
+			.use(subPlugin)
+			.post(
+				'/users/:id',
+				({ params, query, body }) => ({
+					id: params.id,
+					page: query.page,
+					name: body.name,
+				}),
+				{
+					params: v.object({ id: v.coerce.number({ int: true, min: 1 }) }),
+					query: v.object({ page: v.coerce.number({ int: true, min: 1 }).default(1) }),
+					body: v.object({
+						name: v.string({ min: 2 }),
+						profile: v.object({ age: v.number({ int: true, min: 0 }) }).optional(),
+					}),
+				}
+			)
+			.get('/boom', () => {
+				throw new Error('Unhandled error')
+			})
+
+		// Valid request with defaulted query and typed/coerced params + body
+		const okRes = await app.handle(
+			new Request('http://localhost/users/42', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'Ada', profile: { age: 30 } }),
+			})
+		)
+		expect(okRes.status).toBe(200)
+		expect(await okRes.json()).toEqual({ id: 42, page: 1, name: 'Ada' })
+
+		// Invalid body -> 422 formatted by dexValidationErrorHandler()
+		const badBodyRes = await app.handle(
+			new Request('http://localhost/users/42?page=2', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'A', profile: { age: -1 } }),
+			})
+		)
+		expect(badBodyRes.status).toBe(422)
+		expect(await badBodyRes.json()).toEqual({
+			error: 'Validation failed',
+			issues: [
+				{ path: ['name'], message: 'String must be at least 2 characters' },
+				{ path: ['profile', 'age'], message: 'Number must be at least 0' },
+			],
+		})
+
+		// Invalid params -> 422
+		const badParamsRes = await app.handle(
+			new Request('http://localhost/users/not-a-number', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'Ada' }),
+			})
+		)
+		expect(badParamsRes.status).toBe(422)
+		expect(await badParamsRes.json()).toEqual({
+			error: 'Validation failed',
+			issues: [{ path: ['id'], message: 'Expected number' }],
+		})
+
+		// Invalid query -> 422
+		const badQueryRes = await app.handle(
+			new Request('http://localhost/users/42?page=0', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'Ada' }),
+			})
+		)
+		expect(badQueryRes.status).toBe(422)
+		expect(await badQueryRes.json()).toEqual({
+			error: 'Validation failed',
+			issues: [{ path: ['page'], message: 'Number must be at least 1' }],
+		})
+
+		// Global scope: nested plugin routes also get 422 formatting
+		const nestedBadRes = await app.handle(
+			new Request('http://localhost/nested/items/5', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'X' }),
+			})
+		)
+		expect(nestedBadRes.status).toBe(422)
+		expect(await nestedBadRes.json()).toEqual({
+			error: 'Validation failed',
+			issues: [{ path: ['name'], message: 'String must be at least 2 characters' }],
+		})
+
+		// Non-validation errors are not swallowed by dexValidationErrorHandler()
+		const boomRes = await app.handle(new Request('http://localhost/boom'))
+		expect(boomRes.status).toBe(500)
+	})
+
+	it('works seamlessly with external Standard Schema v1 validators (Zod/Valibot shape) and dexValidationErrorHandler', async () => {
+		// Mock an external Standard Schema v1 library (e.g. Valibot / Zod v4) using `{ key }` path segments
+		const externalBodySchema: StandardSchemaV1<
+			{ user: { email: string }; tags: string[] },
+			{ user: { email: string }; tags: string[] }
+		> = {
+			'~standard': {
+				version: 1,
+				vendor: 'valibot-like',
+				validate(value) {
+					const input = value as any
+					const issues: Array<{
+						message: string
+						path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
+					}> = []
+					if (typeof input?.user?.email !== 'string' || !input.user.email.includes('@')) {
+						issues.push({
+							path: [{ key: 'user' }, { key: 'email' }],
+							message: 'Invalid email address',
+						})
+					}
+					if (!Array.isArray(input?.tags) || input.tags.length === 0 || typeof input.tags[0] !== 'string') {
+						issues.push({
+							path: ['tags', 0],
+							message: 'At least one string tag is required',
+						})
+					}
+					if (issues.length > 0) {
+						return { issues }
+					}
+					return {
+						value: {
+							user: { email: input.user.email.trim().toLowerCase() },
+							tags: input.tags,
+						},
+					}
+				},
+			},
+		}
+
+		const externalQuerySchema: StandardSchemaV1<{ limit?: string }, { limit: number }> = {
+			'~standard': {
+				version: 1,
+				vendor: 'zod-like',
+				validate(value) {
+					const raw = (value as any)?.limit
+					if (raw === undefined) return { value: { limit: 10 } }
+					const n = Number(raw)
+					if (!Number.isInteger(n) || n < 1) {
+						return { issues: [{ path: ['limit'], message: 'Limit must be a positive integer' }] }
+					}
+					return { value: { limit: n } }
+				},
+			},
+		}
+
+		const app = new Elysia()
+			.use(dexValidationErrorHandler())
+			.post('/external', ({ body, query }) => ({ body, query }), {
+				body: externalBodySchema,
+				query: externalQuerySchema,
+			})
+
+		const okRes = await app.handle(
+			new Request('http://localhost/external?limit=25', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ user: { email: ' DEV@DEX.DEV ' }, tags: ['bun'] }),
+			})
+		)
+		expect(okRes.status).toBe(200)
+		expect(await okRes.json()).toEqual({
+			body: { user: { email: 'dev@dex.dev' }, tags: ['bun'] },
+			query: { limit: 25 },
+		})
+
+		const badRes = await app.handle(
+			new Request('http://localhost/external?limit=5', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ user: { email: 'invalid' }, tags: [] }),
+			})
+		)
+		expect(badRes.status).toBe(422)
+		expect(await badRes.json()).toEqual({
+			error: 'Validation failed',
+			issues: [
+				{ path: ['user', 'email'], message: 'Invalid email address' },
+				{ path: ['tags', 0], message: 'At least one string tag is required' },
+			],
+		})
+	})
+
+	it('preserves full structured issues in production mode (NODE_ENV=production)', async () => {
+		const prevEnv = process.env.NODE_ENV
+		process.env.NODE_ENV = 'production'
+		try {
+			const prodSchema: StandardSchemaV1<unknown, { user: { email: string } }> = {
+				'~standard': {
+					version: 1,
+					vendor: 'valibot-like',
+					validate() {
+						return {
+							issues: [
+								{ path: [{ key: 'user' }, { key: 'email' }], message: 'Invalid email' },
+								{ path: ['tags', 0], message: 'Tag required' },
+							],
+						}
+					},
+				},
+			}
+
+			const app = new Elysia()
+				.use(dexValidationErrorHandler())
+				.post('/prod', ({ body }) => body, { body: prodSchema })
+
+			const res = await app.handle(
+				new Request('http://localhost/prod', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({}),
+				})
+			)
+			expect(res.status).toBe(422)
+			expect(await res.json()).toEqual({
+				error: 'Validation failed',
+				issues: [
+					{ path: ['user', 'email'], message: 'Invalid email' },
+					{ path: ['tags', 0], message: 'Tag required' },
+				],
+			})
+		} finally {
+			if (prevEnv === undefined) {
+				delete process.env.NODE_ENV
+			} else {
+				process.env.NODE_ENV = prevEnv
+			}
+		}
 	})
 })
 

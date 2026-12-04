@@ -130,4 +130,266 @@ export default function HomePage() {
 		expect(allBuiltJs).toContain('DexRealBuildTest')
 		expect(allBuiltJs).not.toContain('super-secret-never-inline')
 	})
+
+	it('dexBuildClient uses in-process Bun.build() and strips loader() exports and server-only secrets/imports', async () => {
+		const dir = await makeTempProject()
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`import { Database } from 'bun:sqlite'
+
+const SERVER_ONLY_TOKEN = 'SECRET_SERVER_DB_TOKEN_NEVER_SHIP'
+
+export async function loader({ params }: { params: Record<string, string> }): Promise<{ ok: boolean; token: string }> {
+	const db = new Database(':memory:')
+	const rows = db.query('SELECT 1 as n').all()
+	const regexCheck = /\\{secret\\}/g
+	return { ok: rows.length > 0 && regexCheck.test('{secret}'), token: \`\${SERVER_ONLY_TOKEN}-\${params.id ?? '0'}\` }
+}
+
+export default function SecretPage() {
+	return <main>Client Safe View</main>
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'about.tsx'),
+			`const ANOTHER_SECRET = 'CONST_LOADER_SECRET_XYZ'
+
+export const loader = async () => ({
+	secret: ANOTHER_SECRET,
+})
+
+export default function AboutPage() {
+	return <main>About Client Safe</main>
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, '.dex', 'generated', 'routes.ts'),
+			`export const routes = [
+	{
+		file: 'index.tsx',
+		path: '/',
+		segments: [],
+		hasLoader: true,
+		importPage: () => import('../../web/pages/index.tsx'),
+	},
+	{
+		file: 'about.tsx',
+		path: '/about',
+		segments: [{ kind: 'static', value: 'about' }],
+		hasLoader: true,
+		importPage: () => import('../../web/pages/about.tsx'),
+	},
+]
+`,
+			'utf8'
+		)
+
+		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
+
+		await dexBuildClient({ rootDir: dir })
+
+		const assetsDir = path.join(dir, 'build', 'assets')
+		expect(existsSync(path.join(assetsDir, 'client.js'))).toBe(true)
+
+		let allBuiltJs = await readFile(path.join(assetsDir, 'client.js'), 'utf8')
+		const chunksDir = path.join(assetsDir, 'chunks')
+		if (existsSync(chunksDir)) {
+			const { readdir } = await import('node:fs/promises')
+			for (const f of await readdir(chunksDir)) {
+				if (f.endsWith('.js')) {
+					allBuiltJs += '\n' + (await readFile(path.join(chunksDir, f), 'utf8'))
+				}
+			}
+		}
+
+		expect(allBuiltJs).toContain('Client Safe View')
+		expect(allBuiltJs).toContain('About Client Safe')
+		expect(allBuiltJs).not.toContain('SECRET_SERVER_DB_TOKEN_NEVER_SHIP')
+		expect(allBuiltJs).not.toContain('CONST_LOADER_SECRET_XYZ')
+		expect(allBuiltJs).not.toContain('bun:sqlite')
+	})
+
+	it('dexBuildClient strips loader() after JSX unescaped apostrophe, mixed declarations, and re-exports', async () => {
+		const dir = await makeTempProject()
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'server'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'server', 'helpers.ts'),
+			`export const clientSafeHelper = 'CLIENT_SAFE_REEXPORT_VALUE'
+export async function serverLoader() {
+	return { secret: 'REEXPORT_SECRET_NEVER_SHIP' }
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'server', 'only-loader.ts'),
+			`export async function onlyServerLoader() {
+	return { secret: 'ONLY_REEXPORT_SECRET_NEVER_SHIP' }
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'apostrophe.tsx'),
+			`const APOSTROPHE_PAGE_SECRET = 'APOSTROPHE_LOADER_SECRET_NEVER_SHIP'
+
+export default function ApostrophePage() {
+	return <div>It's working!</div>
+}
+
+export async function loader(): Promise<{ a: string }[]> {
+	return [{ a: APOSTROPHE_PAGE_SECRET }]
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'mixed.tsx'),
+			`const MIXED_LOADER_SECRET = 'MIXED_LOADER_SECRET_NEVER_SHIP'
+
+export const pageTag = 'MIXED_PAGE_TAG_OK', loader = async () => ({ secret: MIXED_LOADER_SECRET })
+
+export default function MixedPage() {
+	return <main>{pageTag}</main>
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'reexport-partial.tsx'),
+			`export { clientSafeHelper, serverLoader as loader } from '../server/helpers'
+
+export default function ReexportPartialPage() {
+	return <main>Partial Reexport Safe</main>
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'reexport-only.tsx'),
+			`export { onlyServerLoader as loader } from '../server/only-loader'
+
+export default function ReexportOnlyPage() {
+	return <main>Reexport Only Safe</main>
+}
+`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, '.dex', 'generated', 'routes.ts'),
+			`export const routes = [
+	{
+		file: 'apostrophe.tsx',
+		path: '/apostrophe',
+		segments: [{ kind: 'static', value: 'apostrophe' }],
+		hasLoader: true,
+		importPage: () => import('../../web/pages/apostrophe.tsx'),
+	},
+	{
+		file: 'mixed.tsx',
+		path: '/mixed',
+		segments: [{ kind: 'static', value: 'mixed' }],
+		hasLoader: true,
+		importPage: () => import('../../web/pages/mixed.tsx'),
+	},
+	{
+		file: 'reexport-partial.tsx',
+		path: '/reexport-partial',
+		segments: [{ kind: 'static', value: 'reexport-partial' }],
+		hasLoader: true,
+		importPage: () => import('../../web/pages/reexport-partial.tsx'),
+	},
+	{
+		file: 'reexport-only.tsx',
+		path: '/reexport-only',
+		segments: [{ kind: 'static', value: 'reexport-only' }],
+		hasLoader: true,
+		importPage: () => import('../../web/pages/reexport-only.tsx'),
+	},
+]
+`,
+			'utf8'
+		)
+
+		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
+
+		await dexBuildClient({ rootDir: dir })
+
+		const assetsDir = path.join(dir, 'build', 'assets')
+		let allBuiltJs = await readFile(path.join(assetsDir, 'client.js'), 'utf8')
+		const chunksDir = path.join(assetsDir, 'chunks')
+		if (existsSync(chunksDir)) {
+			const { readdir } = await import('node:fs/promises')
+			for (const f of await readdir(chunksDir)) {
+				if (f.endsWith('.js')) {
+					allBuiltJs += '\n' + (await readFile(path.join(chunksDir, f), 'utf8'))
+				}
+			}
+		}
+
+		expect(allBuiltJs).toContain("It's working!")
+		expect(allBuiltJs).toContain('MIXED_PAGE_TAG_OK')
+		expect(allBuiltJs).toContain('CLIENT_SAFE_REEXPORT_VALUE')
+		expect(allBuiltJs).toContain('Partial Reexport Safe')
+		expect(allBuiltJs).toContain('Reexport Only Safe')
+		expect(allBuiltJs).not.toContain('APOSTROPHE_LOADER_SECRET_NEVER_SHIP')
+		expect(allBuiltJs).not.toContain('MIXED_LOADER_SECRET_NEVER_SHIP')
+		expect(allBuiltJs).not.toContain('REEXPORT_SECRET_NEVER_SHIP')
+		expect(allBuiltJs).not.toContain('ONLY_REEXPORT_SECRET_NEVER_SHIP')
+	})
+
+	it('dexBuildClient throws a descriptive Error containing build logs on failure', async () => {
+		const dir = await makeTempProject()
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`import { missingSymbol } from './non-existent-dep'\nexport default function Broken() { return <div>{missingSymbol}</div> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, '.dex', 'generated', 'routes.ts'),
+			`export const routes = [{ file: 'index.tsx', path: '/', segments: [], importPage: () => import('../../web/pages/index.tsx') }]\n`,
+			'utf8'
+		)
+		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
+
+		await expect(dexBuildClient({ rootDir: dir })).rejects.toThrow(/Client build failed:[\s\S]*non-existent-dep/)
+	})
 })

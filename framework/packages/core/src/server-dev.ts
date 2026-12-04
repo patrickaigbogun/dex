@@ -8,7 +8,8 @@ import {
 	dexDevReloadRouter,
 	dexPrettyLogger,
 	dexSpaFallback,
-	findAvailablePort,
+	listenOnAvailablePort,
+	registerGracefulShutdown,
 } from '@dex/server'
 import { loadProjectConfig, type DexCoreConfig } from './config'
 import { runPluginHook } from './plugins'
@@ -291,12 +292,12 @@ export async function startDevServer(rootDir = process.cwd()): Promise<any> {
 		throw new Error(`Invalid PORT: ${process.env.PORT ?? config.port}`)
 	}
 
-	const port = await findAvailablePort(basePort)
+	const port = listenOnAvailablePort(app, basePort)
+	registerGracefulShutdown(app)
 	if (port !== basePort) {
 		console.log(`Port ${basePort} is in use. Using ${port} instead.`)
 	}
 
-	app.listen({ port, reusePort: false })
 	console.log(`Dex dev server running at http://${app.server?.hostname ?? 'localhost'}:${app.server?.port ?? port}`)
 	return app
 }

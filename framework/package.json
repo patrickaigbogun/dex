@@ -17,16 +17,16 @@
     "prepare": "bun run build:types"
   },
   "dependencies": {
-    "@elysiajs/eden": "^1.4.6",
-    "elysia": "^1.4.21",
+    "@elysiajs/eden": "1.4.9",
+    "elysia": "1.4.32",
     "typescript": "^5.9.3"
   },
   "devDependencies": {
     "bun-types": "latest",
     "@changesets/cli": "^2.29.7",
     "@changesets/changelog-github": "^0.5.1",
-    "react": "^19.2.3",
-    "react-dom": "^19.2.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3"
   }

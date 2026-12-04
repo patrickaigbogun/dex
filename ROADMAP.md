@@ -124,7 +124,7 @@
 > **Goal:** Modernize core internals onto native Bun and Elysia APIs, ship first-class full-stack adapters and expanded plugin hooks, and follow up with a full documentation overhaul.
 
 ### Runtime & Adapters
-- [ ] **Bun-Native & Elysia-Native Internals** — Adopt native Bun bundling, environment handling, and native Elysia streaming and validation primitives across core packages.
+- [x] **Bun-Native & Elysia-Native Internals** — Adopt native Bun bundling, environment handling, and native Elysia streaming and validation primitives across core packages.
 - [ ] **Full-Stack Adapters** — First-class server runtime adapters for major hosting platforms and built-in integrations for databases, authentication, caching, queues, email, and file storage.
 
 ### Plugin Architecture Expansion

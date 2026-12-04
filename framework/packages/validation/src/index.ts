@@ -585,6 +585,125 @@ export type DexValidatedData<
 	body: InferOrUndefined<TBody>
 }
 
+function normalizeStringPath(raw: string): (string | number)[] {
+	if (!raw || raw === 'root' || raw === '/') return []
+	const parts = raw.startsWith('/') ? raw.slice(1).split('/') : raw.split('.')
+	const out: (string | number)[] = []
+	for (const seg of parts) {
+		if (!seg) continue
+		out.push(/^\d+$/.test(seg) ? Number(seg) : seg)
+	}
+	return out
+}
+
+function normalizeIssuePath(rawPath: unknown): (string | number)[] {
+	if (Array.isArray(rawPath)) return normalizePath(rawPath)
+	if (typeof rawPath === 'string') return normalizeStringPath(rawPath)
+	return []
+}
+
+function normalizeElysiaIssue(issue: any, fallbackPath?: unknown): ValidationIssue {
+	const useFallbackPath =
+		fallbackPath !== undefined &&
+		typeof issue?.path === 'string' &&
+		issue.path.includes('[Unserializable]')
+	const path = useFallbackPath ? normalizeIssuePath(fallbackPath) : normalizeIssuePath(issue?.path)
+	const message =
+		typeof issue?.message === 'string' && issue.message.length > 0
+			? issue.message
+			: typeof issue?.summary === 'string' && issue.summary.length > 0
+				? issue.summary
+				: 'Validation failed'
+	return { path, message }
+}
+
+function extractElysiaValidationIssues(error: unknown): ValidationIssue[] {
+	if (error instanceof ValidationError) {
+		return error.issues
+	}
+	if (!error || typeof error !== 'object') {
+		return [{ path: [], message: typeof error === 'string' && error.length > 0 ? error : 'Validation failed' }]
+	}
+
+	const err = error as Record<string, any>
+
+	// Elysia embeds raw `errors` in JSON `error.message` when validation details are enabled
+	if (typeof err.message === 'string' && err.message.trimStart().startsWith('{')) {
+		try {
+			const parsed = JSON.parse(err.message)
+			if (parsed && typeof parsed === 'object' && Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+				return parsed.errors.map((issue: any) => normalizeElysiaIssue(issue))
+			}
+		} catch {
+			// Fall through to validator / error.all inspection
+		}
+	}
+
+	// In production mode, re-run synchronous Standard Schema validators to preserve `{ key }` paths and all issues
+	const std = err.validator?.['~standard'] ?? err.validator?.schema?.['~standard']
+	if (std && std.version === 1 && typeof std.validate === 'function') {
+		try {
+			const res = std.validate(err.value)
+			if (!isPromiseLike(res) && res && Array.isArray(res.issues) && res.issues.length > 0) {
+				return res.issues.map((issue: StandardSchemaV1Issue) => ({
+					path: normalizePath(issue.path),
+					message:
+						typeof issue.message === 'string' && issue.message.length > 0 ? issue.message : 'Validation failed',
+				}))
+			}
+		} catch {
+			// Fall through to error.all / error.valueError
+		}
+	}
+
+	try {
+		if (Array.isArray(err.all) && err.all.length > 0) {
+			return err.all.map((issue: any, idx: number) =>
+				normalizeElysiaIssue(issue, idx === 0 ? err.valueError?.path : undefined)
+			)
+		}
+	} catch {
+		// Fall through to valueError / message
+	}
+
+	if (err.valueError && typeof err.valueError === 'object') {
+		return [normalizeElysiaIssue(err.valueError)]
+	}
+
+	const fallbackMsg =
+		typeof err.customError === 'string' && err.customError.length > 0
+			? err.customError
+			: typeof err.message === 'string' && err.message.length > 0
+				? err.message
+				: 'Validation failed'
+	return [{ path: [], message: fallbackMsg }]
+}
+
+/**
+ * Global Elysia error-handler plugin that formats Elysia's native `VALIDATION` errors
+ * (from `v.*`, Zod, Valibot, ArkType, or TypeBox) and `ValidationError` into HTTP 422
+ * `{ error: 'Validation failed', issues }` JSON responses.
+ */
+export function dexValidationErrorHandler() {
+	return <TApp extends Elysia<any, any, any, any, any, any, any>>(app: TApp) =>
+		app.onError({ as: 'global' }, ({ code, error, set }) => {
+			if (error instanceof ValidationError) {
+				set.status = 422
+				return { error: 'Validation failed', issues: error.issues }
+			}
+			if (code === 'VALIDATION') {
+				if ((error as any)?.type === 'response') {
+					if (error && typeof error === 'object') {
+						;(error as { status?: number }).status = 500
+					}
+					return undefined
+				}
+				set.status = 422
+				return { error: 'Validation failed', issues: extractElysiaValidationIssues(error) }
+			}
+		})
+}
+
 /**
  * Elysia middleware/guard helper that validates `params`, `query`, and `body`.
  * Returns HTTP 422 `{ error: 'Validation failed', issues }` on failure and attaches `validated` on success.
