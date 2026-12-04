@@ -1,0 +1,20 @@
+{
+  "name": "@dex/deploy-render",
+  "version": "0.6.7",
+  "private": false,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "types"
+  ],
+  "dependencies": {
+    "@dex/dev": "workspace:*"
+  }
+}

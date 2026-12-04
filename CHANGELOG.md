@@ -2,6 +2,14 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.7] - 2026-12-04
+
+### Added
+- Dedicated `config/deploy/` configuration contract with `defineDeployConfig`, `loadDeployConfig`, and `getEnabledDeployTargets`.
+- Six opt-in deploy adapter packages for Vercel, Docker, Cloudflare, Netlify, Railway, and Render.
+- Extended `dex construct` to read `config/deploy/index.*`, scaffold typed deploy override stubs, and preview deploy targets in `--dry-run` mode.
+- Added all six deploy adapter packages to release archive builds.
+
 ## [v0.6.6] - 2026-12-04
 
 ### Added

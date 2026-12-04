@@ -146,7 +146,7 @@ jobs:
           for pkg in shared core router server dev pie validation; do
             tar -czf "../dist/dex-package-${pkg}.tgz" --exclude='node_modules' --exclude='tests' -C packages "${pkg}"
           done
-          for adapter in db auth storage mail cache queue; do
+          for adapter in db auth storage mail cache queue deploy-vercel deploy-docker deploy-cloudflare deploy-netlify deploy-railway deploy-render; do
             tar -czf "../dist/dex-adapter-${adapter}.tgz" --exclude='node_modules' --exclude='tests' -C packages/adapters "${adapter}"
           done
         working-directory: framework

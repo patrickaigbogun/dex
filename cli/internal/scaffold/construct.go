@@ -37,11 +37,24 @@ export default createDrizzleConfig(
 
 var knownAdapters = []string{"db", "auth", "storage", "mail", "cache", "queue"}
 
+var knownDeployTargets = []string{"vercel", "docker", "cloudflare", "netlify", "railway", "render"}
+
 var adapterConfigCandidates = []string{
 	filepath.Join("config", "adapters", "index.ts"),
 	filepath.Join("config", "adapters", "index.js"),
 	filepath.Join("config", "adapters", "index.mjs"),
 	filepath.Join("config", "adapters", "index.json"),
+}
+
+var deployConfigCandidates = []string{
+	filepath.Join("config", "deploy", "index.ts"),
+	filepath.Join("config", "deploy", "index.js"),
+	filepath.Join("config", "deploy", "index.mjs"),
+	filepath.Join("config", "deploy", "index.json"),
+}
+
+func deployStubBody(target string) string {
+	return fmt.Sprintf("import type { DexDeployConfig } from '@dex/core'\n\nexport default {\n\t// Override %s deployment options here\n} satisfies NonNullable<DexDeployConfig['%s']>\n", target, target)
 }
 
 var adapterSpecs = map[string]adapterSpec{
@@ -162,7 +175,7 @@ func runBunAdd(root string, deps []string, dev bool) error {
 }
 
 // FindProjectRootOrAdapters resolves the Dex project root from core config, dex.config, package.json#dex,
-// or a config/adapters/index.* file walking upward from startDir.
+// or a config/adapters/index.* or config/deploy/index.* file walking upward from startDir.
 func FindProjectRootOrAdapters(startDir string) (string, error) {
 	proj, err := core.FindProjectRoot(startDir)
 	if err != nil {
@@ -177,7 +190,7 @@ func FindProjectRootOrAdapters(startDir string) (string, error) {
 		return "", err
 	}
 	for {
-		if findAdaptersConfigPath(dir) != "" {
+		if findAdaptersConfigPath(dir) != "" || findDeployConfigPath(dir) != "" {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
@@ -188,8 +201,8 @@ func FindProjectRootOrAdapters(startDir string) (string, error) {
 	}
 }
 
-func findAdaptersConfigPath(root string) string {
-	for _, rel := range adapterConfigCandidates {
+func findConfigPath(root string, candidates []string) string {
+	for _, rel := range candidates {
 		candidate := filepath.Join(root, rel)
 		if fileExists(candidate) {
 			return candidate
@@ -198,7 +211,15 @@ func findAdaptersConfigPath(root string) string {
 	return ""
 }
 
-func parseAdaptersConfigFile(filePath string) ([]string, error) {
+func findAdaptersConfigPath(root string) string {
+	return findConfigPath(root, adapterConfigCandidates)
+}
+
+func findDeployConfigPath(root string) string {
+	return findConfigPath(root, deployConfigCandidates)
+}
+
+func parseConfigFile(filePath string, known []string) ([]string, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
@@ -209,8 +230,11 @@ func parseAdaptersConfigFile(filePath string) ([]string, error) {
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return nil, fmt.Errorf("failed to parse %s: %w", filePath, err)
 		}
+		if raw == nil {
+			return nil, fmt.Errorf("failed to parse %s: expected JSON object", filePath)
+		}
 		var enabled []string
-		for _, name := range knownAdapters {
+		for _, name := range known {
 			val, exists := raw[name]
 			if !exists || val == nil {
 				continue
@@ -223,7 +247,15 @@ func parseAdaptersConfigFile(filePath string) ([]string, error) {
 		return enabled, nil
 	}
 
-	return parseJSAdaptersConfig(string(data)), nil
+	return parseJSConfig(string(data), known), nil
+}
+
+func parseAdaptersConfigFile(filePath string) ([]string, error) {
+	return parseConfigFile(filePath, knownAdapters)
+}
+
+func parseDeployConfigFile(filePath string) ([]string, error) {
+	return parseConfigFile(filePath, knownDeployTargets)
 }
 
 // stripJSComments removes // and /* */ comments while preserving string/template literals.
@@ -412,7 +444,7 @@ func skipBracedBlock(s string, start int) int {
 	return len(s)
 }
 
-func parseJSAdaptersConfig(src string) []string {
+func parseJSConfig(src string, known []string) []string {
 	cleaned := stripJSComments(src)
 	objStart := findExportedObjectStart(cleaned)
 	if objStart < 0 || objStart >= len(cleaned) {
@@ -476,7 +508,7 @@ func parseJSAdaptersConfig(src string) []string {
 	}
 
 	var enabled []string
-	for _, name := range knownAdapters {
+	for _, name := range known {
 		if enabledSet[name] {
 			enabled = append(enabled, name)
 		}
@@ -625,15 +657,17 @@ func collectAdapterDevDeps(enabled []string) []string {
 	return collectSpecDeps(enabled, func(s adapterSpec) []string { return s.devDeps })
 }
 
-// CmdConstruct reconciles enabled adapters from config/adapters/index.{ts,js,mjs,json},
-// scaffolds missing config/adapters/<name>.ts override stubs, appends missing env placeholders
-// to root .env.example, and installs peer dependencies via bun add.
+// CmdConstruct reconciles enabled adapters from config/adapters/index.{ts,js,mjs,json}
+// and enabled deploy targets from config/deploy/index.{ts,js,mjs,json},
+// scaffolds missing override stubs, appends missing env placeholders
+// to root .env.example, and installs adapter peer dependencies via bun add.
 func CmdConstruct(args core.ParsedArgs) error {
 	if args.HasFlag("h", "help") {
 		fmt.Print(`
 Usage: dex construct [options]
 
-Construct enabled adapters declared in config/adapters/index.{ts,js,mjs,json}.
+Construct enabled adapters declared in config/adapters/index.{ts,js,mjs,json}
+and deploy targets declared in config/deploy/index.{ts,js,mjs,json}.
 
 Options:
   --dry-run     Preview stubs, env vars, and packages without modifying disk
@@ -653,7 +687,7 @@ Options:
 			return "", err
 		}
 		if foundRoot == "" {
-			return "", errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, or config/adapters/index.*)")
+			return "", errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, config/adapters/index.*, or config/deploy/index.*)")
 		}
 		return foundRoot, nil
 	})
@@ -661,18 +695,31 @@ Options:
 		return err
 	}
 
-	cfgPath := findAdaptersConfigPath(root)
-	if cfgPath == "" {
-		fmt.Println("No config/adapters/index.{ts,js,mjs,json} found; nothing to construct.")
+	adaptersCfgPath := findAdaptersConfigPath(root)
+	deployCfgPath := findDeployConfigPath(root)
+	if adaptersCfgPath == "" && deployCfgPath == "" {
+		fmt.Println("No config/adapters/index.ts or config/deploy/index.ts (also supports .js, .mjs, .json) found; nothing to construct.")
 		return nil
 	}
 
-	enabled, err := parseAdaptersConfigFile(cfgPath)
-	if err != nil {
-		return err
+	var enabledAdapters []string
+	if adaptersCfgPath != "" {
+		enabledAdapters, err = parseAdaptersConfigFile(adaptersCfgPath)
+		if err != nil {
+			return err
+		}
 	}
-	if len(enabled) == 0 {
-		fmt.Println("No enabled adapters found; nothing to construct.")
+
+	var enabledDeploy []string
+	if deployCfgPath != "" {
+		enabledDeploy, err = parseDeployConfigFile(deployCfgPath)
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(enabledAdapters) == 0 && len(enabledDeploy) == 0 {
+		fmt.Println("No enabled adapters or deploy targets found; nothing to construct.")
 		return nil
 	}
 
@@ -686,8 +733,8 @@ Options:
 		content string
 	}
 
-	files := make([]fileAction, 0, len(enabled)+1)
-	for _, name := range enabled {
+	files := make([]fileAction, 0, len(enabledAdapters)+len(enabledDeploy)+1)
+	for _, name := range enabledAdapters {
 		spec, ok := adapterSpecs[name]
 		if !ok {
 			continue
@@ -701,7 +748,7 @@ Options:
 			content: spec.stubBody,
 		})
 	}
-	if slices.Contains(enabled, "db") {
+	if slices.Contains(enabledAdapters, "db") {
 		drizzlePath := filepath.Join(root, "drizzle.config.ts")
 		files = append(files, fileAction{
 			path:    drizzlePath,
@@ -710,18 +757,33 @@ Options:
 			content: drizzleConfigBody,
 		})
 	}
+	for _, target := range enabledDeploy {
+		rel := filepath.Join("config", "deploy", target+".ts")
+		full := filepath.Join(root, rel)
+		files = append(files, fileAction{
+			path:    full,
+			relPath: rel,
+			exists:  fileExists(full),
+			content: deployStubBody(target),
+		})
+	}
 
 	envExamplePath := filepath.Join(root, ".env.example")
-	missingEnv, existingEnv, err := computeMissingEnvVars(envExamplePath, enabled)
+	missingEnv, existingEnv, err := computeMissingEnvVars(envExamplePath, enabledAdapters)
 	if err != nil {
 		return fmt.Errorf("failed to inspect %s: %w", envExamplePath, err)
 	}
 
-	deps := collectAdapterDeps(enabled)
-	devDeps := collectAdapterDevDeps(enabled)
+	deps := collectAdapterDeps(enabledAdapters)
+	devDeps := collectAdapterDevDeps(enabledAdapters)
 
 	if dryRun {
-		fmt.Printf("\nDry run — enabled adapters: %s\n", strings.Join(enabled, ", "))
+		if len(enabledAdapters) > 0 {
+			fmt.Printf("\nDry run — enabled adapters: %s\n", strings.Join(enabledAdapters, ", "))
+		}
+		if len(enabledDeploy) > 0 {
+			fmt.Printf("\nDry run — enabled deploy targets: %s\n", strings.Join(enabledDeploy, ", "))
+		}
 		for _, f := range files {
 			if f.exists {
 				fmt.Printf("  skip  %s (already exists)\n", f.relPath)
@@ -729,37 +791,39 @@ Options:
 				fmt.Printf("  create %s\n", f.relPath)
 			}
 		}
-		if len(missingEnv) > 0 {
-			keys := make([]string, len(missingEnv))
-			for i, ev := range missingEnv {
-				keys[i] = ev.Key
-			}
-			fmt.Printf("  update .env.example (+%s)\n", strings.Join(keys, ", "))
-		} else {
-			fmt.Println("  skip  .env.example (all keys present)")
-		}
-		if len(deps) == 0 && len(devDeps) == 0 {
-			fmt.Println("  deps  none (Bun-native adapters)")
-		} else {
-			if len(deps) > 0 {
-				if noInstall {
-					fmt.Printf("  skip  bun add %s (--no-install)\n", strings.Join(deps, " "))
-				} else {
-					fmt.Printf("  run   bun add %s\n", strings.Join(deps, " "))
+		if len(enabledAdapters) > 0 {
+			if len(missingEnv) > 0 {
+				keys := make([]string, len(missingEnv))
+				for i, ev := range missingEnv {
+					keys[i] = ev.Key
 				}
+				fmt.Printf("  update .env.example (+%s)\n", strings.Join(keys, ", "))
+			} else {
+				fmt.Println("  skip  .env.example (all keys present)")
 			}
-			if len(devDeps) > 0 {
-				if noInstall {
-					fmt.Printf("  skip  bun add -d %s (--no-install)\n", strings.Join(devDeps, " "))
-				} else {
-					fmt.Printf("  run   bun add -d %s\n", strings.Join(devDeps, " "))
+			if len(deps) == 0 && len(devDeps) == 0 {
+				fmt.Println("  deps  none (Bun-native adapters)")
+			} else {
+				if len(deps) > 0 {
+					if noInstall {
+						fmt.Printf("  skip  bun add %s (--no-install)\n", strings.Join(deps, " "))
+					} else {
+						fmt.Printf("  run   bun add %s\n", strings.Join(deps, " "))
+					}
+				}
+				if len(devDeps) > 0 {
+					if noInstall {
+						fmt.Printf("  skip  bun add -d %s (--no-install)\n", strings.Join(devDeps, " "))
+					} else {
+						fmt.Printf("  run   bun add -d %s\n", strings.Join(devDeps, " "))
+					}
 				}
 			}
 		}
 		return nil
 	}
 
-	if err := core.StepRun("Scaffold adapter config stubs", func() error {
+	if err := core.StepRun("Scaffold config stubs", func() error {
 		for _, f := range files {
 			if err := writeFileIfMissing(root, f.path, f.content); err != nil {
 				return fmt.Errorf("failed to write %s: %w", f.relPath, err)
@@ -794,6 +858,15 @@ Options:
 		}
 	}
 
-	fmt.Printf("\nConstructed %d adapter(s) (%s) ✓\n", len(enabled), strings.Join(enabled, ", "))
+	switch {
+	case len(enabledAdapters) > 0 && len(enabledDeploy) > 0:
+		fmt.Printf("\nConstructed %d adapter(s) (%s) and %d deploy target(s) (%s) ✓\n",
+			len(enabledAdapters), strings.Join(enabledAdapters, ", "),
+			len(enabledDeploy), strings.Join(enabledDeploy, ", "))
+	case len(enabledAdapters) > 0:
+		fmt.Printf("\nConstructed %d adapter(s) (%s) ✓\n", len(enabledAdapters), strings.Join(enabledAdapters, ", "))
+	default:
+		fmt.Printf("\nConstructed %d deploy target(s) (%s) ✓\n", len(enabledDeploy), strings.Join(enabledDeploy, ", "))
+	}
 	return nil
 }

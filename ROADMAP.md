@@ -129,17 +129,10 @@
 - [x] **Full-Stack Adapters — v0.6.3** — Modular adapter architecture with dedicated adapter configuration and `dex construct`, first-class Drizzle ORM with `dex db` commands, Better Auth integration, S3, local filesystem, and browser storage, SMTP and HTTP email, Redis caching, and BullMQ-backed queues.
 - [x] **Full-Codebase Hardening — v0.6.4 – v0.6.5** — Hardened CSRF double-submit verification, wired dev console forwarding, extended compression to responses, fixed SMTP `STARTTLS` and timeouts, hardened Go CLI symlink and redirect safety, fixed boolean flag parsing and `dex db` flag passthrough, repaired release packaging, and fixed curated templates.
 - [x] **Shared Core Utilities — v0.6.6** — Extracted duplicated config loading, lazy environment resolution, formatted error reporting, and path and URL safety helpers into a single zero-dependency shared package used across core packages and adapters.
-
-### Plugin Architecture Expansion — v0.6.7
-- [ ] Formalize plugin and hook interfaces aligned with the new runtime and adapter APIs for:
-  - Custom route generators
-  - Build-time transformations
-  - Dev server middleware
-  - Deployment provider adapters
-  - Validation and schema plugins
+- [x] **Modular Deploy Adapters — v0.6.7** — Split deployment targets for Vercel, Docker, Cloudflare, Netlify, Railway, and Render into opt-in deploy adapter packages with dedicated deploy configuration.
 
 ### Built-in Logging & Observability — v0.6.8
-- [ ] Unified logging across terminal output and persistent rotating log files covering incoming requests, outgoing fetches, framework warnings and errors, and application console logs, with request correlation IDs and structured JSON output for production.
+- [ ] Unified logging across terminal output and top-level rotating log files with an explicit application logger API, request correlation IDs, outgoing fetch and application console capture, and structured JSON output for production.
 
 ### Documentation Redesign & Guides — v0.6.9
 - [ ] Launch the official site at `framework.dexx.systems` with documentation at `framework.dexx.systems/docs` and update all framework error links to point to it.

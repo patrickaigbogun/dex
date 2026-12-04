@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -444,5 +445,270 @@ func TestVerifyAssetSHA256RemovesPoisonedCacheHit(t *testing.T) {
 	}
 	if _, statErr := os.Stat(cachedFile); !os.IsNotExist(statErr) {
 		t.Fatalf("expected poisoned cache hit file to be removed, statErr=%v", statErr)
+	}
+}
+
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() {
+		os.Stdout = origStdout
+	}()
+
+	runErr := fn()
+	_ = w.Close()
+	outBytes, readErr := io.ReadAll(r)
+	_ = r.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return string(outBytes), runErr
+}
+
+func TestCmdConstructDeployTargetsDryRunScaffoldsAndPreservesExisting(t *testing.T) {
+	tmpDir := t.TempDir()
+	deployDir := filepath.Join(tmpDir, "config", "deploy")
+	if err := os.MkdirAll(deployDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	deployIndex := `import { defineDeployConfig } from '@dex/core'
+
+export default defineDeployConfig({
+	vercel: true,
+	docker: { port: 7990 },
+	cloudflare: false,
+	// netlify: true,
+})
+`
+	if err := os.WriteFile(filepath.Join(deployDir, "index.ts"), []byte(deployIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate docker.ts to verify existing override files are never overwritten
+	customDocker := "import type {} from '@dex/deploy-docker'\n\nexport default { port: 8080 }\n"
+	if err := os.WriteFile(filepath.Join(deployDir, "docker.ts"), []byte(customDocker), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	bunAddCalled := false
+	origRunBunAdd := runBunAddFunc
+	runBunAddFunc = func(root string, deps []string, dev bool) error {
+		bunAddCalled = true
+		return nil
+	}
+	t.Cleanup(func() { runBunAddFunc = origRunBunAdd })
+
+	// --dry-run must preview deploy stubs without writing files or running bun add
+	dryOut, err := captureStdout(t, func() error {
+		return CmdConstruct(core.ParseArgs([]string{"construct", "--dry-run"}))
+	})
+	if err != nil {
+		t.Fatalf("CmdConstruct --dry-run failed: %v", err)
+	}
+	wantCreate := "create " + filepath.Join("config", "deploy", "vercel.ts")
+	wantSkip := "skip  " + filepath.Join("config", "deploy", "docker.ts")
+	if !strings.Contains(dryOut, wantCreate) {
+		t.Fatalf("dry-run output missing %q:\n%s", wantCreate, dryOut)
+	}
+	if !strings.Contains(dryOut, wantSkip) {
+		t.Fatalf("dry-run output missing %q:\n%s", wantSkip, dryOut)
+	}
+	if fileExists(filepath.Join(deployDir, "vercel.ts")) {
+		t.Fatal("dry-run should not create config/deploy/vercel.ts")
+	}
+	if bunAddCalled {
+		t.Fatal("dry-run should not invoke bun add")
+	}
+
+	// Real construct scaffolds vercel.ts and preserves docker.ts
+	if err := CmdConstruct(core.ParseArgs([]string{"construct"})); err != nil {
+		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+	if bunAddCalled {
+		t.Fatal("deploy-only construct should not invoke bun add")
+	}
+
+	vercelBytes, err := os.ReadFile(filepath.Join(deployDir, "vercel.ts"))
+	if err != nil {
+		t.Fatalf("expected config/deploy/vercel.ts to be created: %v", err)
+	}
+	vercelStub := string(vercelBytes)
+	if !strings.Contains(vercelStub, "@dex/core") || !strings.Contains(vercelStub, "DexDeployConfig['vercel']") {
+		t.Fatalf("unexpected config/deploy/vercel.ts content:\n%s", vercelStub)
+	}
+
+	dockerBytes, err := os.ReadFile(filepath.Join(deployDir, "docker.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(dockerBytes) != customDocker {
+		t.Fatalf("docker.ts was overwritten: got %q, want %q", string(dockerBytes), customDocker)
+	}
+
+	for _, disabled := range []string{"cloudflare.ts", "netlify.ts", "railway.ts", "render.ts"} {
+		if fileExists(filepath.Join(deployDir, disabled)) {
+			t.Fatalf("did not expect disabled/unconfigured config/deploy/%s to be created", disabled)
+		}
+	}
+	if fileExists(filepath.Join(tmpDir, ".env.example")) {
+		t.Fatal("did not expect .env.example to be created for deploy-only construct")
+	}
+}
+
+func TestCmdConstructDeployAllTargetsAndSymlinkRejection(t *testing.T) {
+	t.Run("scaffolds all 6 deploy targets from index.json", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		deployDir := filepath.Join(tmpDir, "config", "deploy")
+		if err := os.MkdirAll(deployDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(deployDir, "index.json"),
+			[]byte(`{"vercel":true,"docker":true,"cloudflare":true,"netlify":true,"railway":true,"render":true}`),
+			0o644,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		origWd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(tmpDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+		if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+			t.Fatalf("CmdConstruct failed: %v", err)
+		}
+
+		for _, target := range []string{"vercel", "docker", "cloudflare", "netlify", "railway", "render"} {
+			stubPath := filepath.Join(deployDir, target+".ts")
+			got, err := os.ReadFile(stubPath)
+			if err != nil {
+				t.Fatalf("expected %s to be created: %v", stubPath, err)
+			}
+			wantType := "DexDeployConfig['" + target + "']"
+			if !strings.Contains(string(got), "@dex/core") || !strings.Contains(string(got), wantType) {
+				t.Fatalf("expected %s to use %s from @dex/core, got:\n%s", stubPath, wantType, string(got))
+			}
+		}
+	})
+
+	t.Run("rejects dangling symlink for deploy stub", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		deployDir := filepath.Join(tmpDir, "config", "deploy")
+		if err := os.MkdirAll(deployDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(deployDir, "index.ts"), []byte("export default { vercel: true }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		outsideTarget := filepath.Join(t.TempDir(), "escape.ts")
+		if err := os.Symlink(outsideTarget, filepath.Join(deployDir, "vercel.ts")); err != nil {
+			t.Fatal(err)
+		}
+
+		origWd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(tmpDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+		err = CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"}))
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+		if _, statErr := os.Stat(outsideTarget); !os.IsNotExist(statErr) {
+			t.Fatal("expected symlink target outside project not to be created")
+		}
+	})
+}
+
+func TestCmdConstructMissingConfigsPrintsHint(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "package.json"), []byte(`{"name":"demo","dex":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	out, err := captureStdout(t, func() error {
+		return CmdConstruct(core.ParseArgs([]string{"construct"}))
+	})
+	if err != nil {
+		t.Fatalf("expected nil error when no index configs exist, got %v", err)
+	}
+	if !strings.Contains(out, "config/adapters/index.ts") || !strings.Contains(out, "config/deploy/index.ts") {
+		t.Fatalf("expected hint mentioning both config/adapters/index.ts and config/deploy/index.ts, got:\n%s", out)
+	}
+}
+
+func TestCmdConstructCombinedAdaptersAndDeploy(t *testing.T) {
+	tmpDir := t.TempDir()
+	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
+	deployDir := filepath.Join(tmpDir, "config", "deploy")
+	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(deployDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(adaptersDir, "index.ts"), []byte("export default { db: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "index.ts"), []byte("export default { render: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+
+	for _, rel := range []string{
+		filepath.Join("config", "adapters", "db.ts"),
+		"drizzle.config.ts",
+		".env.example",
+		filepath.Join("config", "deploy", "render.ts"),
+	} {
+		if !fileExists(filepath.Join(tmpDir, rel)) {
+			t.Fatalf("expected %s to be created", rel)
+		}
 	}
 }

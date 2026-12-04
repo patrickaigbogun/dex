@@ -46,6 +46,48 @@
         "drizzle-orm",
       ],
     },
+    "packages/adapters/deploy-cloudflare": {
+      "name": "@dex/deploy-cloudflare",
+      "version": "0.6.7",
+      "dependencies": {
+        "@dex/dev": "workspace:*",
+      },
+    },
+    "packages/adapters/deploy-docker": {
+      "name": "@dex/deploy-docker",
+      "version": "0.6.7",
+      "dependencies": {
+        "@dex/dev": "workspace:*",
+      },
+    },
+    "packages/adapters/deploy-netlify": {
+      "name": "@dex/deploy-netlify",
+      "version": "0.6.7",
+      "dependencies": {
+        "@dex/dev": "workspace:*",
+      },
+    },
+    "packages/adapters/deploy-railway": {
+      "name": "@dex/deploy-railway",
+      "version": "0.6.7",
+      "dependencies": {
+        "@dex/dev": "workspace:*",
+      },
+    },
+    "packages/adapters/deploy-render": {
+      "name": "@dex/deploy-render",
+      "version": "0.6.7",
+      "dependencies": {
+        "@dex/dev": "workspace:*",
+      },
+    },
+    "packages/adapters/deploy-vercel": {
+      "name": "@dex/deploy-vercel",
+      "version": "0.6.7",
+      "dependencies": {
+        "@dex/dev": "workspace:*",
+      },
+    },
     "packages/adapters/mail": {
       "name": "@dex/adapter-mail",
       "version": "0.6.3",
@@ -211,6 +253,18 @@
     "@dex/adapter-storage": ["@dex/adapter-storage@workspace:packages/adapters/storage"],
 
     "@dex/core": ["@dex/core@workspace:packages/core"],
+
+    "@dex/deploy-cloudflare": ["@dex/deploy-cloudflare@workspace:packages/adapters/deploy-cloudflare"],
+
+    "@dex/deploy-docker": ["@dex/deploy-docker@workspace:packages/adapters/deploy-docker"],
+
+    "@dex/deploy-netlify": ["@dex/deploy-netlify@workspace:packages/adapters/deploy-netlify"],
+
+    "@dex/deploy-railway": ["@dex/deploy-railway@workspace:packages/adapters/deploy-railway"],
+
+    "@dex/deploy-render": ["@dex/deploy-render@workspace:packages/adapters/deploy-render"],
+
+    "@dex/deploy-vercel": ["@dex/deploy-vercel@workspace:packages/adapters/deploy-vercel"],
 
     "@dex/dev": ["@dex/dev@workspace:packages/dev"],
 
