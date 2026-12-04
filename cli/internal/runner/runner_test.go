@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -185,5 +187,83 @@ func TestCmdStartWithOptions_NoWatchAndCustomOutDir(t *testing.T) {
 	}
 	if !strings.Contains(string(prodOut), "NODE_ENV=production") {
 		t.Fatalf("expected NODE_ENV=production from custom dist/server, got %q", string(prodOut))
+	}
+}
+
+func TestSpawnGroup_StartupFailureCleansUpRunningTasks(t *testing.T) {
+	var sleeperPID int
+	origHook := onTaskStarted
+	onTaskStarted = func(name string, pid int) {
+		if name == "sleeper" {
+			sleeperPID = pid
+		}
+	}
+	t.Cleanup(func() { onTaskStarted = origHook })
+
+	err := SpawnGroup(t.TempDir(), []Task{
+		{Name: "sleeper", Cmd: []string{"sleep", "30"}},
+		{Name: "broken", Cmd: []string{"/nonexistent-binary"}},
+	})
+	if err == nil {
+		t.Fatalf("expected SpawnGroup to return error when task 1 fails to start")
+	}
+	if !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("expected error to mention failing task %q, got %v", "broken", err)
+	}
+	if sleeperPID <= 0 {
+		t.Fatalf("expected task 0 PID to be recorded, got %d", sleeperPID)
+	}
+	if killErr := syscall.Kill(sleeperPID, 0); !errors.Is(killErr, syscall.ESRCH) {
+		_ = syscall.Kill(-sleeperPID, syscall.SIGKILL)
+		t.Fatalf("expected task 0 PID %d to be dead and reaped (ESRCH), got %v", sleeperPID, killErr)
+	}
+}
+
+func TestCmdBuildAndStart_FallbackAndPortEnv(t *testing.T) {
+	tmpBin := t.TempDir()
+	logFile := filepath.Join(tmpBin, "bun-fallback.log")
+	fakeBun := filepath.Join(tmpBin, "bun")
+	script := "#!/bin/sh\nprintf 'ARGS=%s\\nPORT=%s\\nNODE_ENV=%s\\n' \"$*\" \"$PORT\" \"$NODE_ENV\" > \"" + logFile + "\"\n"
+	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmpBin)
+	t.Setenv("PORT", "9090")
+
+	projectDir := t.TempDir()
+
+	if err := CmdBuild(projectDir); err != nil {
+		t.Fatalf("CmdBuild fallback failed: %v", err)
+	}
+	out, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "ARGS=run build") {
+		t.Fatalf("expected fallback `bun run build`, got %q", string(out))
+	}
+
+	if err := CmdStart(projectDir, false, 8123); err != nil {
+		t.Fatalf("CmdStart dev fallback failed: %v", err)
+	}
+	out, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "ARGS=run dev") || !strings.Contains(string(out), "PORT=9090") {
+		t.Fatalf("expected fallback `bun run dev` with preserved PORT=9090, got %q", string(out))
+	}
+
+	if err := CmdStart(projectDir, true, 8123); err != nil {
+		t.Fatalf("CmdStart prod fallback failed: %v", err)
+	}
+	out, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "ARGS=run start") ||
+		!strings.Contains(string(out), "PORT=9090") ||
+		!strings.Contains(string(out), "NODE_ENV=production") {
+		t.Fatalf("expected fallback `bun run start` with preserved PORT=9090 and NODE_ENV=production, got %q", string(out))
 	}
 }

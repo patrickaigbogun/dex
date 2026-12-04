@@ -174,6 +174,37 @@ describe('@dex/shared loadConfigFile', () => {
 		writeFileSync(path.join(dir3, 'dex.config.mjs'), `export const config = { port: 3003 };\n`, 'utf8');
 		const res3 = await loadConfigFile<{ port: number }>(dir3, ['dex.config.mjs']);
 		expect(res3?.config).toEqual({ port: 3003 });
+
+		const dir4 = makeTempDir();
+		writeFileSync(path.join(dir4, 'dex.config.cjs'), `module.exports = { port: 3004 };\n`, 'utf8');
+		const res4 = await loadConfigFile<{ port: number }>(dir4, ['dex.config.cjs']);
+		expect(res4?.config).toEqual({ port: 3004 });
+
+		const dir5 = makeTempDir();
+		writeFileSync(
+			path.join(dir5, 'adapters.config.ts'),
+			`export const adaptersConfig = { db: { driver: 'sqlite' } };\n`,
+			'utf8'
+		);
+		const res5 = await loadConfigFile<{ db: { driver: string } }>(dir5, ['adapters.config.ts']);
+		expect(res5?.config).toEqual({ db: { driver: 'sqlite' } });
+	});
+
+	it('rejects non-object config exports and JSON primitives/arrays', async () => {
+		const cases: Array<{ filename: string; content: string }> = [
+			{ filename: 'null-default.ts', content: `export default null;\n` },
+			{ filename: 'str-default.ts', content: `export default 'str';\n` },
+			{ filename: 'null.json', content: `null\n` },
+			{ filename: 'array.json', content: `[1, 2]\n` },
+		];
+
+		for (const { filename, content } of cases) {
+			const dir = makeTempDir();
+			writeFileSync(path.join(dir, filename), content, 'utf8');
+			await expect(loadConfigFile(dir, [filename])).rejects.toThrow(
+				/Configuration must export a plain JSON object/
+			);
+		}
 	});
 
 	it('throws formatted DexError on broken JSON config', async () => {
@@ -296,5 +327,7 @@ describe('@dex/shared safety helpers', () => {
 		expect(() => assertSafeRelativePath(baseDir, '../outside.txt')).toThrow(/traversal/i);
 		expect(() => assertSafeRelativePath(baseDir, 'src/../../outside.txt')).toThrow(/traversal/i);
 		expect(() => assertSafeRelativePath(baseDir, 'src/../file.ts')).toThrow(/traversal/i);
+		expect(() => assertSafeRelativePath(baseDir, '.')).toThrow(/escapes base directory/i);
+		expect(() => assertSafeRelativePath(baseDir, 'a/..')).toThrow(/traversal/i);
 	});
 });

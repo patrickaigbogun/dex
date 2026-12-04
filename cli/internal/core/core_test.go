@@ -738,3 +738,192 @@ func TestFetchTemplateDiff_UsesGitHubWebBaseURL(t *testing.T) {
 		t.Fatalf("unexpected diff: %+v", diff)
 	}
 }
+
+func TestExtractTemplate_SymlinkedDestDirAndMidPathTraversal(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. destDir itself is a symlink -> must return error and leave target untouched.
+	realTarget := filepath.Join(tmpDir, "real-target")
+	if err := os.MkdirAll(realTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symDest := filepath.Join(tmpDir, "sym-dest")
+	if err := os.Symlink(realTarget, symDest); err != nil {
+		t.Fatal(err)
+	}
+
+	normalTgz := filepath.Join(tmpDir, "normal.tgz")
+	writeTestArchive(t, normalTgz, []tar.Header{
+		{Name: "root/hello.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 0},
+	})
+	if err := ExtractTemplate(normalTgz, symDest); err == nil || !strings.Contains(err.Error(), "symlinked directory") {
+		t.Fatalf("expected symlinked destDir error, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(realTarget, "hello.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected hello.txt not to be written into symlink target, stat err=%v", err)
+	}
+
+	// 2. Mid-path traversal, NUL byte, and drive-colon segments must be rejected.
+	makeTarHeader := func(name string, typeflag byte, size int64) []byte {
+		hdr := make([]byte, 512)
+		copy(hdr[0:100], name)
+		copy(hdr[100:108], "0000644\x00")
+		copy(hdr[108:116], "0000000\x00")
+		copy(hdr[116:124], "0000000\x00")
+		copy(hdr[124:136], []byte("00000000000\x00"))
+		if size > 0 {
+			copy(hdr[124:136], []byte(strings.ReplaceAll(
+				func() string {
+					s := ""
+					for v := size; v > 0; v /= 8 {
+						s = string(rune('0'+v%8)) + s
+					}
+					for len(s) < 11 {
+						s = "0" + s
+					}
+					return s + "\x00"
+				}(), "", "")))
+		}
+		copy(hdr[136:148], "00000000000\x00")
+		for i := 148; i < 156; i++ {
+			hdr[i] = ' '
+		}
+		hdr[156] = typeflag
+		copy(hdr[257:263], "ustar\x00")
+		copy(hdr[263:265], "00")
+		var sum int
+		for _, b := range hdr {
+			sum += int(b)
+		}
+		chk := []byte{
+			byte('0' + (sum>>15)&7),
+			byte('0' + (sum>>12)&7),
+			byte('0' + (sum>>9)&7),
+			byte('0' + (sum>>6)&7),
+			byte('0' + (sum>>3)&7),
+			byte('0' + sum&7),
+			0,
+			' ',
+		}
+		copy(hdr[148:156], chk)
+		return hdr
+	}
+
+	writeRawPAXNulTgz := func(path string) {
+		t.Helper()
+		paxLine := "17 path=root/a\x00b\n"
+		var rawTar bytes.Buffer
+		rawTar.Write(makeTarHeader("PaxHeader/nul", tar.TypeXHeader, int64(len(paxLine))))
+		paxBlock := make([]byte, 512)
+		copy(paxBlock, paxLine)
+		rawTar.Write(paxBlock)
+		rawTar.Write(makeTarHeader("root/placeholder", tar.TypeReg, 0))
+		rawTar.Write(make([]byte, 1024))
+
+		var gzBuf bytes.Buffer
+		gz := gzip.NewWriter(&gzBuf)
+		if _, err := gz.Write(rawTar.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, gzBuf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	travTgz := filepath.Join(tmpDir, "mid_path_traversal.tgz")
+	writeTestArchive(t, travTgz, []tar.Header{
+		{Name: "root/a/../../outside.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 0},
+	})
+	if err := ExtractTemplate(travTgz, filepath.Join(tmpDir, "out-mid-trav")); err == nil {
+		t.Fatalf("expected ExtractTemplate to reject %q, got nil", "root/a/../../outside.txt")
+	}
+
+	nulTgz := filepath.Join(tmpDir, "nul_byte.tgz")
+	writeRawPAXNulTgz(nulTgz)
+	if err := ExtractTemplate(nulTgz, filepath.Join(tmpDir, "out-nul")); err == nil {
+		t.Fatalf("expected ExtractTemplate to reject NUL byte entry, got nil")
+	}
+	if _, err := SafeJoin(tmpDir, "a\x00b"); err == nil {
+		t.Fatalf("expected SafeJoin to reject NUL byte path")
+	}
+
+	colonTgz := filepath.Join(tmpDir, "colon_segment.tgz")
+	writeTestArchive(t, colonTgz, []tar.Header{
+		{Name: "root/C:evil", Typeflag: tar.TypeReg, Mode: 0o644, Size: 0},
+	})
+	if err := ExtractTemplate(colonTgz, filepath.Join(tmpDir, "out-colon")); err == nil {
+		t.Fatalf("expected ExtractTemplate to reject %q, got nil", "root/C:evil")
+	}
+}
+
+func TestDoRequestWithTimeout_EnforcesTimeout(t *testing.T) {
+	t.Setenv("DEX_FETCH_TIMEOUT_MS", "50")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(250 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	resp, err := doRequestWithTimeout(srv.URL, nil)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatalf("expected timeout error, got nil")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected error containing %q, got %v", "timed out", err)
+	}
+}
+
+func TestDownloadToFile_CleansUpPartialOnError(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	t.Run("HTTP 500 removes dest file", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(tmpDir, "err500.bin")
+		if err := DownloadToFile(srv.URL, dest); err == nil {
+			t.Fatalf("expected error on HTTP 500")
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Fatalf("expected dest file %s not to exist after HTTP 500, stat err=%v", dest, err)
+		}
+	})
+
+	t.Run("truncated response removes partial file", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1024")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial-payload"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, err := hj.Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+			}
+		}))
+		defer srv.Close()
+
+		dest := filepath.Join(tmpDir, "truncated.bin")
+		if err := DownloadToFile(srv.URL, dest); err == nil {
+			t.Fatalf("expected error on truncated response body")
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Fatalf("expected partial dest file %s to be removed on error, stat err=%v", dest, err)
+		}
+	})
+}

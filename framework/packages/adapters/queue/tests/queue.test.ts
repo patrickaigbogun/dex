@@ -219,6 +219,58 @@ describe("@dex/adapter-queue", () => {
         failingQueue.registerProcessor("tasks", "x", () => {}),
       ).toThrow("Register failed");
     });
+
+    test("routes unmatched jobs to wildcard '*' processor, prefers exact match, and propagates dispatch/async register/close errors", async () => {
+      const driver = createTestQueueDriver();
+      const queue = new Queueable(driver, "events");
+      const handled: Array<{ via: string; name: string; data: unknown }> = [];
+
+      await queue.registerProcessor("events", "*", async (job) => {
+        if (job.name === "explode") {
+          throw new Error(`wildcard boom: ${job.name}`);
+        }
+        handled.push({ via: "wildcard", name: job.name, data: job.data });
+      });
+
+      await queue.registerProcessor("events", "order.paid", async (job) => {
+        handled.push({ via: "exact", name: job.name, data: job.data });
+      });
+
+      await queue.dispatch("user.created", { id: 1 });
+      await queue.dispatch("order.paid", { id: 2 });
+      await queue.dispatch("explode", { id: 3 });
+      await queue.dispatch("audit.log", { id: 4 }, { queue: "audit" });
+
+      await driver.drain();
+
+      expect(handled).toEqual([
+        { via: "wildcard", name: "user.created", data: { id: 1 } },
+        { via: "exact", name: "order.paid", data: { id: 2 } },
+      ]);
+      expect(driver.errors).toHaveLength(1);
+      expect(driver.errors[0]!.message).toBe("wildcard boom: explode");
+
+      const errorDriver: DexQueueDriver = {
+        async enqueue() {
+          throw new Error("Dispatch rejected");
+        },
+        async registerProcessor() {
+          throw new Error("Async register rejected");
+        },
+        async close() {
+          throw new Error("Close rejected");
+        },
+      };
+
+      const errQueue = new Queueable(errorDriver, "primary");
+      await expect(errQueue.dispatch("job", { a: 1 })).rejects.toThrow(
+        "Dispatch rejected",
+      );
+      await expect(
+        errQueue.registerProcessor("primary", "*", async () => {}),
+      ).rejects.toThrow("Async register rejected");
+      await expect(errQueue.close()).rejects.toThrow("Close rejected");
+    });
   });
 
   describe("BullMQ driver", () => {
@@ -264,6 +316,99 @@ describe("@dex/adapter-queue", () => {
         host: "::1",
         port: 6379,
       });
+    });
+
+    test("maps auth/db/IPv6 in parseRedisUrl and resolves connection object vs url getter and REDIS_URL fallback", () => {
+      const savedRedisUrl = Bun.env.REDIS_URL;
+      delete Bun.env.REDIS_URL;
+
+      try {
+        expect(
+          parseRedisUrl("redis://admin:s%40cret@redis.internal:6381/5"),
+        ).toEqual({
+          host: "redis.internal",
+          port: 6381,
+          username: "admin",
+          password: "s@cret",
+          db: 5,
+        });
+
+        expect(parseRedisUrl("redis://:onlypass@localhost")).toEqual({
+          host: "localhost",
+          port: 6379,
+          password: "onlypass",
+        });
+
+        expect(
+          parseRedisUrl("rediss://svc:pw@[2001:db8::1]:6380/3"),
+        ).toEqual({
+          host: "2001:db8::1",
+          port: 6380,
+          username: "svc",
+          password: "pw",
+          db: 3,
+          tls: {},
+        });
+
+        expect(parseRedisUrl("redis://localhost/invalid-db")).toEqual({
+          host: "localhost",
+          port: 6379,
+        });
+
+        // connection object takes precedence over url / url getter / REDIS_URL
+        Bun.env.REDIS_URL = "redis://env-ignored:6379/9";
+        expect(
+          resolveBullMQConnection({
+            connection: { host: "10.0.0.5", port: 6382, db: 1, tls: {} },
+            url: () => "redis://getter-ignored:6379/4",
+          }),
+        ).toEqual({
+          host: "10.0.0.5",
+          port: 6382,
+          db: 1,
+          tls: {},
+        });
+
+        // empty/undefined url getter falls back to REDIS_URL, and throws when neither is set
+        let dynamicUrl: string | undefined = "   ";
+        expect(resolveBullMQConnection({ url: () => dynamicUrl })).toEqual({
+          host: "env-ignored",
+          port: 6379,
+          db: 9,
+        });
+
+        dynamicUrl = "redis://dynamic:6383/7";
+        expect(resolveBullMQConnection({ url: () => dynamicUrl })).toEqual({
+          host: "dynamic",
+          port: 6383,
+          db: 7,
+        });
+
+        delete Bun.env.REDIS_URL;
+        dynamicUrl = undefined;
+        expect(() => resolveBullMQConnection({ url: () => dynamicUrl })).toThrow(
+          /Missing Redis URL for BullMQ/i,
+        );
+
+        // createBullMQDriver accepts connection & defaultJobOptions lazily without throwing at creation
+        const driverWithConn = createBullMQDriver({
+          connection: { host: "127.0.0.1", port: 6379, db: 2 },
+          defaultJobOptions: {
+            attempts: 3,
+            backoffMs: 250,
+            removeOnComplete: true,
+          },
+        });
+        expect(typeof driverWithConn.enqueue).toBe("function");
+        expect(typeof driverWithConn.registerProcessor).toBe("function");
+        expect(typeof driverWithConn.close).toBe("function");
+      } finally {
+        if (savedRedisUrl === undefined) {
+          delete Bun.env.REDIS_URL;
+        } else {
+          Bun.env.REDIS_URL = savedRedisUrl;
+        }
+      }
     });
   });
 });

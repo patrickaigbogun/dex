@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { Socket, SocketHandler } from "bun";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   buildSmtpMessage,
   createMailer,
@@ -438,6 +442,298 @@ describe("@dex/adapter-mail", () => {
             text: "Should time out",
           }),
         ).rejects.toThrow(/timed out/i);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("performs STARTTLS upgrade, re-EHLO, and AUTH LOGIN with self-signed cert when rejectUnauthorized is false, and rejects untrusted cert when true", async () => {
+      const certDir = await mkdtemp(path.join(os.tmpdir(), "dex-smtp-tls-"));
+      const keyPath = path.join(certDir, "server.key");
+      const certPath = path.join(certDir, "server.crt");
+
+      const gen = Bun.spawnSync([
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        keyPath,
+        "-out",
+        certPath,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ]);
+      if (gen.exitCode !== 0) {
+        throw new Error(`openssl failed: ${gen.stderr.toString()}`);
+      }
+
+      const keyPem = await Bun.file(keyPath).text();
+      const certPem = await Bun.file(certPath).text();
+
+      interface ConnState {
+        activeSocket: Socket<ConnState>;
+        upgraded: boolean;
+        authStep: "none" | "user" | "pass";
+        authUser?: string;
+        inDataMode: boolean;
+        lineBuf: string;
+        dataBuf: string;
+      }
+
+      const transcript: string[] = [];
+      let receivedData = "";
+
+      const handlePlainOrTlsData = (socket: Socket<ConnState>, chunk: Buffer | Uint8Array) => {
+        const state = socket.data;
+        if (socket !== state.activeSocket) return;
+        const text = Buffer.from(chunk).toString("utf8");
+
+        if (state.inDataMode) {
+          state.dataBuf += text;
+          const endMarker = state.dataBuf.indexOf("\r\n.\r\n");
+          if (endMarker !== -1) {
+            receivedData = state.dataBuf.slice(0, endMarker);
+            const rest = state.dataBuf.slice(endMarker + 5);
+            state.inDataMode = false;
+            state.dataBuf = "";
+            socket.write("250 2.0.0 Ok: queued over TLS\r\n");
+            if (rest) {
+              state.lineBuf += rest;
+            }
+          } else {
+            return;
+          }
+        } else {
+          state.lineBuf += text;
+        }
+
+        while (!state.inDataMode) {
+          const idx = state.lineBuf.indexOf("\r\n");
+          if (idx === -1) break;
+          const line = state.lineBuf.slice(0, idx);
+          state.lineBuf = state.lineBuf.slice(idx + 2);
+          if (!line) continue;
+
+          if (state.authStep === "user") {
+            state.authUser = Buffer.from(line, "base64").toString("utf8");
+            transcript.push(`AUTH_LOGIN_USER:${state.authUser}`);
+            state.authStep = "pass";
+            socket.write("334 UGFzc3dvcmQ6\r\n");
+            continue;
+          }
+          if (state.authStep === "pass") {
+            const pass = Buffer.from(line, "base64").toString("utf8");
+            transcript.push(`AUTH_LOGIN_PASS:${pass}`);
+            state.authStep = "none";
+            if (state.authUser === "tls-user" && pass === "tls-secret") {
+              socket.write("235 2.7.0 Authentication successful\r\n");
+            } else {
+              socket.write("535 5.7.8 Auth failed\r\n");
+            }
+            continue;
+          }
+
+          transcript.push(`${state.upgraded ? "TLS:" : "PLAIN:"}${line}`);
+
+          if (line.startsWith("EHLO ")) {
+            if (!state.upgraded) {
+              socket.write("250-localhost\r\n250 STARTTLS\r\n");
+            } else {
+              socket.write("250-localhost\r\n250 AUTH LOGIN\r\n");
+            }
+          } else if (line === "STARTTLS") {
+            socket.write("220 2.0.0 Ready to start TLS\r\n");
+            state.upgraded = true;
+            const [, tlsSocket] = socket.upgradeTLS({
+              data: state,
+              tls: {
+                key: keyPem,
+                cert: certPem,
+              },
+              socket: tlsSocketHandler,
+            });
+            state.activeSocket = tlsSocket;
+            return;
+          } else if (line === "AUTH LOGIN") {
+            state.authStep = "user";
+            socket.write("334 VXNlcm5hbWU6\r\n");
+          } else if (line.startsWith("MAIL FROM:")) {
+            socket.write("250 2.1.0 Ok\r\n");
+          } else if (line.startsWith("RCPT TO:")) {
+            socket.write("250 2.1.5 Ok\r\n");
+          } else if (line === "DATA") {
+            state.inDataMode = true;
+            socket.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+            if (state.lineBuf.length > 0) {
+              const remaining = state.lineBuf;
+              state.lineBuf = "";
+              handlePlainOrTlsData(socket, Buffer.from(remaining, "utf8"));
+              return;
+            }
+          } else if (line === "QUIT") {
+            socket.write("221 2.0.0 Bye\r\n");
+            socket.end();
+          }
+        }
+      };
+
+      const tlsSocketHandler: SocketHandler<ConnState> = {
+        data: handlePlainOrTlsData,
+        error() {},
+        close() {},
+      };
+
+      const server = Bun.listen<ConnState>({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.data = {
+              activeSocket: socket,
+              upgraded: false,
+              authStep: "none",
+              inDataMode: false,
+              lineBuf: "",
+              dataBuf: "",
+            };
+            socket.write("220 localhost ESMTP StartTLS Mock\r\n");
+          },
+          data: handlePlainOrTlsData,
+          error() {},
+          close() {},
+        },
+      });
+
+      try {
+        const trustedRejectingMailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          user: "tls-user",
+          pass: "tls-secret",
+          from: "Dex <noreply@dex.test>",
+          starttls: true,
+          tlsOptions: { rejectUnauthorized: true },
+        });
+
+        await expect(
+          trustedRejectingMailer.send({
+            to: "alice@dex.test",
+            subject: "Should fail TLS verify",
+            text: "Untrusted self-signed cert",
+          }),
+        ).rejects.toThrow();
+
+        transcript.length = 0;
+
+        const insecureMailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          user: "tls-user",
+          pass: "tls-secret",
+          from: "Dex <noreply@dex.test>",
+          starttls: true,
+          tlsOptions: { rejectUnauthorized: false },
+        });
+
+        const res = await insecureMailer.send({
+          to: "alice@dex.test",
+          subject: "STARTTLS Test",
+          text: "Encrypted payload",
+        });
+
+        expect(res.id).toMatch(/^<.+@dex\.test>$/);
+        expect(transcript).toEqual([
+          "PLAIN:EHLO localhost",
+          "PLAIN:STARTTLS",
+          "TLS:EHLO localhost",
+          "TLS:AUTH LOGIN",
+          "AUTH_LOGIN_USER:tls-user",
+          "AUTH_LOGIN_PASS:tls-secret",
+          "TLS:MAIL FROM:<noreply@dex.test>",
+          "TLS:RCPT TO:<alice@dex.test>",
+          "TLS:DATA",
+          "TLS:QUIT",
+        ]);
+        expect(receivedData).toContain("Subject: STARTTLS Test");
+        expect(receivedData).toContain("Encrypted payload");
+      } finally {
+        server.stop(true);
+        await rm(certDir, { recursive: true, force: true });
+      }
+    });
+
+    test("propagates 535 Auth failed and 550 Mailbox unavailable SMTP errors", async () => {
+      const server = Bun.listen<{ mode: "auth" | "rcpt" }>({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.data = { mode: "auth" };
+            socket.write("220 localhost ESMTP Error Mock\r\n");
+          },
+          data(socket, chunk) {
+            const text = Buffer.from(chunk).toString("utf8");
+            for (const line of text.split("\r\n").filter(Boolean)) {
+              if (line.startsWith("EHLO ")) {
+                socket.write("250-localhost\r\n250 AUTH PLAIN LOGIN\r\n");
+              } else if (line.startsWith("AUTH PLAIN ")) {
+                socket.write("535 5.7.8 Auth failed\r\n");
+              } else if (line.startsWith("MAIL FROM:")) {
+                socket.write("250 2.1.0 Ok\r\n");
+              } else if (line.startsWith("RCPT TO:")) {
+                socket.write("550 5.1.1 Mailbox unavailable\r\n");
+              } else if (line === "QUIT") {
+                socket.write("221 2.0.0 Bye\r\n");
+                socket.end();
+              }
+            }
+          },
+        },
+      });
+
+      try {
+        const authFailMailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          user: "bad-user",
+          pass: "wrong-pass",
+          from: "noreply@dex.test",
+          starttls: false,
+        });
+
+        await expect(
+          authFailMailer.send({
+            to: "alice@dex.test",
+            subject: "Auth Fail",
+            text: "Hi",
+          }),
+        ).rejects.toThrow(/535.*Auth failed/);
+
+        const rcptFailMailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          from: "noreply@dex.test",
+          starttls: false,
+        });
+
+        await expect(
+          rcptFailMailer.send({
+            to: "missing@dex.test",
+            subject: "Mailbox Fail",
+            text: "Hi",
+          }),
+        ).rejects.toThrow(/550.*Mailbox unavailable/);
       } finally {
         server.stop(true);
       }

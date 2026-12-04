@@ -147,4 +147,54 @@ describe('@dex/adapter-db', () => {
 		await expect(adapter.getDrizzle()).rejects.toThrow("Run 'dex construct'")
 		await adapter.close()
 	})
+
+	it('returns false from ping() when underlying SQLite Database is closed or errored', async () => {
+		const adapter = createDbAdapter({ url: 'sqlite://:memory:' })
+		expect(await adapter.ping()).toBe(true)
+
+		const db = adapter.getClient() as Database
+		db.close()
+
+		expect(await adapter.ping()).toBe(false)
+		await adapter.close()
+	})
+
+	it('resolves postgres driver and URL lazily without connecting eagerly', async () => {
+		let tcpConnections = 0
+		const probeServer = Bun.listen({
+			hostname: '127.0.0.1',
+			port: 0,
+			socket: {
+				open(socket) {
+					tcpConnections += 1
+					socket.end()
+				},
+				data() {},
+			},
+		})
+
+		try {
+			const staticPg = createDbAdapter({
+				driver: 'postgres',
+				url: 'postgres://user:pass@127.0.0.1:5432/app',
+			})
+			expect(staticPg.driver).toBe('postgres')
+			expect(staticPg.resolveUrl()).toBe('postgres://user:pass@127.0.0.1:5432/app')
+			await staticPg.close()
+
+			const probePg = createDbAdapter({
+				driver: 'postgres',
+				url: `postgres://user:pass@127.0.0.1:${probeServer.port}/app`,
+			})
+			expect(probePg.driver).toBe('postgres')
+			expect(probePg.resolveUrl()).toBe(
+				`postgres://user:pass@127.0.0.1:${probeServer.port}/app`
+			)
+			await Bun.sleep(20)
+			expect(tcpConnections).toBe(0)
+			await probePg.close()
+		} finally {
+			probeServer.stop(true)
+		}
+	})
 })

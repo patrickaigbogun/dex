@@ -23,6 +23,9 @@ type Task struct {
 	Cmd  []string
 }
 
+// onTaskStarted is a test hook invoked synchronously after a task process starts in SpawnGroup.
+var onTaskStarted func(name string, pid int)
+
 // ResolveBunCmd finds the bun executable via PATH or $HOME/.bun/bin/bun and returns an environment slice.
 func ResolveBunCmd() (cmd string, env []string) {
 	env = os.Environ()
@@ -336,9 +339,19 @@ func SpawnGroup(cwd string, tasks []Task) error {
 	}
 
 	started := 0
+	cleanupStarted := func() {
+		if started == 0 {
+			return
+		}
+		terminateAll()
+		for remaining := started; remaining > 0; remaining-- {
+			<-doneCh
+		}
+	}
+
 	for i, task := range tasks {
 		if len(task.Cmd) == 0 {
-			terminateAll()
+			cleanupStarted()
 			return fmt.Errorf("task %q has an empty command", task.Name)
 		}
 
@@ -351,29 +364,42 @@ func SpawnGroup(cwd string, tasks []Task) error {
 		setProcessGroup(c)
 
 		var wg sync.WaitGroup
+		var stdoutPipe, stderrPipe io.ReadCloser
+		var tag string
 		if raw {
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 		} else {
-			stdoutPipe, err := c.StdoutPipe()
+			var err error
+			stdoutPipe, err = c.StdoutPipe()
 			if err != nil {
-				terminateAll()
+				cleanupStarted()
 				return fmt.Errorf("task %q stdout pipe: %w", task.Name, err)
 			}
-			stderrPipe, err := c.StderrPipe()
+			stderrPipe, err = c.StderrPipe()
 			if err != nil {
-				terminateAll()
+				_ = stdoutPipe.Close()
+				cleanupStarted()
 				return fmt.Errorf("task %q stderr pipe: %w", task.Name, err)
 			}
-			tag := formatTag(task.Name, i+1)
-			wg.Add(2)
-			go pumpLines(stdoutPipe, os.Stdout, tag, &wg)
-			go pumpLines(stderrPipe, os.Stderr, tag, &wg)
+			tag = formatTag(task.Name, i+1)
 		}
 
 		if err := c.Start(); err != nil {
-			terminateAll()
+			if stdoutPipe != nil {
+				_ = stdoutPipe.Close()
+			}
+			if stderrPipe != nil {
+				_ = stderrPipe.Close()
+			}
+			cleanupStarted()
 			return fmt.Errorf("failed to start task %q: %w", task.Name, err)
+		}
+
+		if !raw {
+			wg.Add(2)
+			go pumpLines(stdoutPipe, os.Stdout, tag, &wg)
+			go pumpLines(stderrPipe, os.Stderr, tag, &wg)
 		}
 
 		rp := &runningProc{name: task.Name, cmd: c}
@@ -381,6 +407,10 @@ func SpawnGroup(cwd string, tasks []Task) error {
 		procs = append(procs, rp)
 		mu.Unlock()
 		started++
+
+		if onTaskStarted != nil && c.Process != nil {
+			onTaskStarted(task.Name, c.Process.Pid)
+		}
 
 		go func(proc *runningProc, pipeWG *sync.WaitGroup) {
 			pipeWG.Wait()

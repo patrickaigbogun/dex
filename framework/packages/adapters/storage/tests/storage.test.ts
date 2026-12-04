@@ -198,6 +198,31 @@ describe("@dex/adapter-storage", () => {
         appA.set("bad-inf", "x", { ttlMs: Number.POSITIVE_INFINITY }),
       ).toThrow(/ttlMs/i);
     });
+
+    test("handles corrupted JSON entries cleanly without throwing and errors when global Storage is missing", () => {
+      const backing = new MemoryStorage();
+      backing.setItem("app:corrupt-1", "{not-valid-json");
+      backing.setItem("app:corrupt-2", "undefined");
+      const storage = createBrowserStorage({
+        prefix: "app:",
+        storage: backing,
+      });
+
+      storage.set("valid", { ok: true });
+
+      expect(storage.get("corrupt-1")).toBeNull();
+      expect(storage.has("corrupt-1")).toBe(false);
+      expect(storage.get("corrupt-2")).toBeNull();
+      expect(storage.has("corrupt-2")).toBe(false);
+      expect(storage.keys()).toEqual(["valid"]);
+
+      const localOnly = createBrowserStorage({ area: "local" });
+      expect(() => localOnly.get("x")).toThrow(/localStorage is not available/i);
+      expect(() => localOnly.set("x", 1)).toThrow(/localStorage is not available/i);
+
+      const sessionOnly = createBrowserStorage({ area: "session" });
+      expect(() => sessionOnly.has("x")).toThrow(/sessionStorage is not available/i);
+    });
   });
 
   describe("S3 driver lazy env resolution and custom provider", () => {
@@ -320,6 +345,153 @@ describe("@dex/adapter-storage", () => {
         expect(await s3.get("missing.bin")).toBeNull();
         expect(await s3.getText("missing.txt")).toBeNull();
         expect(methods).toEqual(["GET", "GET"]);
+      } finally {
+        srv.stop(true);
+      }
+    });
+
+    test("handles full in-memory S3 CRUD, paginated list-type=2 across 2 pages, and 403 error propagation", async () => {
+      const bucketName = "test-bucket";
+      const objects = new Map<string, Uint8Array>();
+      const listTokensRequested: Array<string | null> = [];
+
+      const escapeXml = (s: string) =>
+        s
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&apos;");
+
+      const extractKey = (pathname: string): string => {
+        const prefix = `/${bucketName}/`;
+        if (pathname.startsWith(prefix)) {
+          return decodeURIComponent(pathname.slice(prefix.length));
+        }
+        return decodeURIComponent(pathname.replace(/^\/+/, ""));
+      };
+
+      const srv = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url);
+
+          if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+            const prefix = url.searchParams.get("prefix") ?? "";
+            const token = url.searchParams.get("continuation-token");
+            listTokensRequested.push(token);
+
+            const matching = Array.from(objects.entries())
+              .filter(([k]) => k.startsWith(prefix))
+              .sort(([a], [b]) => a.localeCompare(b));
+
+            const pageSize = 2;
+            const offset = token ? Number(token) : 0;
+            const page = matching.slice(offset, offset + pageSize);
+            const isTruncated = offset + pageSize < matching.length;
+            const nextToken = isTruncated ? String(offset + pageSize) : "";
+
+            const contentsXml = page
+              .map(
+                ([k, bytes]) =>
+                  `<Contents><Key>${escapeXml(k)}</Key><Size>${bytes.byteLength}</Size></Contents>`,
+              )
+              .join("");
+
+            const xml =
+              `<?xml version="1.0" encoding="UTF-8"?>` +
+              `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+              `<Name>${bucketName}</Name>` +
+              `<Prefix>${escapeXml(prefix)}</Prefix>` +
+              `<KeyCount>${page.length}</KeyCount>` +
+              `<MaxKeys>${pageSize}</MaxKeys>` +
+              `<IsTruncated>${isTruncated ? "true" : "false"}</IsTruncated>` +
+              (isTruncated
+                ? `<NextContinuationToken>${nextToken}</NextContinuationToken>`
+                : "") +
+              contentsXml +
+              `</ListBucketResult>`;
+
+            return new Response(xml, {
+              status: 200,
+              headers: { "Content-Type": "application/xml" },
+            });
+          }
+
+          const key = extractKey(url.pathname);
+          if (key === "forbidden/secret.txt") {
+            return new Response(
+              "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+              { status: 403, headers: { "Content-Type": "application/xml" } },
+            );
+          }
+
+          if (req.method === "PUT") {
+            const buf = new Uint8Array(await req.arrayBuffer());
+            objects.set(key, buf);
+            return new Response(null, { status: 200 });
+          }
+
+          if (req.method === "GET") {
+            const data = objects.get(key);
+            if (!data) {
+              return new Response("<Error><Code>NoSuchKey</Code></Error>", {
+                status: 404,
+                headers: { "Content-Type": "application/xml" },
+              });
+            }
+            return new Response(new Uint8Array(data), { status: 200 });
+          }
+
+          if (req.method === "HEAD") {
+            const data = objects.get(key);
+            if (!data) {
+              return new Response(null, { status: 404 });
+            }
+            return new Response(null, {
+              status: 200,
+              headers: { "Content-Length": String(data.byteLength) },
+            });
+          }
+
+          if (req.method === "DELETE") {
+            objects.delete(key);
+            return new Response(null, { status: 204 });
+          }
+
+          return new Response("Method Not Allowed", { status: 405 });
+        },
+      });
+
+      try {
+        const s3 = createS3Storage({
+          bucket: bucketName,
+          endpoint: srv.url.origin,
+          accessKeyId: "test-key",
+          secretAccessKey: "test-secret",
+        });
+
+        await s3.put("docs/a.txt", "alpha");
+        await s3.put("docs/b.txt", "beta");
+        await s3.put("docs/c.bin", new Uint8Array([9, 8, 7]));
+        await s3.put("other/ignore.txt", "ignored");
+
+        expect(await s3.exists("docs/a.txt")).toBe(true);
+        expect(await s3.exists("docs/missing.txt")).toBe(false);
+        expect(await s3.getText("docs/a.txt")).toBe("alpha");
+        expect(await s3.get("docs/c.bin")).toEqual(new Uint8Array([9, 8, 7]));
+
+        const listed = await s3.list("docs/");
+        expect(listed).toEqual(["docs/a.txt", "docs/b.txt", "docs/c.bin"]);
+        expect(listTokensRequested).toEqual([null, "2"]);
+
+        await s3.delete("docs/b.txt");
+        expect(await s3.exists("docs/b.txt")).toBe(false);
+        expect(await s3.getText("docs/b.txt")).toBeNull();
+
+        // 403 must propagate as an error rather than being swallowed as null
+        await expect(s3.get("forbidden/secret.txt")).rejects.toThrow(/403|Access\s*Denied/i);
+        await expect(s3.getText("forbidden/secret.txt")).rejects.toThrow(/403|Access\s*Denied/i);
       } finally {
         srv.stop(true);
       }

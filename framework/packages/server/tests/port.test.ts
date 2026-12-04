@@ -2,10 +2,34 @@ import { describe, expect, it } from 'bun:test'
 import { findAvailablePort, isPortAvailable } from '../src/port'
 
 describe('Port utility functions', () => {
-	it('checks if a high random ephemeral port is available', async () => {
-		const highPort = 39120 + Math.floor(Math.random() * 500)
-		const available = await isPortAvailable(highPort)
-		expect(typeof available).toBe('boolean')
+	it('detects occupied ports via isPortAvailable and skips them in findAvailablePort', async () => {
+		const blocker = Bun.serve({
+			port: 0,
+			reusePort: false,
+			fetch: () => new Response('x'),
+		})
+		const blockedPort = blocker.port!
+		let stopped = false
+
+		try {
+			expect(await isPortAvailable(blockedPort)).toBe(false)
+
+			const nextAvailable = await findAvailablePort(blockedPort, 5)
+			expect(nextAvailable).toBeGreaterThan(blockedPort)
+
+			await expect(findAvailablePort(blockedPort, 1)).rejects.toThrow(
+				`Could not find an available port starting from ${blockedPort}`
+			)
+
+			blocker.stop(true)
+			stopped = true
+
+			expect(await isPortAvailable(blockedPort)).toBe(true)
+		} finally {
+			if (!stopped) {
+				blocker.stop(true)
+			}
+		}
 	})
 
 	it('finds an available port starting from a given base port', async () => {

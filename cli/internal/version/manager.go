@@ -275,15 +275,15 @@ func CmdUpdate(
 		}
 	}
 
-	versionDir := filepath.Join(dexHome, "versions", targetTag)
-	destBinary := filepath.Join(versionDir, fmt.Sprintf("dex%s", ext))
-
-	if err := os.MkdirAll(versionDir, 0755); err != nil {
+	if err := os.MkdirAll(dexHome, 0755); err != nil {
 		return err
 	}
 
+	versionDir := filepath.Join(dexHome, "versions", targetTag)
+	destBinary := filepath.Join(versionDir, fmt.Sprintf("dex%s", ext))
+
 	downloadURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, url.PathEscape(targetTag), asset)
-	tmpFile := fmt.Sprintf("%s.tmp-%d-%d", destBinary, os.Getpid(), time.Now().UnixNano())
+	tmpFile := filepath.Join(dexHome, fmt.Sprintf(".dex-update.tmp-%d-%d", os.Getpid(), time.Now().UnixNano()))
 
 	if downloadFile == nil {
 		downloadFile = DefaultDownloadFile
@@ -316,8 +316,20 @@ func CmdUpdate(
 		}
 	}
 
+	versionDirExisted := false
+	if _, statErr := os.Stat(versionDir); statErr == nil {
+		versionDirExisted = true
+	}
+	if err := os.MkdirAll(versionDir, 0755); err != nil {
+		_ = os.Remove(tmpFile)
+		return err
+	}
+
 	if err := os.Rename(tmpFile, destBinary); err != nil {
 		_ = os.Remove(tmpFile)
+		if !versionDirExisted {
+			_ = os.Remove(versionDir)
+		}
 		return err
 	}
 

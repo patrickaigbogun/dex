@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -322,4 +323,209 @@ func TestCmdUseAndCmdVersions(t *testing.T) {
 	if strings.Contains(out, "* v0.1.0 (active)") || !strings.Contains(out, "v0.1.0") {
 		t.Fatalf("expected v0.1.0 to be listed as inactive, got:\n%s", out)
 	}
+}
+
+func assertNoTmpFiles(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if strings.Contains(d.Name(), ".tmp-") {
+			t.Fatalf("found leftover temp file/dir: %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir(%s) failed: %v", root, err)
+	}
+}
+
+func TestCmdUpdate_FailureCleanupAndNoOp(t *testing.T) {
+	_, _, _, asset, err := GetHostPlatformAsset()
+	if err != nil {
+		t.Fatalf("GetHostPlatformAsset failed: %v", err)
+	}
+
+	t.Run("download failure leaves no empty version dir or tmp files", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+
+		err := CmdUpdate(
+			"v0.5.0",
+			"testowner/dex",
+			false,
+			"v0.4.0",
+			nil,
+			func(url, dest string) error {
+				_ = os.WriteFile(dest, []byte("partial"), 0o644)
+				return errors.New("network error")
+			},
+		)
+		if err == nil {
+			t.Fatalf("expected CmdUpdate to return error on download failure")
+		}
+		if _, statErr := os.Stat(filepath.Join(dexHome, "versions", "v0.5.0")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected versions/v0.5.0 not to exist after download failure, statErr=%v", statErr)
+		}
+		assertNoTmpFiles(t, dexHome)
+
+		out, verErr := captureStdout(t, CmdVersions)
+		if verErr != nil {
+			t.Fatalf("CmdVersions failed: %v", verErr)
+		}
+		if strings.Contains(out, "v0.5.0") {
+			t.Fatalf("expected CmdVersions not to list failed version v0.5.0, got:\n%s", out)
+		}
+	})
+
+	t.Run("checksum failure leaves no empty version dir or tmp files", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+
+		origSums := fetchReleaseSHA256Sums
+		t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+		fetchReleaseSHA256Sums = func(repo, tag string) (map[string]string, error) {
+			return map[string]string{asset: strings.Repeat("f", 64)}, nil
+		}
+
+		err := CmdUpdate(
+			"v0.5.1",
+			"testowner/dex",
+			false,
+			"v0.4.0",
+			nil,
+			func(url, dest string) error {
+				return os.WriteFile(dest, []byte("#!/bin/sh\necho bad\n"), 0o755)
+			},
+		)
+		if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+			t.Fatalf("expected checksum verification error, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(dexHome, "versions", "v0.5.1")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected versions/v0.5.1 not to exist after checksum failure, statErr=%v", statErr)
+		}
+		assertNoTmpFiles(t, dexHome)
+
+		out, verErr := captureStdout(t, CmdVersions)
+		if verErr != nil {
+			t.Fatalf("CmdVersions failed: %v", verErr)
+		}
+		if strings.Contains(out, "v0.5.1") {
+			t.Fatalf("expected CmdVersions not to list failed version v0.5.1, got:\n%s", out)
+		}
+	})
+
+	t.Run("already on target version without force is a no-op", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+
+		downloadCalled := false
+		out, err := captureStdout(t, func() error {
+			return CmdUpdate(
+				"v0.6.0",
+				"testowner/dex",
+				false,
+				"0.6.0",
+				nil,
+				func(url, dest string) error {
+					downloadCalled = true
+					return errors.New("should not download")
+				},
+			)
+		})
+		if err != nil {
+			t.Fatalf("expected no-op CmdUpdate to return nil, got %v", err)
+		}
+		if downloadCalled {
+			t.Fatalf("expected downloadFile not to be called when already on target version")
+		}
+		if !strings.Contains(out, "Already on v0.6.0") {
+			t.Fatalf("expected 'Already on v0.6.0' message, got %q", out)
+		}
+		if _, statErr := os.Stat(filepath.Join(dexHome, "versions")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected versions dir not to be created on no-op")
+		}
+	})
+}
+
+func TestCmdPrune_SafetyGuards(t *testing.T) {
+	setupVersion := func(t *testing.T, dexHome, ver string) {
+		t.Helper()
+		vDir := filepath.Join(dexHome, "versions", ver)
+		if err := os.MkdirAll(vDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vDir, "dex"), []byte(ver), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("missing current symlink", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		setupVersion(t, dexHome, "v0.1.0")
+
+		if err := CmdPrune(); err == nil {
+			t.Fatalf("expected CmdPrune to fail when current symlink is missing")
+		}
+		if _, err := os.Stat(filepath.Join(dexHome, "versions", "v0.1.0")); err != nil {
+			t.Fatalf("expected v0.1.0 to remain untouched: %v", err)
+		}
+	})
+
+	t.Run("current pointing outside versions", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		setupVersion(t, dexHome, "v0.1.0")
+
+		outsideDir := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(dexHome, "current")); err != nil {
+			t.Fatal(err)
+		}
+
+		err := CmdPrune()
+		if err == nil || !strings.Contains(err.Error(), "not within versions directory") {
+			t.Fatalf("expected outside-versions refusal error, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(dexHome, "versions", "v0.1.0")); statErr != nil {
+			t.Fatalf("expected v0.1.0 to remain untouched: %v", statErr)
+		}
+	})
+
+	t.Run("dangling current symlink", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		setupVersion(t, dexHome, "v0.1.0")
+
+		missingTarget := filepath.Join(dexHome, "versions", "v9.9.9")
+		if err := os.Symlink(missingTarget, filepath.Join(dexHome, "current")); err != nil {
+			t.Fatal(err)
+		}
+
+		err := CmdPrune()
+		if err == nil || !strings.Contains(err.Error(), "refusing to prune") {
+			t.Fatalf("expected dangling symlink refusal error, got %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(dexHome, "versions", "v0.1.0")); statErr != nil {
+			t.Fatalf("expected v0.1.0 to remain untouched: %v", statErr)
+		}
+	})
+
+	t.Run("empty versions directory", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		versionsDir := filepath.Join(dexHome, "versions")
+		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Even if current points to an existing sibling path or is missing, empty versions/ must refuse to prune.
+		if err := os.Symlink(filepath.Join(versionsDir, "v0.1.0"), filepath.Join(dexHome, "current")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := CmdPrune(); err == nil {
+			t.Fatalf("expected CmdPrune to fail when versions directory is empty")
+		}
+	})
 }

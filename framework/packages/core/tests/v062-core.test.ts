@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { Elysia } from 'elysia'
 import {
 	createProdServer,
@@ -8,6 +11,21 @@ import {
 	mountWebHandler,
 	normalizeConfig,
 } from '../src/index'
+
+const tempDirs: string[] = []
+
+async function makeTempDir(prefix = 'dex-core-v062-'): Promise<string> {
+	const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+	tempDirs.push(dir)
+	return dir
+}
+
+afterEach(async () => {
+	while (tempDirs.length > 0) {
+		const dir = tempDirs.pop()!
+		await rm(dir, { recursive: true, force: true })
+	}
+})
 
 describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 	it('sets Cache-Control declaratively with dexMacros() cache option object', async () => {
@@ -146,5 +164,100 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 		const res = await app.handle(new Request('http://localhost/api/ping'))
 		expect(res.status).toBe(200)
 		expect(await res.json()).toEqual({ pong: true })
+	})
+
+	it('integrates dexCsrf and dexCompression in createProdServer with single Set-Cookie and zstd', async () => {
+		const payloadText = 'zstd-compressible-payload-'.repeat(4)
+		const app = await createProdServer({
+			config: defineConfig({
+				server: defineServerConfig({
+					csrf: { secret: 'super-secret-csrf-key' },
+					compression: { threshold: 50 },
+				}),
+			}),
+			apiModule: {
+				api: () =>
+					new Elysia()
+						.get('/data', () => ({ ok: true, data: payloadText }))
+						.post('/submit', () => ({ saved: true })),
+			},
+		})
+
+		// Forged POST without CSRF token must return 403
+		const forgedPostRes = await app.handle(
+			new Request('http://localhost/api/submit', { method: 'POST' })
+		)
+		expect(forgedPostRes.status).toBe(403)
+		expect(await forgedPostRes.text()).toBe('Invalid CSRF token')
+
+		// GET with accept-encoding: zstd returns compressed body + single Set-Cookie header
+		const getRes = await app.handle(
+			new Request('http://localhost/api/data', {
+				headers: { 'accept-encoding': 'zstd' },
+			})
+		)
+		expect(getRes.status).toBe(200)
+		expect(getRes.headers.get('content-encoding')).toBe('zstd')
+
+		const setCookies = getRes.headers.getSetCookie()
+		expect(setCookies).toHaveLength(1)
+		expect(setCookies[0]).toContain('dex_csrf=')
+
+		const decompressed = Bun.zstdDecompressSync(new Uint8Array(await getRes.arrayBuffer()))
+		expect(JSON.parse(new TextDecoder().decode(decompressed))).toEqual({
+			ok: true,
+			data: payloadText,
+		})
+
+		// Valid POST using the issued CSRF token succeeds
+		const token = setCookies[0]!.split(';')[0]!.slice('dex_csrf='.length)
+		const validPostRes = await app.handle(
+			new Request('http://localhost/api/submit', {
+				method: 'POST',
+				headers: {
+					cookie: `dex_csrf=${token}`,
+					'x-csrf-token': token,
+				},
+			})
+		)
+		expect(validPostRes.status).toBe(200)
+		expect(await validPostRes.json()).toEqual({ saved: true })
+	})
+
+	it('DEX_API_ONLY=1 returns 404 for / HTML while serving /api/*', async () => {
+		const dir = await makeTempDir()
+		await mkdir(path.join(dir, 'build'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'build', 'index.html'),
+			'<!DOCTYPE html><html><body><div id="root">SPA</div></body></html>',
+			'utf8'
+		)
+
+		const prevApiOnly = process.env.DEX_API_ONLY
+		process.env.DEX_API_ONLY = '1'
+		try {
+			const app = await createProdServer({
+				rootDir: dir,
+				config: defineConfig({ server: defineServerConfig({ compression: false }) }),
+				apiModule: {
+					api: () => new Elysia().get('/health', () => ({ ok: true })),
+				},
+			})
+
+			const rootRes = await app.handle(
+				new Request('http://localhost/', { headers: { accept: 'text/html' } })
+			)
+			expect(rootRes.status).toBe(404)
+
+			const apiRes = await app.handle(new Request('http://localhost/api/health'))
+			expect(apiRes.status).toBe(200)
+			expect(await apiRes.json()).toEqual({ ok: true })
+		} finally {
+			if (prevApiOnly === undefined) {
+				delete process.env.DEX_API_ONLY
+			} else {
+				process.env.DEX_API_ONLY = prevApiOnly
+			}
+		}
 	})
 })

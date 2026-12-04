@@ -429,6 +429,43 @@ export const apiRoutes = new Elysia().get('/health', () => ({ ok: true }))
 		expect(info.isFile()).toBe(true)
 		expect(info.size).toBeGreaterThan(0)
 		expect(info.mode & 0o111).toBeGreaterThan(0)
+
+		const probe = Bun.serve({ port: 0, reusePort: false, fetch: () => new Response('x') })
+		const freePort = probe.port!
+		probe.stop(true)
+
+		const proc = Bun.spawn([outBin], {
+			cwd: dir,
+			env: { ...process.env, PORT: String(freePort) },
+			stdout: 'pipe',
+			stderr: 'pipe',
+		})
+
+		try {
+			const url = `http://127.0.0.1:${freePort}/api/health`
+			let healthRes: Response | null = null
+			const deadline = Date.now() + 5000
+
+			while (Date.now() < deadline) {
+				if (proc.exitCode !== null) {
+					const stderrText = await new Response(proc.stderr).text()
+					throw new Error(`Compiled server exited early with code ${proc.exitCode}: ${stderrText}`)
+				}
+				try {
+					healthRes = await fetch(url)
+					break
+				} catch {
+					await new Promise((r) => setTimeout(r, 25))
+				}
+			}
+
+			expect(healthRes).not.toBeNull()
+			expect(healthRes!.status).toBe(200)
+			expect(await healthRes!.json()).toEqual({ ok: true })
+		} finally {
+			proc.kill('SIGTERM')
+			await proc.exited
+		}
 	})
 
 	it('dexBuildServer throws a descriptive Error containing build logs on failure', async () => {

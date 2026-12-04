@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'bun:test'
 import { Elysia } from 'elysia'
+import ts from 'typescript'
 import { createPie } from '../src/client'
 import { generateApi } from '../src/generator'
 import { generatePieFromElysia, treatyPie } from '../src/index'
 import path from 'node:path'
 import os from 'node:os'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 
 describe('Pie Route Tree Proxy & Client', () => {
 	it('dispatches GET requests through nested static subroutes', async () => {
@@ -429,6 +431,107 @@ describe('Pie Route Tree Proxy & Client', () => {
 		expect(capturedInit?.body).toBe(payload)
 		expect(capturedInit?.signal).toBeDefined()
 	})
+
+	it('handles real Bun.serve HTTP responses: 204 No Content, application/problem+json, and hooks', async () => {
+		const requestHooks: Array<{ url: string; method?: string }> = []
+		const responseHooks: Array<{ url: string; status: number }> = []
+		const errorHooks: Array<{ url: string; error: unknown }> = []
+
+		const server = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url)
+				if (req.method === 'DELETE' && url.pathname === '/api/items/42') {
+					return new Response(null, { status: 204 })
+				}
+				if (req.method === 'POST' && url.pathname === '/api/items') {
+					return new Response(
+						JSON.stringify({
+							type: 'https://example.com/probs/validation',
+							title: 'Validation Failed',
+							status: 422,
+							detail: 'name must not be empty',
+						}),
+						{
+							status: 422,
+							headers: { 'content-type': 'application/problem+json' },
+						}
+					)
+				}
+				return new Response('Not Found', { status: 404 })
+			},
+		})
+
+		type RealApi = {
+			items: {
+				post: (opts?: any) => Promise<any>
+			} & ((id: string) => {
+				delete: (opts?: any) => Promise<any>
+			})
+		}
+
+		try {
+			const baseUrl = `http://127.0.0.1:${server.port}`
+			const api = createPie<RealApi>({
+				baseUrl,
+				prefix: '/api',
+				retry: { retries: 0 },
+				onRequest: ({ url, init }) => {
+					requestHooks.push({ url, method: init.method })
+				},
+				onResponse: ({ url, response }) => {
+					responseHooks.push({ url, status: response.status })
+				},
+				onError: ({ url, error }) => {
+					errorHooks.push({ url, error })
+				},
+			})
+
+			const delRes = await api.items('42').delete()
+			expect(delRes.ok).toBe(true)
+			expect(delRes.status).toBe(204)
+			expect(delRes.data).toBeNull()
+			expect(delRes.error).toBeNull()
+
+			const problemRes = await api.items.post({ body: { name: '' } })
+			expect(problemRes.ok).toBe(false)
+			expect(problemRes.status).toBe(422)
+			expect(problemRes.data).toBeNull()
+			expect(problemRes.error).toEqual({
+				type: 'https://example.com/probs/validation',
+				title: 'Validation Failed',
+				status: 422,
+				detail: 'name must not be empty',
+			})
+
+			expect(requestHooks).toEqual([
+				{ url: `${baseUrl}/api/items/42`, method: 'DELETE' },
+				{ url: `${baseUrl}/api/items`, method: 'POST' },
+			])
+			expect(responseHooks).toEqual([
+				{ url: `${baseUrl}/api/items/42`, status: 204 },
+				{ url: `${baseUrl}/api/items`, status: 422 },
+			])
+			expect(errorHooks).toEqual([])
+
+			// Verify onError fires on real transport failure against a closed port
+			const deadServer = Bun.serve({ port: 0, fetch: () => new Response('x') })
+			const deadPort = deadServer.port!
+			deadServer.stop(true)
+
+			const deadUrl = `http://127.0.0.1:${deadPort}`
+			const deadRes = await api.items('42').delete({ baseUrl: deadUrl })
+			expect(deadRes.ok).toBe(false)
+			expect(deadRes.status).toBe(0)
+			expect(deadRes.data).toBeNull()
+			expect(deadRes.error).toBeTruthy()
+			expect(errorHooks).toHaveLength(1)
+			expect(errorHooks[0]!.url).toBe(`${deadUrl}/api/items/42`)
+			expect(errorHooks[0]!.error).toBeTruthy()
+		} finally {
+			server.stop(true)
+		}
+	})
 })
 
 describe('OpenAPI Code Generator', () => {
@@ -836,6 +939,123 @@ describe('generatePieFromElysia', () => {
 				)
 			).rejects.toThrow(/Invalid JSON/)
 		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('generated client compiles with zero TypeScript diagnostics and executes real Bun.serve requests via dynamic import', async () => {
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'dex-pie-tsc-e2e-'))
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(tmpDir, 'node_modules'))
+		const outFile = path.join(tmpDir, 'generated', 'api-client.ts')
+
+		const server = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url)
+				if (req.method === 'GET' && url.pathname === '/api/widgets') {
+					const limit = url.searchParams.get('limit')
+					return Response.json([{ id: 'w-1', name: 'Sprocket', limit: limit ? Number(limit) : undefined }])
+				}
+				if (req.method === 'GET' && url.pathname === '/api/widgets/w-1') {
+					return Response.json({ id: 'w-1', name: 'Sprocket' })
+				}
+				return new Response('Not Found', { status: 404 })
+			},
+		})
+
+		try {
+			const spec = {
+				openapi: '3.0.3',
+				info: { title: 'Widget Service', version: '1.0.0' },
+				components: {
+					schemas: {
+						Widget: {
+							type: 'object',
+							required: ['id', 'name'],
+							properties: {
+								id: { type: 'string' },
+								name: { type: 'string' },
+								limit: { type: 'integer' },
+							},
+						},
+					},
+				},
+				paths: {
+					'/api/widgets': {
+						get: {
+							parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer' } }],
+							responses: {
+								'200': {
+									content: {
+										'application/json': {
+											schema: {
+												type: 'array',
+												items: { $ref: '#/components/schemas/Widget' },
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+					'/api/widgets/{widgetId}': {
+						get: {
+							parameters: [
+								{ name: 'widgetId', in: 'path', required: true, schema: { type: 'string' } },
+							],
+							responses: {
+								'200': {
+									content: {
+										'application/json': {
+											schema: { $ref: '#/components/schemas/Widget' },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			}
+
+			await generateApi({
+				spec,
+				outTs: outFile,
+				prefix: '/api',
+				defaultBaseUrl: `http://127.0.0.1:${server.port}`,
+			})
+
+			const program = ts.createProgram([outFile], {
+				noEmit: true,
+				skipLibCheck: true,
+				moduleResolution: ts.ModuleResolutionKind.Bundler,
+				target: ts.ScriptTarget.ESNext,
+				module: ts.ModuleKind.ESNext,
+			})
+			const sourceFile = program.getSourceFile(outFile)
+			expect(sourceFile).toBeDefined()
+
+			const diagnostics = [
+				...program.getSyntacticDiagnostics(sourceFile),
+				...program.getSemanticDiagnostics(sourceFile),
+			]
+			expect(
+				diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
+			).toEqual([])
+
+			const generatedMod = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)
+			const client = generatedMod.createApiClient()
+
+			const listRes = await client.widgets.get({ query: { limit: 10 } })
+			expect(listRes.ok).toBe(true)
+			expect(listRes.status).toBe(200)
+			expect(listRes.data).toEqual([{ id: 'w-1', name: 'Sprocket', limit: 10 }])
+
+			const itemRes = await client.widgets('w-1').get()
+			expect(itemRes.ok).toBe(true)
+			expect(itemRes.status).toBe(200)
+			expect(itemRes.data).toEqual({ id: 'w-1', name: 'Sprocket' })
+		} finally {
+			server.stop(true)
 			rmSync(tmpDir, { recursive: true, force: true })
 		}
 	})

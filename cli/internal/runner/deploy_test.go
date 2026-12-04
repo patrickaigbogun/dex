@@ -157,3 +157,25 @@ func TestCmdDeploy_VercelDryRunAndRealCli(t *testing.T) {
 		t.Fatalf("expected vercel args 'deploy --prebuilt --prod', got %q", string(vercelArgs))
 	}
 }
+
+func TestCmdDeploy_BunFailureAbortsBeforeVercel(t *testing.T) {
+	tmpBin := t.TempDir()
+	vercelLog := filepath.Join(tmpBin, "vercel.log")
+
+	fakeBun := filepath.Join(tmpBin, "bun")
+	if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeVercel := filepath.Join(tmpBin, "vercel")
+	if err := os.WriteFile(fakeVercel, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > \""+vercelLog+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", tmpBin)
+	if err := CmdDeploy(t.TempDir(), "vercel", false, false); err == nil {
+		t.Fatalf("expected CmdDeploy to return error when bun fails")
+	}
+	if _, err := os.Stat(vercelLog); !os.IsNotExist(err) {
+		t.Fatalf("expected vercel CLI NOT to be invoked after bun failure, stat err=%v", err)
+	}
+}

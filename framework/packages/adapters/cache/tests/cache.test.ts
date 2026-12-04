@@ -22,6 +22,67 @@ function parseRespCommand(buf: string): { args: string[]; rest: string } | null 
   return { args, rest: buf.slice(pos) };
 }
 
+function startMockRespServer() {
+  const store = new Map<string, string>();
+  const recordedCommands: string[][] = [];
+  let connections = 0;
+
+  const server = Bun.listen<{ buf: string }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        connections++;
+        socket.data = { buf: "" };
+      },
+      data(socket, chunk) {
+        socket.data.buf += Buffer.from(chunk).toString("utf8");
+        while (true) {
+          const parsed = parseRespCommand(socket.data.buf);
+          if (!parsed) break;
+          socket.data.buf = parsed.rest;
+          const args = parsed.args;
+          recordedCommands.push(args);
+          const cmd = (args[0] ?? "").toUpperCase();
+
+          if (cmd === "HELLO") {
+            socket.write("%0\r\n");
+          } else if (cmd === "PING") {
+            socket.write("+PONG\r\n");
+          } else if (cmd === "CLIENT" || cmd === "QUIT") {
+            socket.write("+OK\r\n");
+          } else if (cmd === "SET") {
+            store.set(args[1]!, args[2]!);
+            socket.write("+OK\r\n");
+          } else if (cmd === "GET") {
+            const val = store.get(args[1]!);
+            if (val === undefined) {
+              socket.write("$-1\r\n");
+            } else {
+              socket.write(`$${Buffer.byteLength(val)}\r\n${val}\r\n`);
+            }
+          } else if (cmd === "EXISTS") {
+            socket.write(`:${store.has(args[1]!) ? 1 : 0}\r\n`);
+          } else if (cmd === "DEL") {
+            const existed = store.delete(args[1]!);
+            socket.write(`:${existed ? 1 : 0}\r\n`);
+          } else {
+            socket.write("-ERR unsupported\r\n");
+          }
+        }
+      },
+    },
+  });
+
+  return {
+    port: server.port,
+    store,
+    recordedCommands,
+    getConnections: () => connections,
+    stop: () => server.stop(true),
+  };
+}
+
 describe("@dex/adapter-cache", () => {
   const savedRedisUrl = Bun.env.REDIS_URL;
 
@@ -52,54 +113,8 @@ describe("@dex/adapter-cache", () => {
   });
 
   test("resolves REDIS_URL lazily on first call and executes JSON + EX commands over Bun RedisClient", async () => {
-    const store = new Map<string, string>();
-    const recordedCommands: string[][] = [];
-
-    const server = Bun.listen<{ buf: string }>({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        open(socket) {
-          socket.data = { buf: "" };
-        },
-        data(socket, chunk) {
-          socket.data.buf += Buffer.from(chunk).toString("utf8");
-          while (true) {
-            const parsed = parseRespCommand(socket.data.buf);
-            if (!parsed) break;
-            socket.data.buf = parsed.rest;
-            const args = parsed.args;
-            recordedCommands.push(args);
-            const cmd = (args[0] ?? "").toUpperCase();
-
-            if (cmd === "HELLO") {
-              socket.write("%0\r\n");
-            } else if (cmd === "PING") {
-              socket.write("+PONG\r\n");
-            } else if (cmd === "CLIENT" || cmd === "QUIT") {
-              socket.write("+OK\r\n");
-            } else if (cmd === "SET") {
-              store.set(args[1]!, args[2]!);
-              socket.write("+OK\r\n");
-            } else if (cmd === "GET") {
-              const val = store.get(args[1]!);
-              if (val === undefined) {
-                socket.write("$-1\r\n");
-              } else {
-                socket.write(`$${Buffer.byteLength(val)}\r\n${val}\r\n`);
-              }
-            } else if (cmd === "EXISTS") {
-              socket.write(`:${store.has(args[1]!) ? 1 : 0}\r\n`);
-            } else if (cmd === "DEL") {
-              const existed = store.delete(args[1]!);
-              socket.write(`:${existed ? 1 : 0}\r\n`);
-            } else {
-              socket.write("-ERR unsupported\r\n");
-            }
-          }
-        },
-      },
-    });
+    const server = startMockRespServer();
+    const { recordedCommands } = server;
 
     const cache = createCache({ prefix: "dex:" });
 
@@ -130,7 +145,7 @@ describe("@dex/adapter-cache", () => {
       expect(await cache.has("profile")).toBe(false);
     } finally {
       await cache.close?.();
-      server.stop(true);
+      server.stop();
     }
   });
 
@@ -175,51 +190,7 @@ describe("@dex/adapter-cache", () => {
   });
 
   test("supports url getter function, set(k, undefined), non-finite ttlSeconds rejection, cached null, and concurrent remember() coalescing in Redis cache", async () => {
-    const store = new Map<string, string>();
-    const server = Bun.listen<{ buf: string }>({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        open(socket) {
-          socket.data = { buf: "" };
-        },
-        data(socket, chunk) {
-          socket.data.buf += Buffer.from(chunk).toString("utf8");
-          while (true) {
-            const parsed = parseRespCommand(socket.data.buf);
-            if (!parsed) break;
-            socket.data.buf = parsed.rest;
-            const args = parsed.args;
-            const cmd = (args[0] ?? "").toUpperCase();
-
-            if (cmd === "HELLO") {
-              socket.write("%0\r\n");
-            } else if (cmd === "PING") {
-              socket.write("+PONG\r\n");
-            } else if (cmd === "CLIENT" || cmd === "QUIT") {
-              socket.write("+OK\r\n");
-            } else if (cmd === "SET") {
-              store.set(args[1]!, args[2]!);
-              socket.write("+OK\r\n");
-            } else if (cmd === "GET") {
-              const val = store.get(args[1]!);
-              if (val === undefined) {
-                socket.write("$-1\r\n");
-              } else {
-                socket.write(`$${Buffer.byteLength(val)}\r\n${val}\r\n`);
-              }
-            } else if (cmd === "EXISTS") {
-              socket.write(`:${store.has(args[1]!) ? 1 : 0}\r\n`);
-            } else if (cmd === "DEL") {
-              const existed = store.delete(args[1]!);
-              socket.write(`:${existed ? 1 : 0}\r\n`);
-            } else {
-              socket.write("-ERR unsupported\r\n");
-            }
-          }
-        },
-      },
-    });
+    const server = startMockRespServer();
 
     let dynamicUrl: string | undefined;
     const cache = createCache({ url: () => dynamicUrl, prefix: "fn:" });
@@ -267,7 +238,7 @@ describe("@dex/adapter-cache", () => {
       }
     } finally {
       await cache.close?.();
-      server.stop(true);
+      server.stop();
     }
   });
 
@@ -318,5 +289,52 @@ describe("@dex/adapter-cache", () => {
     ]);
     expect(concurrentRuns).toBe(1);
     expect(out).toEqual([42, 42]);
+  });
+
+  test("deletes key on ttlSeconds <= 0, cleans up inFlight on remember() rejection, and reconnects cleanly after close()", async () => {
+    const server = startMockRespServer();
+    const { recordedCommands } = server;
+
+    const cache = createCache({
+      url: `redis://127.0.0.1:${server.port}`,
+      prefix: "edge:",
+    });
+
+    try {
+      // ttlSeconds === 0 and ttlSeconds < 0 delete existing keys
+      await cache.set("k", "v", 60);
+      expect(await cache.has("k")).toBe(true);
+      await cache.set("k", "v", 0);
+      expect(await cache.has("k")).toBe(false);
+      expect(await cache.get("k")).toBeNull();
+
+      await cache.set("k", "v2", 60);
+      expect(await cache.get<string>("k")).toBe("v2");
+      await cache.set("k", "v2", -5);
+      expect(await cache.has("k")).toBe(false);
+      expect(await cache.get("k")).toBeNull();
+
+      const delCommands = recordedCommands.filter(
+        (c) => c[0]?.toUpperCase() === "DEL" && c[1] === "edge:k",
+      );
+      expect(delCommands).toHaveLength(2);
+
+      // remember() rejection cleans up inFlight so subsequent call succeeds
+      await expect(
+        cache.remember("err", 60, () => Promise.reject(new Error("boom"))),
+      ).rejects.toThrow("boom");
+
+      expect(await cache.remember("err", 60, () => "ok")).toBe("ok");
+      expect(await cache.get<string>("err")).toBe("ok");
+
+      // close() followed by get() reconnects cleanly on a fresh connection
+      expect(server.getConnections()).toBe(1);
+      await cache.close?.();
+      expect(await cache.get<string>("err")).toBe("ok");
+      expect(server.getConnections()).toBe(2);
+    } finally {
+      await cache.close?.();
+      server.stop();
+    }
   });
 });
