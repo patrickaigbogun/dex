@@ -509,7 +509,10 @@ export function createDexRenderer(opts: DexRendererOptions) {
 
 		const runLoader = async (): Promise<unknown> => {
 			if (typeof pageMod.loader !== 'function') return undefined
-			const cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '')
+			const cookies =
+				strategy === 'isr'
+					? new Bun.CookieMap('')
+					: new Bun.CookieMap(request.headers.get('cookie') ?? '')
 			return await pageMod.loader({
 				params: match.params,
 				query: url.searchParams,
@@ -535,12 +538,21 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				const loaderData = await runLoader()
 				const element = buildElement(loaderData)
 				const { prefix, suffix } = await prepareShell(loaderData)
+				let renderErrored = false
+				let renderError: unknown = null
 				const reactStream = await renderToReadableStream(element, {
 					onError(err) {
+						renderErrored = true
+						renderError = err
 						console.error('[dex-isr] render error:', err)
 					},
 				})
 				await reactStream.allReady
+				if (renderErrored) {
+					throw renderError !== undefined && renderError !== null
+						? renderError
+						: new Error('[dex-isr] Render failed')
+				}
 				const bodyHtml = await new Response(reactStream).text()
 				return {
 					html: `${prefix}${bodyHtml}${suffix}`,

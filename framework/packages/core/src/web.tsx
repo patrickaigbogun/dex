@@ -12,7 +12,7 @@ export type MountAppOptions = {
 	NotFound?: React.ComponentType<any> | any
 	subdomains?: Record<string, string>
 	rootId?: string
-	/** Override automatic SSG hydration detection (defaults to `el.hasChildNodes()`). */
+	/** Override automatic SSG hydration detection (defaults to `el.children.length > 0`). */
 	hydrate?: boolean
 }
 
@@ -47,7 +47,8 @@ export function mountApp(opts: MountAppOptions): void {
 		/>
 	)
 
-	const shouldHydrate = opts.hydrate ?? el.hasChildNodes()
+	const hasElementChildren = el.children !== undefined ? el.children.length > 0 : el.hasChildNodes()
+	const shouldHydrate = opts.hydrate ?? hasElementChildren
 	if (shouldHydrate) {
 		hydrateRoot(el, app)
 	} else {

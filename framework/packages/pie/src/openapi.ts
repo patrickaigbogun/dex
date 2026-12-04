@@ -30,9 +30,15 @@ const TS_RESERVED_WORDS = new Set([
 	'from', 'of',
 ])
 
+const COLLIDING_CLIENT_IDENTIFIERS = new Set(['createPie', 'PieOptions', 'PieResponse', 'ApiRoutes'])
+
 function sanitizeClientName(name: string): string {
 	const trimmed = name.trim()
-	if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(trimmed) && !TS_RESERVED_WORDS.has(trimmed)) {
+	if (
+		/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(trimmed) &&
+		!TS_RESERVED_WORDS.has(trimmed) &&
+		!COLLIDING_CLIENT_IDENTIFIERS.has(trimmed)
+	) {
 		return trimmed
 	}
 	return '_' + trimmed.replace(/[^a-zA-Z0-9_$]/g, '_')

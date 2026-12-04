@@ -2,6 +2,18 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.4] - 2026-12-04
+
+### Fixed
+- Hardened `dexCsrf` to enforce strict double-submit cookie-to-header validation with constant-time comparison, automatic rotation of stale cookies on safe requests, `Secure` flags on HTTPS, and production-only `/__dev/` enforcement.
+- Wired `injectDevConsoleScript` into the development server so browser console logs and uncaught errors forward to the terminal, and added `Origin` checks, payload size caps, and ANSI stripping to `dexDevConsoleRouter`.
+- Extended `dexCompression` to compress `Response` payloads, handle symbolic statuses cleanly, and avoid emitting duplicate `Set-Cookie` headers.
+- Fixed `dexAssetsRoute` to return `404` instead of `500` with path disclosure on missing files or directories, enabled `HEAD` requests in `dexSpaFallback`, and prevented infinite redirects on root-prefix subdomains.
+- Fixed ISR to avoid caching crashed React renders as `200 OK` HTML and prevented request cookies from leaking into public ISR cache entries.
+- Updated `dexMacros` to apply `Cache-Control` headers only on 2xx responses, updated `mountApp` to ignore whitespace-only root nodes during hydration detection, and added support for `export const api` in dev and prod servers.
+- Hardened router and Pie URL guards against backslash and control-character bypasses, fixed cross-subdomain redirects, prevented retrying caller-aborted requests, fixed `treatyPie` header precedence, cloned `v.*.default()` object and array defaults, and added scoped validation propagation in `dexValidate`.
+- Hardened all six full-stack adapters: fixed SMTP `STARTTLS` socket filtering, timeouts, bare reply parsing, and smuggling protection; switched SQLite Drizzle to `bun-sqlite`; fixed `provider: 'better-auth'` string handling and function `url` getters in cache and queue adapters; added `null` caching and stampede coalescing in `remember()`; fixed IPv6 Redis URL parsing; and added all adapters to `build:types`.
+
 ## [v0.6.3] - 2026-12-04
 
 ### Added

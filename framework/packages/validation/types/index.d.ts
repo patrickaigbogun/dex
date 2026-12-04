@@ -200,7 +200,7 @@ export declare function dexValidate<TParams extends Schema<any> | undefined = un
 }): <TApp extends Elysia<any, any, any, any, any, any, any>>(app: TApp) => Elysia<any, any, {
     typebox: any;
     error: any;
-}, any, any, any, {
+}, any, any, {
     derive: any;
     resolve: any;
     schema: any;
@@ -211,5 +211,5 @@ export declare function dexValidate<TParams extends Schema<any> | undefined = un
             issues: ValidationIssue[];
         };
     };
-}>;
+}, any>;
 export {};

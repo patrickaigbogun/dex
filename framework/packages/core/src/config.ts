@@ -23,7 +23,7 @@ export type DexServerConfig = {
 	subdomains?: Record<string, string>
 	fonts?: Record<string, any>
 	compression?: boolean | { threshold?: number }
-	csrf?: boolean | { secret?: string; ignorePaths?: string[] }
+	csrf?: boolean | { secret?: string; cookieName?: string; headerName?: string; ignorePaths?: string[] }
 }
 
 export type DexApiConfig = {

@@ -126,4 +126,53 @@ describe('@dex/adapter-auth', () => {
 		expect(res.status).toBe(200)
 		expect(await res.json()).toEqual({ path: '/login' })
 	})
+
+	it("accepts string provider: 'better-auth' without crashing with provider.handler is not a function", async () => {
+		const auth = createAuthAdapter({ provider: 'better-auth' as any })
+		await expect(auth.getAuth()).rejects.toThrow("Run 'dex construct'")
+		await expect(auth.handler(new Request('http://localhost/api/auth/session'))).rejects.toThrow(
+			"Run 'dex construct'"
+		)
+		await expect(auth.getSession(new Request('http://localhost/me'))).rejects.toThrow(
+			"Run 'dex construct'"
+		)
+	})
+
+	it("rejects basePath === '/' with a clear error", () => {
+		expect(() => createAuthAdapter({ basePath: '/' })).toThrow(/basePath/i)
+		expect(() => createAuthAdapter({ basePath: '' })).toThrow(/basePath/i)
+	})
+
+	it('catches transient getSession() errors in derive and falls back to session: null', async () => {
+		const originalConsoleError = console.error
+		const loggedErrors: unknown[][] = []
+		console.error = (...args: unknown[]) => {
+			loggedErrors.push(args)
+		}
+
+		try {
+			const provider: DexAuthProvider = {
+				handler: () => Response.json({ ok: true }),
+				getSession: async () => {
+					throw new Error('Transient DB hiccup')
+				},
+			}
+
+			const auth = createAuthAdapter({ provider })
+			const app = new Elysia()
+				.use(auth.elysiaPlugin())
+				.get('/public', ({ session }) => ({ ok: true, session }))
+				.get('/private', ({ session }) => ({ ok: true, session }), { requireAuth: true })
+
+			const pubRes = await app.handle(new Request('http://localhost/public'))
+			expect(pubRes.status).toBe(200)
+			expect(await pubRes.json()).toEqual({ ok: true, session: null })
+
+			const privRes = await app.handle(new Request('http://localhost/private'))
+			expect(privRes.status).toBe(401)
+			expect(loggedErrors.length).toBeGreaterThanOrEqual(2)
+		} finally {
+			console.error = originalConsoleError
+		}
+	})
 })

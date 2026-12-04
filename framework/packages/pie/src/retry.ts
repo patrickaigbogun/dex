@@ -29,9 +29,11 @@ export function normalizeRetryOptions(input?: PieRetryOptions): NormalizedRetryO
 	const statuses = input?.retryOnStatuses ?? defaultRetryOnStatuses()
 	const methods = (input?.methods ?? DEFAULT_RETRY_METHODS).map((m) => m.toUpperCase())
 	const hasCustomRetryOn = typeof input?.retryOn === 'function'
+	const rawRetries = input?.retries ?? 2
+	const retries = Math.max(0, Number.isFinite(rawRetries) ? Math.floor(rawRetries) : 0)
 
 	return {
-		retries: input?.retries ?? 2,
+		retries,
 		minDelayMs: input?.minDelayMs ?? 150,
 		maxDelayMs: input?.maxDelayMs ?? 1500,
 		factor: input?.factor ?? 2,
@@ -51,8 +53,18 @@ export function normalizeRetryOptions(input?: PieRetryOptions): NormalizedRetryO
 
 export function shouldRetryAttempt(
 	retry: NormalizedRetryOptions,
-	ctx: { attempt: number; method: string; response: Response | null; error: unknown | null }
+	ctx: {
+		attempt: number
+		method: string
+		response: Response | null
+		error: unknown | null
+		signal?: AbortSignal | null
+	}
 ): boolean {
+	const err = ctx.error as { name?: unknown } | null | undefined
+	if (ctx.signal?.aborted || err?.name === 'AbortError') {
+		return false
+	}
 	if (!retry.hasCustomRetryOn && !retry.methods.includes(ctx.method)) {
 		return false
 	}

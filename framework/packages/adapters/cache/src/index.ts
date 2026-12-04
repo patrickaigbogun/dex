@@ -16,6 +16,7 @@ function wrapCustomProvider(provider: CustomCacheProvider): DexCache {
   if (typeof provider.remember === "function") {
     return provider as DexCache;
   }
+  const inFlight = new Map<string, Promise<unknown>>();
   return {
     get: (key) => provider.get(key),
     set: (key, value, ttlSeconds) => provider.set(key, value, ttlSeconds),
@@ -27,13 +28,23 @@ function wrapCustomProvider(provider: CustomCacheProvider): DexCache {
       ttlSeconds: number,
       fn: () => Promise<T> | T,
     ): Promise<T> {
-      const existing = await provider.get<T>(key);
-      if (existing !== null) {
-        return existing;
+      const pending = inFlight.get(key);
+      if (pending) {
+        return (await pending) as T;
       }
-      const computed = await fn();
-      await provider.set(key, computed, ttlSeconds);
-      return computed;
+      const task = (async (): Promise<T> => {
+        const existing = await provider.get<T>(key);
+        if (existing !== null || (await provider.has(key))) {
+          return existing as T;
+        }
+        const computed = await fn();
+        await provider.set(key, computed, ttlSeconds);
+        return computed;
+      })().finally(() => {
+        inFlight.delete(key);
+      });
+      inFlight.set(key, task);
+      return await task;
     },
   };
 }

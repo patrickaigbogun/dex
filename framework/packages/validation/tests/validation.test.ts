@@ -109,6 +109,15 @@ describe('built-in schema builder (v)', () => {
 			])
 		}
 	})
+
+	it('clones object/array default() values so parsed instances do not share mutable references', () => {
+		const tagsSchema = v.array(v.string()).default([])
+		const first = tagsSchema.parse(undefined)
+		first.push('leaked')
+		const second = tagsSchema.parse(undefined)
+		expect(second).toEqual([])
+		expect(second).not.toBe(first)
+	})
 })
 
 describe('ValidationError', () => {
@@ -309,6 +318,49 @@ describe('dexValidate Elysia middleware', () => {
 		expect(badJson.error).toBe('Validation failed')
 		expect(badJson.issues.length).toBe(3)
 		expect(badJson.issues.map((i) => i.path)).toEqual([['id'], ['verbose'], ['name']])
+	})
+
+	it('applies dexValidate to parent routes when wrapped in a sub-plugin .use(...)', async () => {
+		const validationPlugin = new Elysia().use(
+			dexValidate({
+				query: v.object({ page: v.coerce.number({ int: true, min: 1 }).default(1) }),
+				body: v.object({ name: v.string({ min: 2 }) }),
+			})
+		)
+
+		const app = new Elysia()
+			.use(validationPlugin)
+			.post('/items', ({ validated }) => validated)
+
+		const okRes = await app.handle(
+			new Request('http://localhost/items?page=3', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'Widget' }),
+			})
+		)
+		expect(okRes.status).toBe(200)
+		expect(await okRes.json()).toEqual({
+			params: undefined,
+			query: { page: 3 },
+			body: { name: 'Widget' },
+		})
+
+		const badRes = await app.handle(
+			new Request('http://localhost/items?page=0', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ name: 'X' }),
+			})
+		)
+		expect(badRes.status).toBe(422)
+		expect(await badRes.json()).toEqual({
+			error: 'Validation failed',
+			issues: [
+				{ path: ['page'], message: 'Number must be at least 1' },
+				{ path: ['name'], message: 'String must be at least 2 characters' },
+			],
+		})
 	})
 })
 

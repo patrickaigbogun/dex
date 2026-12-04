@@ -123,6 +123,13 @@ describe("@dex/adapter-storage", () => {
         storage.getText("escape-link/secret.txt"),
       ).rejects.toThrow(/escapes rootDir/i);
     });
+
+    test("creates non-existent rootDir before realpath check in put()", async () => {
+      const nonExistentRoot = path.join(rootDir, "nested", "new-root");
+      const storage = createFsStorage({ rootDir: nonExistentRoot });
+      await storage.put("hello.txt", "world");
+      expect(await storage.getText("hello.txt")).toBe("world");
+    });
   });
 
   describe("Browser storage", () => {
@@ -178,6 +185,18 @@ describe("@dex/adapter-storage", () => {
 
       appB.delete("prefs");
       expect(appB.keys()).toEqual([]);
+
+      // undefined value deletes instead of corrupting entry, and non-finite ttlMs is rejected
+      appA.set("temp", "val");
+      expect(appA.get<string>("temp")).toBe("val");
+      appA.set("temp", undefined);
+      expect(appA.has("temp")).toBe(false);
+      expect(appA.get("temp")).toBeNull();
+
+      expect(() => appA.set("bad-nan", "x", { ttlMs: Number.NaN })).toThrow(/ttlMs/i);
+      expect(() =>
+        appA.set("bad-inf", "x", { ttlMs: Number.POSITIVE_INFINITY }),
+      ).toThrow(/ttlMs/i);
     });
   });
 
@@ -276,6 +295,34 @@ describe("@dex/adapter-storage", () => {
       expect(await adapter.list("custom/")).toEqual(["custom/doc.txt"]);
       await adapter.delete("custom/doc.txt");
       expect(await adapter.exists("custom/doc.txt")).toBe(false);
+    });
+
+    test("get() and getText() return null on 404 without double HEAD exists() request", async () => {
+      const methods: string[] = [];
+      const srv = Bun.serve({
+        port: 0,
+        fetch(req) {
+          methods.push(req.method);
+          return new Response("<Error><Code>NoSuchKey</Code></Error>", {
+            status: 404,
+          });
+        },
+      });
+
+      try {
+        const s3 = createS3Storage({
+          bucket: "test-bucket",
+          endpoint: srv.url.origin,
+          accessKeyId: "test-key",
+          secretAccessKey: "test-secret",
+        });
+
+        expect(await s3.get("missing.bin")).toBeNull();
+        expect(await s3.getText("missing.txt")).toBeNull();
+        expect(methods).toEqual(["GET", "GET"]);
+      } finally {
+        srv.stop(true);
+      }
     });
   });
 });

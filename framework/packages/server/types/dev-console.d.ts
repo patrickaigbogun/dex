@@ -60,7 +60,7 @@ export declare function dexDevConsoleRouter(): Elysia<"", {
                 query: unknown;
                 headers: unknown;
                 response: {
-                    200: Response | "Not found";
+                    200: Response | "Not found" | "Forbidden";
                 };
             };
         };
@@ -83,3 +83,4 @@ export declare function dexDevConsoleRouter(): Elysia<"", {
  * unhandled errors to `POST /__dev/console` via `navigator.sendBeacon`.
  */
 export declare function injectDevConsoleScript(html: string): string;
+export declare function injectDevConsoleScript(res: Response): Response;

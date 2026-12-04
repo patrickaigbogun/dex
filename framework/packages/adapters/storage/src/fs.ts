@@ -103,6 +103,7 @@ export function createFsStorage(cfg: FsStorageConfig | string): DexStorage {
       _opts?: StoragePutOptions,
     ): Promise<void> {
       const target = resolveInsideRoot(rootAbs, key);
+      await mkdir(rootAbs, { recursive: true });
       await assertRealpathContained(rootAbs, target);
       await mkdir(path.dirname(target), { recursive: true });
       await Bun.write(target, data);

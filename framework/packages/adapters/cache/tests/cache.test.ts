@@ -173,4 +173,150 @@ describe("@dex/adapter-cache", () => {
     expect(second).toEqual({ views: 42 });
     expect(computeCount).toBe(1);
   });
+
+  test("supports url getter function, set(k, undefined), non-finite ttlSeconds rejection, cached null, and concurrent remember() coalescing in Redis cache", async () => {
+    const store = new Map<string, string>();
+    const server = Bun.listen<{ buf: string }>({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.data = { buf: "" };
+        },
+        data(socket, chunk) {
+          socket.data.buf += Buffer.from(chunk).toString("utf8");
+          while (true) {
+            const parsed = parseRespCommand(socket.data.buf);
+            if (!parsed) break;
+            socket.data.buf = parsed.rest;
+            const args = parsed.args;
+            const cmd = (args[0] ?? "").toUpperCase();
+
+            if (cmd === "HELLO") {
+              socket.write("%0\r\n");
+            } else if (cmd === "PING") {
+              socket.write("+PONG\r\n");
+            } else if (cmd === "CLIENT" || cmd === "QUIT") {
+              socket.write("+OK\r\n");
+            } else if (cmd === "SET") {
+              store.set(args[1]!, args[2]!);
+              socket.write("+OK\r\n");
+            } else if (cmd === "GET") {
+              const val = store.get(args[1]!);
+              if (val === undefined) {
+                socket.write("$-1\r\n");
+              } else {
+                socket.write(`$${Buffer.byteLength(val)}\r\n${val}\r\n`);
+              }
+            } else if (cmd === "EXISTS") {
+              socket.write(`:${store.has(args[1]!) ? 1 : 0}\r\n`);
+            } else if (cmd === "DEL") {
+              const existed = store.delete(args[1]!);
+              socket.write(`:${existed ? 1 : 0}\r\n`);
+            } else {
+              socket.write("-ERR unsupported\r\n");
+            }
+          }
+        },
+      },
+    });
+
+    let dynamicUrl: string | undefined;
+    const cache = createCache({ url: () => dynamicUrl, prefix: "fn:" });
+
+    try {
+      dynamicUrl = `redis://127.0.0.1:${server.port}`;
+
+      // set(k, undefined) should not throw
+      await cache.set("undef-key", undefined, 60);
+      expect(await cache.has("undef-key")).toBe(true);
+      expect(await cache.get("undef-key")).toBeNull();
+
+      // non-finite ttlSeconds should be rejected
+      await expect(cache.set("bad-ttl", "x", Number.NaN)).rejects.toThrow(/ttlSeconds/i);
+      await expect(cache.set("bad-ttl", "x", Number.POSITIVE_INFINITY)).rejects.toThrow(/ttlSeconds/i);
+
+      // remember() caches null without recomputing
+      let nullComputeCount = 0;
+      const n1 = await cache.remember("nullable-key", 60, async () => {
+        nullComputeCount++;
+        return null;
+      });
+      const n2 = await cache.remember("nullable-key", 60, async () => {
+        nullComputeCount++;
+        return "should-not-run";
+      });
+      expect(n1).toBeNull();
+      expect(n2).toBeNull();
+      expect(nullComputeCount).toBe(1);
+
+      // remember() coalesces concurrent stampedes
+      let stampedeCount = 0;
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          cache.remember("stampede-key", 60, async () => {
+            stampedeCount++;
+            await Bun.sleep(20);
+            return { ok: true, n: stampedeCount };
+          }),
+        ),
+      );
+      expect(stampedeCount).toBe(1);
+      for (const r of results) {
+        expect(r).toEqual({ ok: true, n: 1 });
+      }
+    } finally {
+      await cache.close?.();
+      server.stop(true);
+    }
+  });
+
+  test("custom provider remember() caches null and coalesces concurrent calls", async () => {
+    const map = new Map<string, unknown>();
+    const customProvider: CustomCacheProvider = {
+      async get<T = unknown>(key: string): Promise<T | null> {
+        return map.has(key) ? (map.get(key) as T) : null;
+      },
+      async set<T = unknown>(key: string, value: T): Promise<void> {
+        map.set(key, value);
+      },
+      async del(key: string): Promise<void> {
+        map.delete(key);
+      },
+      async has(key: string): Promise<boolean> {
+        return map.has(key);
+      },
+    };
+
+    const cache = createCache({ provider: customProvider });
+    let nullRuns = 0;
+    expect(
+      await cache.remember("null-item", 60, () => {
+        nullRuns++;
+        return null;
+      }),
+    ).toBeNull();
+    expect(
+      await cache.remember("null-item", 60, () => {
+        nullRuns++;
+        return "recomputed";
+      }),
+    ).toBeNull();
+    expect(nullRuns).toBe(1);
+
+    let concurrentRuns = 0;
+    const out = await Promise.all([
+      cache.remember("hot", 60, async () => {
+        concurrentRuns++;
+        await Bun.sleep(15);
+        return 42;
+      }),
+      cache.remember("hot", 60, async () => {
+        concurrentRuns++;
+        return 99;
+      }),
+    ]);
+    expect(concurrentRuns).toBe(1);
+    expect(out).toEqual([42, 42]);
+  });
 });

@@ -43,6 +43,42 @@ function buildS3Options(cfg: S3StorageConfig): S3Options {
   return opts;
 }
 
+function isS3NotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as {
+    code?: unknown;
+    name?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+  };
+  if (
+    e.code === "NoSuchKey" ||
+    e.code === "NotFound" ||
+    e.code === "ENOENT" ||
+    e.name === "NoSuchKey" ||
+    e.status === 404 ||
+    e.statusCode === 404
+  ) {
+    return true;
+  }
+  if (typeof e.message === "string") {
+    return /\b(NoSuchKey|NotFound|404)\b/i.test(e.message);
+  }
+  return false;
+}
+
+async function readOrNull<T>(read: () => Promise<T>): Promise<T | null> {
+  try {
+    return await read();
+  } catch (err) {
+    if (isS3NotFoundError(err)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 /**
  * Creates an S3-compatible storage driver backed by Bun's native S3Client.
  * Environment variables are resolved lazily on first operation.
@@ -73,19 +109,11 @@ export function createS3Storage(cfg: S3StorageConfig = {}): DexStorage {
     },
 
     async get(key: string): Promise<Uint8Array | null> {
-      const file = getClient().file(key);
-      if (!(await file.exists())) {
-        return null;
-      }
-      return await file.bytes();
+      return await readOrNull(() => getClient().file(key).bytes());
     },
 
     async getText(key: string): Promise<string | null> {
-      const file = getClient().file(key);
-      if (!(await file.exists())) {
-        return null;
-      }
-      return await file.text();
+      return await readOrNull(() => getClient().file(key).text());
     },
 
     async delete(key: string): Promise<void> {

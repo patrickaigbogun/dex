@@ -63,21 +63,29 @@ function formatQueryString(query?: Record<string, any>): string {
 }
 
 function isAbsoluteUrl(val: string): boolean {
-	return /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(val.trim())
+	return /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(val.replace(/^[\x00-\x1f\s]+/, '').trim())
 }
 
 function isCrossOriginOverride(clientBaseUrl: string | undefined, overrideBaseUrl: string | undefined): boolean {
 	if (!overrideBaseUrl) return false
-	const trimmedOverride = overrideBaseUrl.trim()
+	const trimmedOverride = overrideBaseUrl.replace(/^[\x00-\x1f\s]+|[\x00-\x1f\s]+$/g, '')
 	if (!trimmedOverride) return false
-	if (trimmedOverride.startsWith('//')) return true
+	const normalizedOverride = trimmedOverride.replace(/[\x00-\x1f\x7f\s]+/g, '')
+	if (
+		normalizedOverride.startsWith('//') ||
+		normalizedOverride.startsWith('/\\') ||
+		normalizedOverride.startsWith('\\/') ||
+		normalizedOverride.startsWith('\\\\')
+	) {
+		return true
+	}
 
-	const effectiveClientBase = (clientBaseUrl ?? getDefaultBaseUrl()).trim()
+	const effectiveClientBase = (clientBaseUrl ?? getDefaultBaseUrl()).replace(/^[\x00-\x1f\s]+|[\x00-\x1f\s]+$/g, '')
 	const browserOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : null
 
-	if (isAbsoluteUrl(trimmedOverride)) {
+	if (isAbsoluteUrl(normalizedOverride)) {
 		try {
-			const overrideOrigin = new URL(trimmedOverride).origin
+			const overrideOrigin = new URL(normalizedOverride).origin
 			if (effectiveClientBase && isAbsoluteUrl(effectiveClientBase)) {
 				return overrideOrigin !== new URL(effectiveClientBase).origin
 			}
@@ -154,12 +162,13 @@ async function executeRequest<TData, TError>(
 
 	const fetchFn = clientOptions.fetch ?? globalThis.fetch
 	const retry = normalizeRetryOptions(clientOptions.retry)
+	const retries = Math.max(0, Number.isFinite(retry.retries) ? Math.floor(retry.retries) : 0)
 	const upperMethod = method.toUpperCase()
 
 	let lastResponse: Response | null = null
 	let lastError: unknown | null = null
 
-	for (let attempt = 1; attempt <= retry.retries + 1; attempt++) {
+	for (let attempt = 1; attempt <= retries + 1; attempt++) {
 		lastError = null
 		lastResponse = null
 
@@ -191,8 +200,14 @@ async function executeRequest<TData, TError>(
 				await clientOptions.onResponse({ response: res, url: fullUrl })
 			}
 
-			const shouldRetry = shouldRetryAttempt(retry, { attempt, method: upperMethod, response: res, error: null })
-			if (!shouldRetry || attempt > retry.retries) {
+			const shouldRetry = shouldRetryAttempt(retry, {
+				attempt,
+				method: upperMethod,
+				response: res,
+				error: null,
+				signal: options?.signal,
+			})
+			if (!shouldRetry || attempt > retries) {
 				break
 			}
 		} catch (err) {
@@ -201,14 +216,23 @@ async function executeRequest<TData, TError>(
 				await clientOptions.onError({ error: err, url: fullUrl })
 			}
 
-			const shouldRetry = shouldRetryAttempt(retry, { attempt, method: upperMethod, response: null, error: err })
-			if (!shouldRetry || attempt > retry.retries) {
+			const shouldRetry = shouldRetryAttempt(retry, {
+				attempt,
+				method: upperMethod,
+				response: null,
+				error: err,
+				signal: options?.signal,
+			})
+			if (!shouldRetry || attempt > retries) {
 				break
 			}
 		}
 
-		if (attempt <= retry.retries) {
+		if (attempt <= retries) {
 			await sleep(computeDelayMs(retry, attempt))
+			if (options?.signal?.aborted) {
+				break
+			}
 		}
 	}
 

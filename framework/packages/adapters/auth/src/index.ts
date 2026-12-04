@@ -12,7 +12,7 @@ export interface DexAuthConfig {
 	database?: unknown
 	emailAndPassword?: { enabled?: boolean }
 	plugins?: unknown[]
-	provider?: DexAuthProvider
+	provider?: DexAuthProvider | string
 }
 
 export interface DexAuthAdapter {
@@ -29,6 +29,11 @@ function normalizeBasePath(basePath?: string): string {
 	}
 	if (normalized.length > 1 && normalized.endsWith('/')) {
 		normalized = normalized.slice(0, -1)
+	}
+	if (normalized === '/') {
+		throw new Error(
+			"Invalid auth basePath '/': root basePath is not supported; use a subpath such as '/api/auth'."
+		)
 	}
 	return normalized
 }
@@ -89,8 +94,13 @@ function buildElysiaAuthPlugin(
 	return new Elysia({ name: '@dex/adapter-auth' })
 		.mount(basePath, (req: Request) => handler(req))
 		.derive({ as: 'global' }, async ({ request }) => {
-			const session = await getSession(request)
-			return { session }
+			try {
+				const session = await getSession(request)
+				return { session }
+			} catch (err) {
+				console.error('[@dex/adapter-auth] Failed to resolve session:', err)
+				return { session: null }
+			}
 		})
 		.macro({
 			requireAuth(enabled: boolean) {
@@ -119,11 +129,13 @@ function buildElysiaAuthPlugin(
  */
 export function createAuthAdapter(cfg?: DexAuthConfig): DexAuthAdapter {
 	const basePath = normalizeBasePath(cfg?.basePath)
+	const customProvider =
+		cfg?.provider && typeof cfg.provider === 'object' ? cfg.provider : undefined
 	let authInstance: unknown | undefined
 
 	const getAuth = async (): Promise<any> => {
-		if (cfg?.provider) {
-			return cfg.provider
+		if (customProvider) {
+			return customProvider
 		}
 		if (authInstance) {
 			return authInstance
@@ -152,16 +164,16 @@ export function createAuthAdapter(cfg?: DexAuthConfig): DexAuthAdapter {
 	}
 
 	const handler = async (req: Request): Promise<Response> => {
-		if (cfg?.provider) {
-			return await cfg.provider.handler(req)
+		if (customProvider) {
+			return await customProvider.handler(req)
 		}
 		const auth = await getAuth()
 		return await auth.handler(withRestoredBasePath(req, basePath))
 	}
 
 	const getSession = async (req: Request): Promise<unknown | null> => {
-		if (cfg?.provider) {
-			return await cfg.provider.getSession(req)
+		if (customProvider) {
+			return await customProvider.getSession(req)
 		}
 		const auth = await getAuth()
 		return (await auth.api.getSession({ headers: req.headers })) ?? null

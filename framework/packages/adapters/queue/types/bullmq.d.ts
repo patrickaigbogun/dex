@@ -8,10 +8,12 @@ export interface BullMQConnectionOptions {
     tls?: Record<string, unknown>;
 }
 export interface BullMQDriverConfig {
-    url?: string;
+    url?: string | (() => string | undefined);
     connection?: BullMQConnectionOptions;
     defaultJobOptions?: QueueJobOptions;
 }
+export declare function parseRedisUrl(rawUrl: string): BullMQConnectionOptions;
+export declare function resolveBullMQConnection(cfg?: Pick<BullMQDriverConfig, "url" | "connection">): BullMQConnectionOptions;
 /**
  * Creates a BullMQ-backed DexQueueDriver.
  * Lazily imports 'bullmq' and resolves REDIS_URL on first queue operation.

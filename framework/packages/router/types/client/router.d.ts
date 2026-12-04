@@ -24,6 +24,7 @@ export declare function findMatchingRoute(routes: Route[], pathname: string): {
     route: Route;
     params: Params;
 } | null;
+export declare function isSafeMetaUrl(val?: string): boolean;
 /**
  * Apply route or dynamic head metadata to `document.title` and `<meta>` tags.
  */

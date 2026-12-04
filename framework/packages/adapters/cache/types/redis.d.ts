@@ -1,7 +1,7 @@
 import { type RedisOptions } from "bun";
 import type { DexCache } from "./types.ts";
 export interface RedisCacheConfig {
-    url?: string;
+    url?: string | (() => string | undefined);
     prefix?: string;
     options?: RedisOptions;
 }

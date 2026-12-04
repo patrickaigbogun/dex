@@ -13,7 +13,7 @@ export type MountAppOptions = {
     NotFound?: React.ComponentType<any> | any;
     subdomains?: Record<string, string>;
     rootId?: string;
-    /** Override automatic SSG hydration detection (defaults to `el.hasChildNodes()`). */
+    /** Override automatic SSG hydration detection (defaults to `el.children.length > 0`). */
     hydrate?: boolean;
 };
 /**

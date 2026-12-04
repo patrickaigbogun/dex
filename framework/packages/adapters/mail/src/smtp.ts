@@ -14,6 +14,8 @@ export interface SmtpMailConfig {
   tlsOptions?: TLSOptions;
   ehloHost?: string;
   authMethod?: "plain" | "login";
+  /** Timeout in milliseconds for connect, reply reads, and TLS handshakes (default 15_000). */
+  timeoutMs?: number;
 }
 
 interface SmtpReply {
@@ -23,6 +25,7 @@ interface SmtpReply {
 }
 
 interface SmtpSocketState {
+  activeSocket: Socket<SmtpSocketState> | null;
   buffer: string;
   pendingWaiters: Array<{
     resolve: (reply: SmtpReply) => void;
@@ -37,8 +40,14 @@ interface SmtpSocketState {
   } | null;
 }
 
+const DEFAULT_SMTP_TIMEOUT_MS = 15_000;
+
 function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function normalizeCrlf(raw: string): string {
+  return raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "\r\n");
 }
 
 function encodeSubject(subject: string): string {
@@ -51,9 +60,24 @@ function encodeSubject(subject: string): string {
 }
 
 export function extractEmailAddress(input: string): string {
-  const clean = sanitizeHeaderValue(input);
-  const match = clean.match(/<([^<>]+)>/);
-  return (match ? match[1] : clean).trim();
+  if (/[\r\n\x00-\x1F\x7F]/.test(input)) {
+    throw new Error("Invalid email address: control characters are not allowed");
+  }
+  const trimmed = input.trim();
+  let addr: string;
+  if (trimmed.includes("<") || trimmed.includes(">")) {
+    const match = trimmed.match(/^[^<>]*<([^<>]+)>$/);
+    if (!match) {
+      throw new Error("Invalid email address: malformed angle brackets");
+    }
+    addr = match[1]!.trim();
+  } else {
+    addr = trimmed;
+  }
+  if (!addr || /[<>\s\r\n\x00-\x1F\x7F]/.test(addr)) {
+    throw new Error("Invalid email address");
+  }
+  return addr;
 }
 
 export function normalizeRecipients(to: string | string[]): string[] {
@@ -62,11 +86,11 @@ export function normalizeRecipients(to: string | string[]): string[] {
 }
 
 /**
- * Normalizes line endings to CRLF and applies RFC 5321 dot-stuffing
- * so lines beginning with '.' are escaped as '..'.
+ * Normalizes line endings (including standalone CR) to CRLF and applies RFC 5321
+ * dot-stuffing so lines beginning with '.' are escaped as '..'.
  */
 export function dotStuffSmtpBody(raw: string): string {
-  const crlf = raw.replace(/\r?\n/g, "\r\n");
+  const crlf = normalizeCrlf(raw);
   return crlf
     .split("\r\n")
     .map((line) => (line.startsWith(".") ? `.${line}` : line))
@@ -125,23 +149,23 @@ export function buildSmtpMessage(
     lines.push("Content-Type: text/plain; charset=utf-8");
     lines.push("Content-Transfer-Encoding: 8bit");
     lines.push("");
-    lines.push((msg.text ?? "").replace(/\r?\n/g, "\r\n"));
+    lines.push(normalizeCrlf(msg.text ?? ""));
     lines.push(`--${boundary}`);
     lines.push("Content-Type: text/html; charset=utf-8");
     lines.push("Content-Transfer-Encoding: 8bit");
     lines.push("");
-    lines.push((msg.html ?? "").replace(/\r?\n/g, "\r\n"));
+    lines.push(normalizeCrlf(msg.html ?? ""));
     lines.push(`--${boundary}--`);
   } else if (hasHtml) {
     lines.push("Content-Type: text/html; charset=utf-8");
     lines.push("Content-Transfer-Encoding: 8bit");
     lines.push("");
-    lines.push((msg.html ?? "").replace(/\r?\n/g, "\r\n"));
+    lines.push(normalizeCrlf(msg.html ?? ""));
   } else {
     lines.push("Content-Type: text/plain; charset=utf-8");
     lines.push("Content-Transfer-Encoding: 8bit");
     lines.push("");
-    lines.push((msg.text ?? "").replace(/\r?\n/g, "\r\n"));
+    lines.push(normalizeCrlf(msg.text ?? ""));
   }
 
   return {
@@ -161,9 +185,9 @@ function parseCompletedReplies(state: SmtpSocketState): void {
     state.buffer = state.buffer.slice(idx + 2);
     collected.push(line);
 
-    // Final line of an SMTP reply has a space (or end-of-line) at index 3, not '-'
-    const match = line.match(/^(\d{3})([ -])(.*)$/);
-    if (match && match[2] === " ") {
+    // Final line of an SMTP reply has a space or end-of-line after the 3-digit code, not '-'
+    const match = line.match(/^(\d{3})(?:([ -])(.*))?$/);
+    if (match && match[2] !== "-") {
       const code = Number(match[1]);
       const reply: SmtpReply = {
         code,
@@ -198,15 +222,19 @@ function failWaiters(state: SmtpSocketState, err: Error): void {
   }
 }
 
-function createSocketHandler(): SocketHandler<SmtpSocketState> {
+function createSocketHandler(
+  allowInsecureTls: boolean,
+): SocketHandler<SmtpSocketState> {
   return {
     data(socket, chunk) {
       const state = socket.data;
+      if (state.activeSocket && socket !== state.activeSocket) return;
       state.buffer += Buffer.from(chunk).toString("utf8");
       parseCompletedReplies(state);
     },
     drain(socket) {
       const state = socket.data;
+      if (state.activeSocket && socket !== state.activeSocket) return;
       while (state.writeQueue.length > 0) {
         const next = state.writeQueue[0]!;
         const written = socket.write(next);
@@ -219,28 +247,40 @@ function createSocketHandler(): SocketHandler<SmtpSocketState> {
     },
     handshake(_socket, success, authError) {
       const state = _socket.data;
+      if (state.activeSocket && _socket !== state.activeSocket) return;
       if (!state.handshakeWaiter) return;
       const hw = state.handshakeWaiter;
       state.handshakeWaiter = null;
-      if (!success && authError) {
-        hw.reject(authError);
+      if (!success) {
+        if (allowInsecureTls) {
+          hw.resolve();
+        } else {
+          hw.reject(authError ?? new Error("TLS handshake failed"));
+        }
       } else {
         hw.resolve();
       }
     },
     error(socket, err) {
-      failWaiters(socket.data, err);
+      const state = socket.data;
+      if (state.activeSocket && socket !== state.activeSocket) return;
+      failWaiters(state, err);
     },
     close(socket, err) {
+      const state = socket.data;
+      if (state.activeSocket && socket !== state.activeSocket) return;
       failWaiters(
-        socket.data,
+        state,
         err ?? new Error("SMTP connection closed unexpectedly"),
       );
     },
   };
 }
 
-function readReply(state: SmtpSocketState): Promise<SmtpReply> {
+function readReply(
+  state: SmtpSocketState,
+  timeoutMs: number,
+): Promise<SmtpReply> {
   if (state.replyQueue.length > 0) {
     return Promise.resolve(state.replyQueue.shift()!);
   }
@@ -248,7 +288,25 @@ function readReply(state: SmtpSocketState): Promise<SmtpReply> {
     return Promise.reject(state.closedError);
   }
   return new Promise<SmtpReply>((resolve, reject) => {
-    state.pendingWaiters.push({ resolve, reject });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waiter = {
+      resolve: (reply: SmtpReply) => {
+        if (timer !== undefined) clearTimeout(timer);
+        resolve(reply);
+      },
+      reject: (err: Error) => {
+        if (timer !== undefined) clearTimeout(timer);
+        reject(err);
+      },
+    };
+    timer = setTimeout(() => {
+      const idx = state.pendingWaiters.indexOf(waiter);
+      if (idx !== -1) {
+        state.pendingWaiters.splice(idx, 1);
+      }
+      reject(new Error(`SMTP reply timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    state.pendingWaiters.push(waiter);
   });
 }
 
@@ -269,9 +327,10 @@ async function sendCommand(
   socket: Socket<SmtpSocketState>,
   command: string,
   expectedCodes: number[],
+  timeoutMs: number,
 ): Promise<SmtpReply> {
   writeRaw(socket, `${command}\r\n`);
-  const reply = await readReply(socket.data);
+  const reply = await readReply(socket.data, timeoutMs);
   if (!expectedCodes.includes(reply.code)) {
     throw new Error(
       `SMTP command "${command.split(" ")[0]}" failed with ${reply.code}: ${reply.raw}`,
@@ -326,6 +385,11 @@ export function createSmtpTransport(
         throw new Error(`Invalid SMTP port: ${String(rawPort)}`);
       }
 
+      const timeoutMs = cfg.timeoutMs ?? DEFAULT_SMTP_TIMEOUT_MS;
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw new Error(`Invalid SMTP timeoutMs: ${String(cfg.timeoutMs)}`);
+      }
+
       const user = cfg.user ?? Bun.env.SMTP_USER;
       const pass = cfg.pass ?? Bun.env.SMTP_PASS;
       const from = msg.from ?? cfg.from ?? Bun.env.MAIL_FROM;
@@ -336,13 +400,25 @@ export function createSmtpTransport(
       }
 
       const implicitTls = cfg.tls ?? port === 465;
-      const ehloHost = cfg.ehloHost ?? "localhost";
+      const ehloHost =
+        (cfg.ehloHost ?? "localhost")
+          .replace(/[\r\n].*$/s, "")
+          .replace(/\s+/g, "") || "localhost";
       const recipients = normalizeRecipients(msg.to);
       if (recipients.length === 0) {
         throw new Error("Mail message must specify at least one recipient");
       }
 
+      const fromAddress = extractEmailAddress(from);
+      const rcptAddresses = recipients.map(extractEmailAddress);
+      const allowInsecureTls = Boolean(
+        cfg.tlsOptions &&
+          typeof cfg.tlsOptions === "object" &&
+          cfg.tlsOptions.rejectUnauthorized === false,
+      );
+
       const state: SmtpSocketState = {
+        activeSocket: null,
         buffer: "",
         pendingWaiters: [],
         replyQueue: [],
@@ -350,23 +426,52 @@ export function createSmtpTransport(
         closedError: null,
         handshakeWaiter: null,
       };
-      const handler = createSocketHandler();
+      const handler = createSocketHandler(allowInsecureTls);
 
-      let socket = await Bun.connect<SmtpSocketState>({
-        hostname: host,
-        port,
-        data: state,
-        socket: handler,
-        ...(implicitTls ? { tls: cfg.tlsOptions ?? true } : {}),
-      });
+      let connectTimedOut = false;
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      let socket: Socket<SmtpSocketState>;
+      try {
+        socket = await new Promise<Socket<SmtpSocketState>>((resolve, reject) => {
+          connectTimer = setTimeout(() => {
+            connectTimedOut = true;
+            reject(new Error(`SMTP connect timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          Bun.connect<SmtpSocketState>({
+            hostname: host,
+            port,
+            data: state,
+            socket: handler,
+            ...(implicitTls ? { tls: cfg.tlsOptions ?? true } : {}),
+          }).then(
+            (s) => {
+              if (connectTimedOut) {
+                try {
+                  s.end();
+                } catch {
+                  // Ignore late close
+                }
+                return;
+              }
+              resolve(s);
+            },
+            (err) => {
+              if (!connectTimedOut) reject(err);
+            },
+          );
+        });
+      } finally {
+        if (connectTimer !== undefined) clearTimeout(connectTimer);
+      }
+      state.activeSocket = socket;
 
       try {
-        const greeting = await readReply(state);
+        const greeting = await readReply(state, timeoutMs);
         if (greeting.code !== 220) {
           throw new Error(`Unexpected SMTP greeting ${greeting.code}: ${greeting.raw}`);
         }
 
-        let ehlo = await sendCommand(socket, `EHLO ${ehloHost}`, [250]);
+        let ehlo = await sendCommand(socket, `EHLO ${ehloHost}`, [250], timeoutMs);
         let caps = parseCapabilities(ehlo);
 
         const shouldStartTls =
@@ -374,18 +479,39 @@ export function createSmtpTransport(
           (cfg.starttls === true || (cfg.starttls !== false && caps.starttls));
 
         if (shouldStartTls) {
-          await sendCommand(socket, "STARTTLS", [220]);
+          await sendCommand(socket, "STARTTLS", [220], timeoutMs);
+          let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
           const handshakePromise = new Promise<void>((resolve, reject) => {
-            state.handshakeWaiter = { resolve, reject };
+            handshakeTimer = setTimeout(() => {
+              state.handshakeWaiter = null;
+              reject(
+                new Error(`SMTP TLS handshake timed out after ${timeoutMs}ms`),
+              );
+            }, timeoutMs);
+            state.handshakeWaiter = {
+              resolve: () => {
+                if (handshakeTimer !== undefined) clearTimeout(handshakeTimer);
+                resolve();
+              },
+              reject: (err: Error) => {
+                if (handshakeTimer !== undefined) clearTimeout(handshakeTimer);
+                reject(err);
+              },
+            };
           });
-          const [, tlsSocket] = socket.upgradeTLS({
-            data: state,
-            tls: cfg.tlsOptions ?? true,
-            socket: handler,
-          });
-          socket = tlsSocket;
-          await handshakePromise;
-          ehlo = await sendCommand(socket, `EHLO ${ehloHost}`, [250]);
+          try {
+            const [, tlsSocket] = socket.upgradeTLS({
+              data: state,
+              tls: cfg.tlsOptions ?? true,
+              socket: handler,
+            });
+            state.activeSocket = tlsSocket;
+            socket = tlsSocket;
+            await handshakePromise;
+          } finally {
+            if (handshakeTimer !== undefined) clearTimeout(handshakeTimer);
+          }
+          ehlo = await sendCommand(socket, `EHLO ${ehloHost}`, [250], timeoutMs);
           caps = parseCapabilities(ehlo);
         }
 
@@ -395,44 +521,43 @@ export function createSmtpTransport(
             (!cfg.authMethod && !caps.authPlain && caps.authLogin);
 
           if (preferLogin) {
-            await sendCommand(socket, "AUTH LOGIN", [334]);
+            await sendCommand(socket, "AUTH LOGIN", [334], timeoutMs);
             await sendCommand(
               socket,
               Buffer.from(user, "utf8").toString("base64"),
               [334],
+              timeoutMs,
             );
             await sendCommand(
               socket,
               Buffer.from(pass, "utf8").toString("base64"),
               [235],
+              timeoutMs,
             );
           } else {
             const token = Buffer.from(`\0${user}\0${pass}`, "utf8").toString(
               "base64",
             );
-            await sendCommand(socket, `AUTH PLAIN ${token}`, [235]);
+            await sendCommand(socket, `AUTH PLAIN ${token}`, [235], timeoutMs);
           }
         }
 
-        await sendCommand(
-          socket,
-          `MAIL FROM:<${extractEmailAddress(from)}>`,
-          [250],
-        );
+        await sendCommand(socket, `MAIL FROM:<${fromAddress}>`, [250], timeoutMs);
 
-        for (const rcpt of recipients) {
+        for (const rcptAddress of rcptAddresses) {
           await sendCommand(
             socket,
-            `RCPT TO:<${extractEmailAddress(rcpt)}>`,
+            `RCPT TO:<${rcptAddress}>`,
             [250, 251],
+            timeoutMs,
           );
         }
 
-        await sendCommand(socket, "DATA", [354]);
+        await sendCommand(socket, "DATA", [354], timeoutMs);
         const built = buildSmtpMessage({ ...msg, from });
         const stuffed = dotStuffSmtpBody(built.raw);
         writeRaw(socket, `${stuffed}\r\n.\r\n`);
-        const dataReply = await readReply(state);
+        const dataReply = await readReply(state, timeoutMs);
         if (dataReply.code !== 250) {
           throw new Error(
             `SMTP DATA failed with ${dataReply.code}: ${dataReply.raw}`,
@@ -442,7 +567,7 @@ export function createSmtpTransport(
         // Best-effort QUIT; ignore teardown errors after message acceptance.
         try {
           writeRaw(socket, "QUIT\r\n");
-          await readReply(state);
+          await readReply(state, timeoutMs);
         } catch {
           // Ignore close after DATA acceptance
         }

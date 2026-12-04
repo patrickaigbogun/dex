@@ -9,6 +9,8 @@ import {
 	RouterErrorBoundary,
 	createStaticRouterState,
 	hasUnsafeScheme,
+	isSafeMetaUrl,
+	normalizePathname,
 	resolveLayoutName,
 	resolveMainDomainSubdomainRedirect,
 	resolveSubdomainMount,
@@ -149,6 +151,20 @@ describe('Subdomain routing helpers', () => {
 		withMockWindow({ protocol: 'http:', hostname: 'app.localhost', port: '' }, () => {
 			expect(resolveMainDomainSubdomainRedirect('/blog', '', '', { blog: '/blog' })).toBeNull()
 		})
+
+		withMockWindow({ protocol: 'https:', hostname: 'app.example.com', port: '' }, () => {
+			expect(
+				resolveMainDomainSubdomainRedirect('/admin/settings', '?tab=security', '#top', {
+					app: '/app',
+					admin: '/admin',
+				})
+			).toBe('https://admin.example.com/settings?tab=security#top')
+		})
+	})
+
+	it('normalizePathname strips multiple trailing slashes', () => {
+		expect(normalizePathname('/users///')).toBe('/users')
+		expect(normalizePathname('///')).toBe('/')
 	})
 })
 
@@ -206,8 +222,20 @@ describe('<Link> prop validation', () => {
 		expect(hasUnsafeScheme('\x01javascript:alert(1)')).toBe(true)
 		expect(hasUnsafeScheme('//evil.com')).toBe(true)
 		expect(hasUnsafeScheme('/\\evil.com')).toBe(true)
+		expect(hasUnsafeScheme('\\/evil.com')).toBe(true)
+		expect(hasUnsafeScheme('\\\\evil.com')).toBe(true)
+		expect(hasUnsafeScheme('\x00\\\\evil.com')).toBe(true)
+		expect(hasUnsafeScheme('\x01\\/evil.com')).toBe(true)
 		expect(hasUnsafeScheme('https://example.com')).toBe(false)
 		expect(hasUnsafeScheme('/safe/path')).toBe(false)
+
+		expect(isSafeMetaUrl('//evil.com')).toBe(false)
+		expect(isSafeMetaUrl('/\\evil.com')).toBe(false)
+		expect(isSafeMetaUrl('\\/evil.com')).toBe(false)
+		expect(isSafeMetaUrl('\\\\evil.com')).toBe(false)
+		expect(isSafeMetaUrl('\x00\\\\evil.com')).toBe(false)
+		expect(isSafeMetaUrl('\x01\\/evil.com')).toBe(false)
+		expect(isSafeMetaUrl('https://example.com/og.png')).toBe(true)
 	})
 })
 

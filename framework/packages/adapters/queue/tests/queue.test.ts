@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  parseRedisUrl,
+  resolveBullMQConnection,
+} from "../src/bullmq.ts";
+import {
   createBullMQDriver,
   createQueue,
   Queueable,
@@ -231,6 +235,35 @@ describe("@dex/adapter-queue", () => {
       ).rejects.toThrow(/Run 'dex construct'/);
 
       await expect(queue.close()).resolves.toBeUndefined();
+    });
+
+    test("supports url getter function and strips IPv6 brackets in parseRedisUrl", () => {
+      const ipv6Conn = parseRedisUrl("redis://user:pass@[::1]:6379/2");
+      expect(ipv6Conn).toEqual({
+        host: "::1",
+        port: 6379,
+        username: "user",
+        password: "pass",
+        db: 2,
+      });
+
+      const redissIpv6 = parseRedisUrl("rediss://[::1]:6380");
+      expect(redissIpv6).toEqual({
+        host: "::1",
+        port: 6380,
+        tls: {},
+      });
+
+      let dynamicUrl: string | undefined;
+      const cfg = { url: () => dynamicUrl };
+      const q = createQueue({ driver: "bullmq", ...cfg });
+      expect(q).toBeInstanceOf(Queueable);
+
+      dynamicUrl = "redis://[::1]:6379";
+      expect(resolveBullMQConnection(cfg)).toEqual({
+        host: "::1",
+        port: 6379,
+      });
     });
   });
 });

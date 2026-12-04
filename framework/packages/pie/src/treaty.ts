@@ -12,14 +12,25 @@ export type PieTreatyOptions = Omit<Treaty.Config, 'fetcher'> & {
 }
 
 async function mergeHeaders(
-	base: HeadersInit | undefined,
-	extra: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>) | undefined
+	globalHeaders: PieTreatyOptions['pieHeaders'],
+	requestHeaders: HeadersInit | undefined
 ): Promise<HeadersInit | undefined> {
-	if (!extra) return base
-	const resolved = typeof extra === 'function' ? await extra() : extra
-	const h = new Headers(base)
+	if (!globalHeaders) return requestHeaders
+	const resolved = typeof globalHeaders === 'function' ? await globalHeaders() : globalHeaders
+	const h = new Headers()
 	for (const [k, v] of Object.entries(resolved)) {
 		if (v !== undefined && v !== null) h.set(k, v)
+	}
+	if (requestHeaders) {
+		if (requestHeaders instanceof Headers || Array.isArray(requestHeaders)) {
+			new Headers(requestHeaders).forEach((v, k) => {
+				h.set(k, v)
+			})
+		} else {
+			for (const [k, v] of Object.entries(requestHeaders)) {
+				if (v !== undefined && v !== null) h.set(k, String(v))
+			}
+		}
 	}
 	return h
 }
@@ -36,17 +47,18 @@ export function treatyPie<App extends Elysia<any, any, any, any, any, any, any>>
 
 	const { pieHeaders, pieFetch, retry: retryInput, ...treatyConfig } = opts
 	const retry = normalizeRetryOptions(retryInput)
+	const retries = Math.max(0, Number.isFinite(retry.retries) ? Math.floor(retry.retries) : 0)
 	const baseFetch = pieFetch ?? (globalThis.fetch as unknown as (input: any, init?: any) => Promise<Response>)
 
 	const fetcher = (async (input: any, init?: any) => {
 		let lastError: unknown | null = null
 		let lastResponse: Response | null = null
 
-		for (let attempt = 1; attempt <= retry.retries + 1; attempt++) {
+		for (let attempt = 1; attempt <= retries + 1; attempt++) {
 			lastError = null
 			lastResponse = null
 
-			const headers = await mergeHeaders(init?.headers, pieHeaders)
+			const headers = await mergeHeaders(pieHeaders, init?.headers)
 			const mergedInit: RequestInit = {
 				...(init ?? {}),
 				headers,
@@ -57,15 +69,26 @@ export function treatyPie<App extends Elysia<any, any, any, any, any, any, any>>
 				const res = await baseFetch(input, mergedInit)
 				lastResponse = res
 
-				const shouldRetry = shouldRetryAttempt(retry, { attempt, method, response: res, error: null })
+				const shouldRetry = shouldRetryAttempt(retry, {
+					attempt,
+					method,
+					response: res,
+					error: null,
+					signal: mergedInit.signal,
+				})
 				if (!shouldRetry) return res
 			} catch (err) {
 				lastError = err
-				if (!shouldRetryAttempt(retry, { attempt, method, response: null, error: err })) throw err
+				if (!shouldRetryAttempt(retry, { attempt, method, response: null, error: err, signal: mergedInit.signal })) {
+					throw err
+				}
 			}
 
-			if (attempt <= retry.retries) {
+			if (attempt <= retries) {
 				await sleep(computeDelayMs(retry, attempt))
+				if (mergedInit.signal?.aborted) {
+					break
+				}
 			}
 		}
 

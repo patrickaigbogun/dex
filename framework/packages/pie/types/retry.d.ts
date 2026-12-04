@@ -11,4 +11,5 @@ export declare function shouldRetryAttempt(retry: NormalizedRetryOptions, ctx: {
     method: string;
     response: Response | null;
     error: unknown | null;
+    signal?: AbortSignal | null;
 }): boolean;

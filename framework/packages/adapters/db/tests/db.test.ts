@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import type { SQL } from 'bun'
+import { Database } from 'bun:sqlite'
 import { createDbAdapter, createDrizzleConfig, resolveDbUrl } from '../src/index.ts'
 
 describe('@dex/adapter-db', () => {
@@ -30,15 +30,16 @@ describe('@dex/adapter-db', () => {
 		await adapter.close()
 	})
 
-	it('supports sqlite://:memory: ping, SQL queries, and close', async () => {
+	it('supports sqlite://:memory: ping, bun:sqlite Database queries, and close', async () => {
 		const adapter = createDbAdapter({ url: 'sqlite://:memory:' })
 		expect(adapter.driver).toBe('sqlite')
 		expect(await adapter.ping()).toBe(true)
 
-		const sql = adapter.getClient() as SQL
-		await sql`CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)`
-		await sql`INSERT INTO items (name) VALUES (${'alpha'})`
-		const rows = await sql`SELECT id, name FROM items`
+		const db = adapter.getClient() as Database
+		expect(db).toBeInstanceOf(Database)
+		db.run('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)')
+		db.run('INSERT INTO items (name) VALUES (?)', ['alpha'])
+		const rows = db.query('SELECT id, name FROM items').all()
 		expect(rows).toHaveLength(1)
 		expect(rows[0]).toEqual({ id: 1, name: 'alpha' })
 
@@ -119,5 +120,31 @@ describe('@dex/adapter-db', () => {
 			dialect: 'mysql',
 			dbCredentials: { url: 'mysql://localhost:3306/app' },
 		})
+
+		const sqliteConfig = createDrizzleConfig({
+			url: 'sqlite://./data/app.db',
+			schema: './src/db/custom-schema.ts',
+		})
+		expect(sqliteConfig).toEqual({
+			schema: './src/db/custom-schema.ts',
+			out: './drizzle',
+			dialect: 'sqlite',
+			dbCredentials: { url: './data/app.db' },
+		})
+	})
+
+	it('returns false from ping() for opaque custom providers lacking ping/query', async () => {
+		const adapter = createDbAdapter({ driver: 'postgres', provider: {} })
+		expect(await adapter.ping()).toBe(false)
+	})
+
+	it('accepts string schema path in createDbAdapter without crashing', async () => {
+		const adapter = createDbAdapter({
+			url: 'sqlite://:memory:',
+			schema: './src/db/schema.ts',
+		})
+		expect(await adapter.ping()).toBe(true)
+		await expect(adapter.getDrizzle()).rejects.toThrow("Run 'dex construct'")
+		await adapter.close()
 	})
 })

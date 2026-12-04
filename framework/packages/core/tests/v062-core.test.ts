@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Elysia } from 'elysia'
 import {
+	createProdServer,
 	defineConfig,
 	defineServerConfig,
 	dexMacros,
@@ -77,7 +78,12 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 			defineConfig({
 				server: defineServerConfig({
 					compression: { threshold: 2048 },
-					csrf: { secret: 'test-secret', ignorePaths: ['/api/webhook'] },
+					csrf: {
+						secret: 'test-secret',
+						cookieName: 'custom_csrf',
+						headerName: 'x-custom-csrf',
+						ignorePaths: ['/api/webhook'],
+					},
 				}),
 			})
 		)
@@ -85,7 +91,60 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 		expect(cfg.server?.compression).toEqual({ threshold: 2048 })
 		expect(cfg.server?.csrf).toEqual({
 			secret: 'test-secret',
+			cookieName: 'custom_csrf',
+			headerName: 'x-custom-csrf',
 			ignorePaths: ['/api/webhook'],
 		})
+	})
+
+	it('dexMacros does NOT set Cache-Control: public on 4xx/5xx error responses or invalid maxAge/swr', async () => {
+		const app = new Elysia()
+			.use(dexMacros())
+			.get('/not-found', ({ set }) => {
+				set.status = 404
+				return { error: 'not found' }
+			}, { cache: 60 })
+			.get('/symbolic-err', ({ set }) => {
+				set.status = 'Internal Server Error'
+				return { error: 'boom' }
+			}, { cache: { maxAge: 60, swr: 120 } })
+			.get('/response-500', () => new Response('fail', { status: 500 }), { cache: 60 })
+			.get('/throws', () => {
+				throw new Error('crash')
+			}, { cache: 60 })
+			.get('/invalid-neg', () => 'ok', { cache: -10 })
+			.get('/invalid-swr', () => 'ok', { cache: { maxAge: 60, swr: Number.NaN } })
+
+		for (const [pathname, expectedStatus] of [
+			['/not-found', 404],
+			['/symbolic-err', 500],
+			['/response-500', 500],
+			['/throws', 500],
+		] as const) {
+			const res = await app.handle(new Request(`http://localhost${pathname}`))
+			expect(res.status).toBe(expectedStatus)
+			expect(res.headers.get('cache-control') ?? '').not.toContain('public')
+		}
+
+		const negRes = await app.handle(new Request('http://localhost/invalid-neg'))
+		expect(negRes.status).toBe(200)
+		expect(negRes.headers.get('cache-control')).toBeNull()
+
+		const nanRes = await app.handle(new Request('http://localhost/invalid-swr'))
+		expect(nanRes.status).toBe(200)
+		expect(nanRes.headers.get('cache-control')).toBeNull()
+	})
+
+	it('resolves export const api in createProdServer', async () => {
+		const app = await createProdServer({
+			config: defineConfig({ server: defineServerConfig({ compression: false }) }),
+			apiModule: {
+				api: () => new Elysia().get('/ping', () => ({ pong: true })),
+			},
+		})
+
+		const res = await app.handle(new Request('http://localhost/api/ping'))
+		expect(res.status).toBe(200)
+		expect(await res.json()).toEqual({ pong: true })
 	})
 })

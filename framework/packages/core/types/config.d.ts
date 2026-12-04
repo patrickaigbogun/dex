@@ -21,6 +21,8 @@ export type DexServerConfig = {
     };
     csrf?: boolean | {
         secret?: string;
+        cookieName?: string;
+        headerName?: string;
         ignorePaths?: string[];
     };
 };

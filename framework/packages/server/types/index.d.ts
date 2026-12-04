@@ -34,7 +34,7 @@ export declare function dexAssetsRoute(opts: {
                 query: unknown;
                 headers: unknown;
                 response: {
-                    200: Bun.BunFile | "Bad asset path";
+                    200: Bun.BunFile | "Bad asset path" | "Not Found";
                     422: {
                         type: "validation";
                         on: string;
@@ -128,6 +128,7 @@ export declare function dexSpaFallback(opts: {
     fonts?: DexFontsConfig;
     trustProxy?: boolean;
     allowedHosts?: string[];
+    injectDevConsole?: boolean;
     resolveHead?: (ctx: {
         pathname: string;
         url: URL;
@@ -171,7 +172,7 @@ export declare function dexSpaFallback(opts: {
             query: unknown;
             headers: unknown;
             response: {
-                200: Response | Bun.BunFile | "Bad Path" | "Forbidden" | "Method Not Allowed" | "Not Found";
+                200: Response | "Forbidden" | Bun.BunFile | "Bad Path" | "Not Found" | "Method Not Allowed";
                 422: {
                     type: "validation";
                     on: string;

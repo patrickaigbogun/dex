@@ -87,7 +87,14 @@ export function createBrowserStorage(
       value: T,
       opts?: BrowserStorageSetOptions,
     ): void {
+      if (opts?.ttlMs !== undefined && !Number.isFinite(opts.ttlMs)) {
+        throw new Error(`Invalid ttlMs: ${String(opts.ttlMs)}`);
+      }
       const store = getStore();
+      if (value === undefined) {
+        store.removeItem(fullKey(key));
+        return;
+      }
       const entry: StoredEntry<T> = { v: value };
       if (opts?.ttlMs !== undefined) {
         entry.exp = Date.now() + opts.ttlMs;

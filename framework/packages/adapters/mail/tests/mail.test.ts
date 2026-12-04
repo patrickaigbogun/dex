@@ -3,6 +3,7 @@ import {
   buildSmtpMessage,
   createMailer,
   dotStuffSmtpBody,
+  extractEmailAddress,
   type DexMailMessage,
   type DexMailProvider,
 } from "../src/index.ts";
@@ -297,6 +298,146 @@ describe("@dex/adapter-mail", () => {
         expect(transcript[4]).toBe("DATA");
         expect(receivedData).toContain("Subject: SMTP Test");
         expect(receivedData).toContain("\r\n..Dot");
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("parses bare 250\\r\\n and 221\\r\\n replies without trailing space", async () => {
+      let inDataMode = false;
+      let dataBuf = "";
+
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.write("220\r\n");
+          },
+          data(socket, chunk) {
+            const text = Buffer.from(chunk).toString("utf8");
+            if (inDataMode) {
+              dataBuf += text;
+              const endMarker = dataBuf.indexOf("\r\n.\r\n");
+              if (endMarker !== -1) {
+                const rest = dataBuf.slice(endMarker + 5);
+                inDataMode = false;
+                dataBuf = "";
+                socket.write("250\r\n");
+                if (rest.startsWith("QUIT")) {
+                  socket.write("221\r\n");
+                  socket.end();
+                }
+              }
+              return;
+            }
+
+            for (const line of text.split("\r\n").filter(Boolean)) {
+              if (line.startsWith("EHLO ") || line.startsWith("MAIL FROM:") || line.startsWith("RCPT TO:")) {
+                socket.write("250\r\n");
+              } else if (line === "DATA") {
+                inDataMode = true;
+                socket.write("354\r\n");
+              } else if (line === "QUIT") {
+                socket.write("221\r\n");
+                socket.end();
+              }
+            }
+          },
+        },
+      });
+
+      try {
+        const mailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          from: "noreply@dex.test",
+          starttls: false,
+        });
+
+        const res = await mailer.send({
+          to: "alice@dex.test",
+          subject: "Bare reply test",
+          text: "Works with bare codes",
+        });
+
+        expect(res.id).toMatch(/^<.+@dex\.test>$/);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("normalizes standalone CR before dot-stuffing to prevent SMTP smuggling", () => {
+      const stuffed = dotStuffSmtpBody("hello\r.\rworld\r.hidden");
+      expect(stuffed).toBe("hello\r\n..\r\nworld\r\n..hidden");
+
+      const built = buildSmtpMessage({
+        from: "noreply@dex.test",
+        to: "alice@dex.test",
+        subject: "Smuggling test",
+        text: "body\r.\rQUIT",
+      });
+      expect(dotStuffSmtpBody(built.raw)).toContain("body\r\n..\r\nQUIT");
+    });
+
+    test("rejects angle-bracket and control-character email injection", async () => {
+      expect(() =>
+        extractEmailAddress("evil@a.com>\r\nRCPT TO:<victim@b.com>"),
+      ).toThrow();
+      expect(() =>
+        extractEmailAddress("evil@a.com> <victim@b.com>"),
+      ).toThrow();
+      expect(() => extractEmailAddress("Alice <a b@dex.test>")).toThrow();
+      expect(() => extractEmailAddress("a@dex.test>")).toThrow();
+      expect(() => extractEmailAddress("<a@dex.test")).toThrow();
+      expect(extractEmailAddress("Alice <alice@dex.test>")).toBe(
+        "alice@dex.test",
+      );
+
+      const mailer = createMailer({
+        transport: "smtp",
+        host: "127.0.0.1",
+        port: 2525,
+        from: "noreply@dex.test",
+      });
+      await expect(
+        mailer.send({
+          to: "victim@dex.test> <evil@attacker.test>",
+          subject: "Injection",
+          text: "Blocked",
+        }),
+      ).rejects.toThrow(/Invalid email address/i);
+    });
+
+    test("enforces timeoutMs when SMTP server stalls", async () => {
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open() {
+            // Intentionally send no greeting to simulate stalled server
+          },
+          data() {},
+        },
+      });
+
+      try {
+        const mailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          from: "noreply@dex.test",
+          timeoutMs: 50,
+        });
+
+        await expect(
+          mailer.send({
+            to: "alice@dex.test",
+            subject: "Timeout",
+            text: "Should time out",
+          }),
+        ).rejects.toThrow(/timed out/i);
       } finally {
         server.stop(true);
       }

@@ -1,7 +1,52 @@
-import { Elysia } from 'elysia'
+import { Elysia, StatusMap } from 'elysia'
 
 export interface DexCompressionOptions {
 	threshold?: number
+}
+
+function resolveStatusCode(rawStatus: unknown, fallback = 200): number {
+	if (typeof rawStatus === 'number' && Number.isFinite(rawStatus)) {
+		return rawStatus
+	}
+	if (typeof rawStatus === 'string') {
+		const mapped = (StatusMap as Record<string, number>)[rawStatus]
+		if (typeof mapped === 'number') {
+			return mapped
+		}
+		const parsed = Number(rawStatus)
+		if (Number.isFinite(parsed) && parsed > 0) {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+function isCompressibleContentType(contentType: string): boolean {
+	const mime = contentType.split(';', 1)[0]!.trim().toLowerCase()
+	if (!mime || mime === 'text/event-stream') return false
+	if (mime.startsWith('text/')) return true
+	if (
+		mime === 'application/json' ||
+		mime === 'application/javascript' ||
+		mime === 'application/xml' ||
+		mime === 'image/svg+xml'
+	) {
+		return true
+	}
+	return mime.endsWith('+json') || mime.endsWith('+xml')
+}
+
+function getHeaderCaseInsensitive(
+	headersObj: Record<string, unknown>,
+	targetLower: string
+): string | undefined {
+	for (const [k, v] of Object.entries(headersObj)) {
+		if (k.toLowerCase() === targetLower && v !== undefined && v !== null) {
+			const str = String(v)
+			if (str.length > 0) return str
+		}
+	}
+	return undefined
 }
 
 function isPlainJsonObject(value: unknown): value is Record<string, unknown> | unknown[] {
@@ -42,37 +87,71 @@ function acceptsEncoding(acceptEncoding: string, target: string): boolean {
 	return false
 }
 
+function selectEncoding(acceptEncoding: string): 'zstd' | 'gzip' | null {
+	if (acceptsEncoding(acceptEncoding, 'zstd') && typeof Bun.zstdCompressSync === 'function') {
+		return 'zstd'
+	}
+	if (acceptsEncoding(acceptEncoding, 'gzip')) {
+		return 'gzip'
+	}
+	return null
+}
+
+function compressBytes(rawBytes: Uint8Array<ArrayBuffer>, encoding: 'zstd' | 'gzip'): Uint8Array<ArrayBuffer> {
+	const compressed = encoding === 'zstd' ? Bun.zstdCompressSync(rawBytes) : Bun.gzipSync(rawBytes)
+	return new Uint8Array(compressed)
+}
+
+function appendVaryToken(headers: Headers, value: string): void {
+	const existing = headers.get('vary')
+	if (!existing) {
+		headers.set('vary', value)
+		return
+	}
+	const existingTokens = existing.split(',').map((v) => v.trim().toLowerCase())
+	const additions = value
+		.split(',')
+		.map((v) => v.trim())
+		.filter((v) => v && !existingTokens.includes(v.toLowerCase()))
+	if (additions.length > 0) {
+		headers.set('vary', `${existing}, ${additions.join(', ')}`)
+	}
+}
+
 function buildResponseHeaders(
 	setHeaders: Record<string, unknown>,
 	defaultContentType: string,
-	encoding: 'zstd' | 'gzip'
+	encoding: 'zstd' | 'gzip',
+	baseHeaders?: Headers
 ): Headers {
-	const headers = new Headers()
+	const headers = baseHeaders ? new Headers(baseHeaders) : new Headers()
+	headers.delete('content-length')
+
 	for (const [key, value] of Object.entries(setHeaders)) {
 		if (value === undefined || value === null) continue
-		if (key.toLowerCase() === 'content-length') continue
+		const lower = key.toLowerCase()
+		if (lower === 'content-length' || lower === 'set-cookie') continue
+		if (lower === 'vary') {
+			const val = Array.isArray(value) ? value.join(', ') : String(value)
+			appendVaryToken(headers, val)
+			continue
+		}
 		if (Array.isArray(value)) {
 			for (const item of value) {
 				if (item !== undefined && item !== null) {
 					headers.append(key, String(item))
 				}
 			}
-		} else {
+		} else if (!headers.has(key)) {
 			headers.set(key, String(value))
 		}
 	}
 
-	if (!headers.has('content-type')) {
+	if (!headers.has('content-type') && defaultContentType) {
 		headers.set('content-type', defaultContentType)
 	}
 	headers.set('content-encoding', encoding)
-
-	const existingVary = headers.get('vary')
-	if (!existingVary) {
-		headers.set('vary', 'Accept-Encoding')
-	} else if (!existingVary.toLowerCase().split(',').some((v) => v.trim() === 'accept-encoding')) {
-		headers.set('vary', `${existingVary}, Accept-Encoding`)
-	}
+	appendVaryToken(headers, 'Accept-Encoding')
 
 	return headers
 }
@@ -88,22 +167,57 @@ export function dexCompression(opts?: DexCompressionOptions) {
 
 	return new Elysia({ name: 'dex-compression' }).onAfterHandle(
 		{ as: 'global' },
-		({ request, response, responseValue, set }) => {
+		async ({ request, response, responseValue, set }) => {
 			if (request.method === 'HEAD') return
 
 			const payload = responseValue !== undefined ? responseValue : response
 			if (payload === undefined || payload === null) return
-			if (payload instanceof Response) return
 
-			const status = typeof set.status === 'number' ? set.status : 200
-			if (status === 204 || status === 304 || status < 200) return
+			const encoding = selectEncoding(request.headers.get('accept-encoding') ?? '')
+			if (!encoding) return
 
 			const setHeaders = (set.headers ?? {}) as Record<string, unknown>
-			for (const [k, v] of Object.entries(setHeaders)) {
-				if (k.toLowerCase() === 'content-encoding' && v) {
-					return
-				}
+			if (getHeaderCaseInsensitive(setHeaders, 'content-encoding')) {
+				return
 			}
+
+			if (payload instanceof Response) {
+				const status = payload.status
+				if (status === 204 || status === 304 || status < 200) return
+				if (payload.headers.get('content-encoding')) return
+
+				const contentType =
+					payload.headers.get('content-type') ??
+					getHeaderCaseInsensitive(setHeaders, 'content-type') ??
+					''
+				if (!isCompressibleContentType(contentType)) return
+
+				const contentLengthHeader = payload.headers.get('content-length')
+				if (contentLengthHeader !== null) {
+					const parsedLength = Number(contentLengthHeader)
+					if (Number.isFinite(parsedLength) && parsedLength < threshold) return
+				}
+
+				const rawBytes = new Uint8Array(await payload.arrayBuffer())
+				if (rawBytes.byteLength < threshold) {
+					return new Response(rawBytes, {
+						status: payload.status,
+						statusText: payload.statusText,
+						headers: payload.headers,
+					})
+				}
+
+				const compressed = compressBytes(rawBytes, encoding)
+				const headers = buildResponseHeaders(setHeaders, contentType, encoding, payload.headers)
+				return new Response(compressed, {
+					status: payload.status,
+					statusText: payload.statusText,
+					headers,
+				})
+			}
+
+			const status = resolveStatusCode(set.status, 200)
+			if (status === 204 || status === 304 || status < 200) return
 
 			let rawBytes: Uint8Array<ArrayBuffer> | null = null
 			let defaultContentType = 'text/plain; charset=utf-8'
@@ -121,18 +235,9 @@ export function dexCompression(opts?: DexCompressionOptions) {
 
 			if (rawBytes.byteLength < threshold) return
 
-			const acceptEncoding = request.headers.get('accept-encoding') ?? ''
-			if (acceptsEncoding(acceptEncoding, 'zstd') && typeof Bun.zstdCompressSync === 'function') {
-				const compressed = Bun.zstdCompressSync(rawBytes)
-				const headers = buildResponseHeaders(setHeaders, defaultContentType, 'zstd')
-				return new Response(new Uint8Array(compressed), { status, headers })
-			}
-
-			if (acceptsEncoding(acceptEncoding, 'gzip')) {
-				const compressed = Bun.gzipSync(rawBytes)
-				const headers = buildResponseHeaders(setHeaders, defaultContentType, 'gzip')
-				return new Response(new Uint8Array(compressed), { status, headers })
-			}
+			const compressed = compressBytes(rawBytes, encoding)
+			const headers = buildResponseHeaders(setHeaders, defaultContentType, encoding)
+			return new Response(compressed, { status, headers })
 		}
 	)
 }

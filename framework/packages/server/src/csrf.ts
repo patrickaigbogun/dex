@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { Elysia } from 'elysia'
 
 export interface DexCsrfOptions {
@@ -11,7 +12,10 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 function matchesIgnorePath(pathname: string, ignorePaths: string[]): boolean {
-	if (pathname === '/__dev' || pathname.startsWith('/__dev/')) {
+	if (
+		process.env.NODE_ENV !== 'production' &&
+		(pathname === '/__dev' || pathname.startsWith('/__dev/'))
+	) {
 		return true
 	}
 	for (const pattern of ignorePaths) {
@@ -23,6 +27,22 @@ function matchesIgnorePath(pathname: string, ignorePaths: string[]): boolean {
 		}
 	}
 	return false
+}
+
+function tokensEqual(a: string, b: string): boolean {
+	const bufA = Buffer.from(a, 'utf8')
+	const bufB = Buffer.from(b, 'utf8')
+	if (bufA.length !== bufB.length) return false
+	return timingSafeEqual(bufA, bufB)
+}
+
+function isHttpsRequest(request: Request): boolean {
+	if (request.url.startsWith('https://')) return true
+	const forwardedProto = (request.headers.get('x-forwarded-proto') ?? '')
+		.split(',')[0]!
+		.trim()
+		.toLowerCase()
+	return forwardedProto === 'https'
 }
 
 function appendSetCookie(
@@ -65,13 +85,14 @@ export function dexCsrf(opts?: DexCsrfOptions) {
 		const cookieToken = cookies.get(cookieName)
 
 		if (SAFE_METHODS.has(method)) {
-			if (!cookieToken) {
+			if (!cookieToken || !verifyCsrfToken(cookieToken, secret)) {
 				const token = secret !== undefined ? Bun.CSRF.generate(secret) : Bun.CSRF.generate()
+				const secureAttr = isHttpsRequest(request) ? '; Secure' : ''
 				appendSetCookie(
 					set.headers as Record<string, string | number | undefined> & {
 						'set-cookie'?: string | string[]
 					},
-					`${cookieName}=${token}; Path=/; SameSite=Lax`
+					`${cookieName}=${token}; Path=/; SameSite=Lax${secureAttr}`
 				)
 			}
 			return
@@ -87,8 +108,12 @@ export function dexCsrf(opts?: DexCsrfOptions) {
 		}
 
 		const headerToken = request.headers.get(headerName)
-		const candidate = headerToken !== null ? headerToken : cookieToken
-		if (!verifyCsrfToken(candidate, secret)) {
+		if (
+			!headerToken ||
+			!cookieToken ||
+			!tokensEqual(headerToken, cookieToken) ||
+			!verifyCsrfToken(headerToken, secret)
+		) {
 			set.status = 403
 			return 'Invalid CSRF token'
 		}

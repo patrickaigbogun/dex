@@ -101,7 +101,8 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 		}
 	}
 	if (apiMod) {
-		const apiRoutes = apiMod?.apiRoutes ?? apiMod?.default ?? (typeof apiMod === 'function' ? apiMod : undefined)
+		const apiRoutes =
+			apiMod?.apiRoutes ?? apiMod?.api ?? apiMod?.default ?? (typeof apiMod === 'function' ? apiMod : undefined)
 		const apiPrefix = config.apiPrefix ?? config.api?.prefix ?? '/api'
 		if (typeof apiRoutes === 'function') {
 			app = app.group(apiPrefix, (api: any) => api.use(apiRoutes()))

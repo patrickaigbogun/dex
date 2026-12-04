@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test'
+import { Elysia } from 'elysia'
 import { createPie } from '../src/client'
 import { generateApi } from '../src/generator'
-import { generatePieFromElysia } from '../src/index'
+import { generatePieFromElysia, treatyPie } from '../src/index'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -285,6 +286,123 @@ describe('Pie Route Tree Proxy & Client', () => {
 
 		expect(capturedHeaders?.get('authorization')).toBeNull()
 		expect(capturedHeaders?.get('x-one-off')).toBe('1')
+
+		for (const evilBaseUrl of ['\\\\evil.com', '/\\evil.com', '\\/evil.com', '\x00//evil.com']) {
+			capturedHeaders = undefined
+			await api.voice.session.get({
+				baseUrl: evilBaseUrl,
+				headers: { 'X-One-Off': '1' },
+			})
+			const seen = capturedHeaders as Headers | undefined
+			expect(seen?.get('authorization')).toBeNull()
+			expect(seen?.get('x-one-off')).toBe('1')
+		}
+	})
+
+	it('does NOT retry caller-aborted requests and clamps negative/NaN retries', async () => {
+		let attempts = 0
+		const controller = new AbortController()
+		const mockFetch = async () => {
+			attempts++
+			controller.abort()
+			const err = new Error('The operation was aborted')
+			err.name = 'AbortError'
+			throw err
+		}
+
+		type MockApi = {
+			items: {
+				get: (opts?: any) => Promise<any>
+			}
+		}
+
+		const api = createPie<MockApi>({
+			baseUrl: 'https://api.concord.chat',
+			fetch: mockFetch,
+			retry: {
+				retries: 3,
+				minDelayMs: 5,
+				maxDelayMs: 10,
+			},
+		})
+
+		const abortedRes = await api.items.get({ signal: controller.signal })
+		expect(attempts).toBe(1)
+		expect(abortedRes.ok).toBe(false)
+		expect((abortedRes.error as Error).name).toBe('AbortError')
+
+		// Negative and NaN retries still execute exactly 1 attempt without null dereference
+		for (const badRetries of [-5, Number.NaN]) {
+			let count = 0
+			const safeApi = createPie<MockApi>({
+				baseUrl: 'https://api.concord.chat',
+				fetch: async () => {
+					count++
+					return new Response(JSON.stringify({ ok: true }), {
+						headers: { 'content-type': 'application/json' },
+					})
+				},
+				retry: { retries: badRetries },
+			})
+			const res = await safeApi.items.get()
+			expect(count).toBe(1)
+			expect(res.ok).toBe(true)
+			expect(res.data).toEqual({ ok: true })
+		}
+	})
+
+	it('treatyPie lets per-request headers override pieHeaders and does not retry aborted requests', async () => {
+		const app = new Elysia().get('/ping', ({ headers }) => ({
+			auth: headers.authorization ?? null,
+			custom: headers['x-custom'] ?? null,
+		}))
+
+		let capturedHeaders: Headers | undefined
+		let fetchAttempts = 0
+
+		const client = treatyPie<typeof app>('http://localhost', {
+			pieHeaders: {
+				Authorization: 'Bearer global-token',
+				'X-Custom': 'global-val',
+			},
+			pieFetch: async (input, init) => {
+				fetchAttempts++
+				capturedHeaders = new Headers(init?.headers)
+				return app.handle(new Request(input, init))
+			},
+		})
+
+		const res = await client.ping.get({
+			headers: {
+				Authorization: 'Bearer per-request-token',
+			},
+		})
+
+		expect(res.data).toEqual({
+			auth: 'Bearer per-request-token',
+			custom: 'global-val',
+		})
+		expect(capturedHeaders?.get('authorization')).toBe('Bearer per-request-token')
+		expect(capturedHeaders?.get('x-custom')).toBe('global-val')
+		expect(fetchAttempts).toBe(1)
+
+		let abortAttempts = 0
+		const controller = new AbortController()
+		const abortClient = treatyPie<typeof app>('http://localhost', {
+			retry: { retries: 3, minDelayMs: 5, maxDelayMs: 10 },
+			pieFetch: async () => {
+				abortAttempts++
+				controller.abort()
+				const err = new Error('Aborted')
+				err.name = 'AbortError'
+				throw err
+			},
+		})
+
+		const abortRes = await abortClient.ping.get({ fetch: { signal: controller.signal } })
+		expect(abortAttempts).toBe(1)
+		expect(abortRes.data).toBeNull()
+		expect(abortRes.error).toBeTruthy()
 	})
 
 	it('passes Uint8Array body directly and wires timeoutMs signal', async () => {
@@ -678,6 +796,17 @@ describe('generatePieFromElysia', () => {
 			expect(generatedCode).toContain('Promise<PieResponse<Todo[], unknown>>')
 			expect(generatedCode).toContain('export function createApiClient')
 			expect(generatedCode).toContain('export const createTodoClient = createApiClient')
+
+			// Colliding clientName identifiers must be renamed/rejected so generated TS compiles cleanly
+			for (const colliding of ['createPie', 'PieOptions', 'PieResponse', 'ApiRoutes']) {
+				const collisionFile = path.join(tmpDir, `generated/${colliding}.ts`)
+				await generatePieFromElysia(mockElysiaApp, {
+					outFile: collisionFile,
+					clientName: colliding,
+				})
+				const collisionCode = readFileSync(collisionFile, 'utf8')
+				expect(collisionCode).not.toContain(`export const ${colliding} = createApiClient`)
+			}
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}

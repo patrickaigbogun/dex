@@ -1,4 +1,5 @@
 import { SQL } from 'bun'
+import { Database } from 'bun:sqlite'
 
 export type DexDbDriver = 'sqlite' | 'postgres' | 'mysql'
 
@@ -13,7 +14,7 @@ export interface DexDbClient {
 export interface DexDbConfig {
 	driver?: DexDbDriver
 	url?: string | (() => string | undefined)
-	schema?: Record<string, unknown>
+	schema?: Record<string, unknown> | string | string[]
 	casing?: 'snake_case' | 'camelCase'
 	provider?: DexDbClient
 }
@@ -21,7 +22,7 @@ export interface DexDbConfig {
 export interface DexDbAdapter {
 	readonly driver: DexDbDriver
 	resolveUrl: () => string
-	getClient: () => DexDbClient | SQL
+	getClient: () => DexDbClient | SQL | Database
 	getDrizzle: () => Promise<any>
 	ping: () => Promise<boolean>
 	close: () => Promise<void>
@@ -30,7 +31,7 @@ export interface DexDbAdapter {
 export interface DexDrizzleConfigInput {
 	driver?: DexDbDriver
 	url?: string | (() => string | undefined)
-	schema?: string | string[]
+	schema?: string | string[] | Record<string, unknown>
 	out?: string
 }
 
@@ -80,15 +81,12 @@ function inferDriverFromUrl(url: string): DexDbDriver {
 	return 'sqlite'
 }
 
-function normalizeSqlUrl(url: string, driver: DexDbDriver): string {
-	if (
-		driver === 'sqlite' &&
-		url !== ':memory:' &&
-		!url.includes('://') &&
-		!url.startsWith('sqlite:') &&
-		!url.startsWith('file:')
-	) {
-		return `sqlite://${url}`
+function normalizeSqlitePath(url: string): string {
+	if (url.startsWith('sqlite://')) {
+		return url.slice('sqlite://'.length) || ':memory:'
+	}
+	if (url.startsWith('sqlite:')) {
+		return url.slice('sqlite:'.length) || ':memory:'
 	}
 	return url
 }
@@ -115,11 +113,12 @@ async function importOptionalDrizzle(subpath: string): Promise<any> {
 }
 
 /**
- * Creates a lazy database adapter backed by Bun's native `SQL` client (or a custom `provider`).
+ * Creates a lazy database adapter backed by `bun:sqlite` (for SQLite) or Bun's native
+ * `SQL` client (for Postgres/MySQL), or a custom `provider`.
  * Never reads environment variables or opens connections at import/creation time.
  */
 export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
-	let client: DexDbClient | SQL | undefined
+	let client: DexDbClient | SQL | Database | undefined
 	let drizzleInstance: unknown | undefined
 
 	const resolveDriver = (): DexDbDriver => {
@@ -128,7 +127,7 @@ export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
 		return maybeUrl ? inferDriverFromUrl(maybeUrl) : 'sqlite'
 	}
 
-	const getClient = (): DexDbClient | SQL => {
+	const getClient = (): DexDbClient | SQL | Database => {
 		if (cfg?.provider) {
 			client = cfg.provider
 			return client
@@ -136,7 +135,10 @@ export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
 		if (!client) {
 			const rawUrl = resolveDbUrl(cfg)
 			const driver = cfg?.driver ?? inferDriverFromUrl(rawUrl)
-			client = new SQL(normalizeSqlUrl(rawUrl, driver))
+			client =
+				driver === 'sqlite'
+					? new Database(normalizeSqlitePath(rawUrl))
+					: new SQL(rawUrl)
 		}
 		return client
 	}
@@ -151,9 +153,11 @@ export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
 			return drizzleInstance
 		}
 
-		const subpath = isBunSqliteDatabase(activeClient)
-			? 'drizzle-orm/bun-sqlite'
-			: 'drizzle-orm/bun-sql'
+		const driver = resolveDriver()
+		const subpath =
+			isBunSqliteDatabase(activeClient) || driver === 'sqlite'
+				? 'drizzle-orm/bun-sqlite'
+				: 'drizzle-orm/bun-sql'
 		const mod = await importOptionalDrizzle(subpath)
 		const drizzleFn = mod?.drizzle
 		if (typeof drizzleFn !== 'function') {
@@ -163,7 +167,14 @@ export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
 		}
 
 		const options: Record<string, unknown> = {}
-		if (cfg?.schema !== undefined) options.schema = cfg.schema
+		if (
+			cfg?.schema !== undefined &&
+			typeof cfg.schema === 'object' &&
+			cfg.schema !== null &&
+			!Array.isArray(cfg.schema)
+		) {
+			options.schema = cfg.schema
+		}
 		if (cfg?.casing !== undefined) options.casing = cfg.casing
 
 		drizzleInstance = drizzleFn(activeClient, options)
@@ -184,10 +195,12 @@ export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
 				const q = (activeClient as DexDbClient).query!('SELECT 1')
 				if (q && typeof q.get === 'function') {
 					q.get()
+				} else if (q && typeof (q as Promise<unknown>).then === 'function') {
+					await q
 				}
 				return true
 			}
-			return true
+			return false
 		} catch {
 			return false
 		}
@@ -218,11 +231,16 @@ export function createDbAdapter(cfg?: DexDbConfig): DexDbAdapter {
  * Returns a standard `drizzle-kit` configuration object with lazy URL resolution.
  */
 export function createDrizzleConfig(cfg?: DexDrizzleConfigInput): DexDrizzleConfig {
-	const url = resolveDbUrl(cfg)
-	const driver = cfg?.driver ?? inferDriverFromUrl(url)
+	const rawUrl = resolveDbUrl(cfg)
+	const driver = cfg?.driver ?? inferDriverFromUrl(rawUrl)
 	const dialect = driver === 'postgres' ? 'postgresql' : driver
+	const url = driver === 'sqlite' ? normalizeSqlitePath(rawUrl) : rawUrl
+	const schema =
+		typeof cfg?.schema === 'string' || Array.isArray(cfg?.schema)
+			? cfg.schema
+			: './src/db/schema.ts'
 	return {
-		schema: cfg?.schema ?? './src/db/schema.ts',
+		schema,
 		out: cfg?.out ?? './drizzle',
 		dialect,
 		dbCredentials: { url },

@@ -266,7 +266,13 @@ function createSchema<TOutput>(
 		default(defaultValue: Exclude<TOutput, undefined>): DexSchema<Exclude<TOutput, undefined>> {
 			return createSchema<Exclude<TOutput, undefined>>((input) => {
 				if (input === undefined) {
-					return { ok: true, data: defaultValue }
+					return {
+						ok: true,
+						data:
+							typeof defaultValue === 'object' && defaultValue !== null
+								? structuredClone(defaultValue)
+								: defaultValue,
+					}
 				}
 				return run(input) as ValidationResult<Exclude<TOutput, undefined>>
 			})
@@ -720,13 +726,13 @@ export function dexValidate<
 	return <TApp extends Elysia<any, any, any, any, any, any, any>>(app: TApp) =>
 		app
 			.error({ DEX_VALIDATION_ERROR: ValidationError })
-			.onError(({ error, set }) => {
+			.onError({ as: 'scoped' }, ({ error, set }) => {
 				if (error instanceof ValidationError) {
 					set.status = 422
 					return { error: 'Validation failed', issues: error.issues }
 				}
 			})
-			.resolve(async ({ params, query, body }) => {
+			.resolve({ as: 'scoped' }, async ({ params, query, body }) => {
 				const issues: ValidationIssue[] = []
 
 				let validatedParams = undefined as InferOrUndefined<TParams>

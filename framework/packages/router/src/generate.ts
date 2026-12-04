@@ -162,11 +162,12 @@ const ROUTE_CACHE_VERSION = 3
  * Detect whether a route module exports a `loader` binding using Bun's AST transpiler scanner.
  */
 export function detectLoaderExport(src: string, filePath: string): boolean {
-	const loader = filePath.endsWith('.tsx')
+	const lowerPath = filePath.toLowerCase()
+	const loader = lowerPath.endsWith('.tsx')
 		? 'tsx'
-		: filePath.endsWith('.jsx')
+		: lowerPath.endsWith('.jsx')
 			? 'jsx'
-			: filePath.endsWith('.ts')
+			: lowerPath.endsWith('.ts')
 				? 'ts'
 				: 'js'
 	try {

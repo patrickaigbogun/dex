@@ -13,12 +13,14 @@ export interface SmtpMailConfig {
     tlsOptions?: TLSOptions;
     ehloHost?: string;
     authMethod?: "plain" | "login";
+    /** Timeout in milliseconds for connect, reply reads, and TLS handshakes (default 15_000). */
+    timeoutMs?: number;
 }
 export declare function extractEmailAddress(input: string): string;
 export declare function normalizeRecipients(to: string | string[]): string[];
 /**
- * Normalizes line endings to CRLF and applies RFC 5321 dot-stuffing
- * so lines beginning with '.' are escaped as '..'.
+ * Normalizes line endings (including standalone CR) to CRLF and applies RFC 5321
+ * dot-stuffing so lines beginning with '.' are escaped as '..'.
  */
 export declare function dotStuffSmtpBody(raw: string): string;
 export interface BuiltSmtpMessage {

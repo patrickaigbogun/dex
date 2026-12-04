@@ -107,6 +107,7 @@ export type LoaderContext = {
     query: URLSearchParams;
     request: Request;
     url: URL;
+    cookies?: Bun.CookieMap;
 };
 /**
  * Page module contract used by the file router.

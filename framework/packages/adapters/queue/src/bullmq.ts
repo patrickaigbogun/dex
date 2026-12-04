@@ -17,7 +17,7 @@ export interface BullMQConnectionOptions {
 }
 
 export interface BullMQDriverConfig {
-  url?: string;
+  url?: string | (() => string | undefined);
   connection?: BullMQConnectionOptions;
   defaultJobOptions?: QueueJobOptions;
 }
@@ -54,10 +54,15 @@ interface BullMQModuleLike {
   ) => BullMQWorkerLike;
 }
 
-function parseRedisUrl(rawUrl: string): BullMQConnectionOptions {
+export function parseRedisUrl(rawUrl: string): BullMQConnectionOptions {
   const parsed = new URL(rawUrl);
+  const rawHost = parsed.hostname || "127.0.0.1";
+  const host =
+    rawHost.startsWith("[") && rawHost.endsWith("]")
+      ? rawHost.slice(1, -1)
+      : rawHost;
   const conn: BullMQConnectionOptions = {
-    host: parsed.hostname || "127.0.0.1",
+    host,
     port: parsed.port ? Number(parsed.port) : 6379,
   };
   if (parsed.username) conn.username = decodeURIComponent(parsed.username);
@@ -72,6 +77,25 @@ function parseRedisUrl(rawUrl: string): BullMQConnectionOptions {
     conn.tls = {};
   }
   return conn;
+}
+
+export function resolveBullMQConnection(
+  cfg: Pick<BullMQDriverConfig, "url" | "connection"> = {},
+): BullMQConnectionOptions {
+  if (cfg.connection) {
+    return cfg.connection;
+  }
+  const explicitUrl = typeof cfg.url === "function" ? cfg.url() : cfg.url;
+  const url =
+    typeof explicitUrl === "string" && explicitUrl.trim().length > 0
+      ? explicitUrl
+      : Bun.env.REDIS_URL;
+  if (!url) {
+    throw new Error(
+      "Missing Redis URL for BullMQ: set REDIS_URL or pass { url } or { connection }",
+    );
+  }
+  return parseRedisUrl(url);
 }
 
 function mapJobOptions(opts?: QueueJobOptions): Record<string, unknown> | undefined {
@@ -136,17 +160,7 @@ export function createBullMQDriver(
 
   const getConnection = (): BullMQConnectionOptions => {
     if (resolvedConnection) return resolvedConnection;
-    if (cfg.connection) {
-      resolvedConnection = cfg.connection;
-      return resolvedConnection;
-    }
-    const url = cfg.url ?? Bun.env.REDIS_URL;
-    if (!url) {
-      throw new Error(
-        "Missing Redis URL for BullMQ: set REDIS_URL or pass { url } or { connection }",
-      );
-    }
-    resolvedConnection = parseRedisUrl(url);
+    resolvedConnection = resolveBullMQConnection(cfg);
     return resolvedConnection;
   };
 

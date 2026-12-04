@@ -147,9 +147,17 @@ export function resolveMainDomainSubdomainRedirect(
 	if (isLocalOrIpHost(hostname) || hostname.endsWith('.localhost')) return null
 	const norm = normalizePathname(pathname)
 	for (const [sub, prefix] of Object.entries(subdomains)) {
+		const lowerSub = sub.toLowerCase()
 		const normPrefix = normalizePathname(prefix)
-		if (!hostname.startsWith(`${sub}.`) && (norm === normPrefix || norm.startsWith(normPrefix + '/'))) {
-			const baseHost = hostname.replace(/^www\./i, '')
+		if (!hostname.startsWith(`${lowerSub}.`) && (norm === normPrefix || norm.startsWith(normPrefix + '/'))) {
+			let baseHost = hostname.replace(/^www\./i, '')
+			for (const configuredSub of Object.keys(subdomains)) {
+				const subPrefix = `${configuredSub.toLowerCase()}.`
+				if (baseHost.startsWith(subPrefix)) {
+					baseHost = baseHost.slice(subPrefix.length)
+					break
+				}
+			}
 			const extPath = toExternalPathname(norm, normPrefix)
 			const portPart = window.location.port ? `:${window.location.port}` : ''
 			return `${window.location.protocol}//${sub}.${baseHost}${portPart}${extPath}${search}${hash}`
@@ -196,8 +204,8 @@ const ALLOWED_SCHEMES = new Set(['http', 'https', 'mailto', 'tel'])
 
 export function hasUnsafeScheme(to?: string) {
 	if (!to || typeof to !== 'string') return false
-	const s = to.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
-	if (s.startsWith('//') || s.startsWith('/\\')) return true
+	const s = to.replace(/^[\x00-\x1f\s]+/, '').replace(/[\u0000-\u0020\u007f\s]+/g, '').toLowerCase()
+	if (s.startsWith('//') || s.startsWith('/\\') || s.startsWith('\\/') || s.startsWith('\\\\')) return true
 	const m = /^([a-z0-9+.-]+):/.exec(s)
 	if (!m) return false
 	return !ALLOWED_SCHEMES.has(m[1]!)
@@ -235,8 +243,8 @@ function normalizeRelForTargetBlank(rel: string | undefined, target: string | un
 
 export function normalizePathname(p: string): string {
 	if (!p) return '/'
-	if (p !== '/' && p.endsWith('/')) return p.slice(0, -1)
-	return p
+	const stripped = p.replace(/\/+$/, '')
+	return stripped || '/'
 }
 
 export function splitPathname(pathname: string): string[] {
@@ -358,11 +366,18 @@ export function findMatchingRoute(routes: Route[], pathname: string): { route: R
 	return null
 }
 
-function isSafeMetaUrl(val?: string): boolean {
+export function isSafeMetaUrl(val?: string): boolean {
 	if (!val || typeof val !== 'string') return false
-	const cleaned = val.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
+	const cleaned = val.replace(/^[\x00-\x1f\s]+/, '').replace(/[\u0000-\u0020\u007f\s]+/g, '').toLowerCase()
 	if (!cleaned) return false
-	if (cleaned.startsWith('//') || cleaned.startsWith('/\\')) return false
+	if (
+		cleaned.startsWith('//') ||
+		cleaned.startsWith('/\\') ||
+		cleaned.startsWith('\\/') ||
+		cleaned.startsWith('\\\\')
+	) {
+		return false
+	}
 	const m = /^([a-z0-9+.-]+):/.exec(cleaned)
 	if (m) {
 		return m[1] === 'http' || m[1] === 'https'
@@ -1517,12 +1532,8 @@ export function FileRouter(props: FileRouterProps) {
 	const hasMatch = Boolean(match)
 	const routeHasLoader = match?.route.hasLoader
 	const loaderPromise = useMemo(() => {
-		if (!routerLoc.hasNavigated || !hasMatch) return undefined
-		const loaderResultPromise =
-			routeHasLoader === false
-				? Promise.resolve({ hasLoader: false as const })
-				: fetchRouteLoaderData(pathWithSearch)
-		const p = loaderResultPromise.then((res) => (res.hasLoader ? res.data : undefined))
+		if (!routerLoc.hasNavigated || !hasMatch || routeHasLoader === false) return undefined
+		const p = fetchRouteLoaderData(pathWithSearch).then((res) => (res.hasLoader ? res.data : undefined))
 		p.catch(() => {})
 		return p
 	}, [routerLoc.hasNavigated, pathWithSearch, hasMatch, routeHasLoader, retryNonce])

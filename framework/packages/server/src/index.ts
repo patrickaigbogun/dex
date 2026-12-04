@@ -1,6 +1,7 @@
 import path from 'node:path'
-import { watch, existsSync, type FSWatcher } from 'node:fs'
+import { watch, existsSync, statSync, type FSWatcher } from 'node:fs'
 import { Elysia, sse } from 'elysia'
+import { injectDevConsoleScript } from './dev-console'
 import { injectGoogleFonts, type DexFontsConfig } from './fonts'
 import { injectHeadMeta, type DexHeadMeta } from './render'
 
@@ -58,6 +59,16 @@ export function dexAssetsRoute(opts: {
 		if (!filePath.startsWith(baseDir + path.sep)) {
 			set.status = 400
 			return 'Bad asset path'
+		}
+		let isFile = false
+		try {
+			isFile = existsSync(filePath) && statSync(filePath).isFile()
+		} catch {
+			isFile = false
+		}
+		if (!isFile) {
+			set.status = 404
+			return 'Not Found'
 		}
 		set.headers['cache-control'] = isProd ? cacheControlProd : cacheControlDev
 		return Bun.file(filePath)
@@ -343,6 +354,7 @@ export function dexSpaFallback(opts: {
 	fonts?: DexFontsConfig
 	trustProxy?: boolean
 	allowedHosts?: string[]
+	injectDevConsole?: boolean
 	resolveHead?: (ctx: {
 		pathname: string
 		url: URL
@@ -417,7 +429,7 @@ export function dexSpaFallback(opts: {
 	}
 
 	return app.get('*', async ({ request, set }) => {
-		if (request.method !== 'GET') {
+		if (request.method !== 'GET' && request.method !== 'HEAD') {
 			set.status = 405
 			return 'Method Not Allowed'
 		}
@@ -467,17 +479,24 @@ export function dexSpaFallback(opts: {
 
 		if (!isLocal && hostname) {
 			for (const [sub, prefix] of Object.entries(subdomains)) {
-				const normPrefix = prefix.endsWith('/') && prefix !== '/' ? prefix.slice(0, -1) : prefix
+				const normPrefix =
+					!prefix || prefix === '/'
+						? '/'
+						: prefix.endsWith('/')
+							? prefix.slice(0, -1)
+							: prefix
 				const isOnSub = hostname.startsWith(`${sub}.`)
-				const matchesPrefix = url.pathname === normPrefix || url.pathname.startsWith(normPrefix + '/')
 
-				if (matchesPrefix) {
-					const strippedPath = url.pathname === normPrefix ? '/' : (url.pathname.slice(normPrefix.length) || '/')
-					if (isOnSub) {
-						return Response.redirect(`${proto}://${hostHeader}${strippedPath}${url.search}`, 308)
-					} else if (!hostname.endsWith('.localhost')) {
-						const baseHost = hostHeader.replace(/^www\./i, '')
-						return Response.redirect(`${proto}://${sub}.${baseHost}${strippedPath}${url.search}`, 308)
+				if (normPrefix !== '/') {
+					const matchesPrefix = url.pathname === normPrefix || url.pathname.startsWith(normPrefix + '/')
+					if (matchesPrefix) {
+						const strippedPath = url.pathname === normPrefix ? '/' : (url.pathname.slice(normPrefix.length) || '/')
+						if (isOnSub) {
+							return Response.redirect(`${proto}://${hostHeader}${strippedPath}${url.search}`, 308)
+						} else if (!hostname.endsWith('.localhost')) {
+							const baseHost = hostHeader.replace(/^www\./i, '')
+							return Response.redirect(`${proto}://${sub}.${baseHost}${strippedPath}${url.search}`, 308)
+						}
 					}
 				}
 
@@ -490,6 +509,9 @@ export function dexSpaFallback(opts: {
 			}
 		}
 
+		const shouldInjectDevConsole =
+			opts.injectDevConsole === true && process.env.NODE_ENV !== 'production'
+
 		if (opts.renderRoute) {
 			try {
 				const rendered = await opts.renderRoute({
@@ -499,6 +521,15 @@ export function dexSpaFallback(opts: {
 					request,
 				})
 				if (rendered) {
+					if (
+						shouldInjectDevConsole &&
+						request.method !== 'HEAD' &&
+						rendered.status >= 200 &&
+						rendered.status < 300 &&
+						(rendered.headers.get('content-type') ?? '').toLowerCase().includes('text/html')
+					) {
+						return injectDevConsoleScript(rendered)
+					}
 					return rendered
 				}
 			} catch (err) {
@@ -535,13 +566,16 @@ export function dexSpaFallback(opts: {
 		}
 
 		const hasFonts = Boolean(fonts && Object.keys(fonts).length > 0)
-		if (meta || hasFonts) {
+		if (meta || hasFonts || shouldInjectDevConsole) {
 			let html = await Bun.file(targetPath).text()
 			if (meta) {
 				html = injectHeadMeta(html, meta)
 			}
 			if (hasFonts) {
 				html = injectGoogleFonts(html, fonts)
+			}
+			if (shouldInjectDevConsole && request.method !== 'HEAD') {
+				html = injectDevConsoleScript(html)
 			}
 			return new Response(html, {
 				headers: { 'content-type': 'text/html; charset=utf-8' },

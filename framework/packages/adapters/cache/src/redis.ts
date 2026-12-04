@@ -2,7 +2,7 @@ import { RedisClient, type RedisOptions } from "bun";
 import type { DexCache } from "./types.ts";
 
 export interface RedisCacheConfig {
-  url?: string;
+  url?: string | (() => string | undefined);
   prefix?: string;
   options?: RedisOptions;
 }
@@ -15,12 +15,17 @@ export function createRedisCache(cfg: RedisCacheConfig = {}): DexCache {
   const prefix = cfg.prefix ?? "";
   let client: RedisClient | null = null;
   let connectPromise: Promise<void> | null = null;
+  const inFlight = new Map<string, Promise<unknown>>();
 
   const formatKey = (key: string) => `${prefix}${key}`;
 
   const getClient = async (): Promise<RedisClient> => {
     if (!client) {
-      const url = cfg.url ?? Bun.env.REDIS_URL;
+      const explicitUrl = typeof cfg.url === "function" ? cfg.url() : cfg.url;
+      const url =
+        typeof explicitUrl === "string" && explicitUrl.trim().length > 0
+          ? explicitUrl
+          : Bun.env.REDIS_URL;
       if (!url) {
         throw new Error(
           "Missing Redis URL: set REDIS_URL or pass { url } to createCache()",
@@ -56,15 +61,19 @@ export function createRedisCache(cfg: RedisCacheConfig = {}): DexCache {
     ): Promise<void> {
       const redis = await getClient();
       const k = formatKey(key);
+      const serialized = JSON.stringify(value === undefined ? null : value);
       if (ttlSeconds !== undefined) {
+        if (!Number.isFinite(ttlSeconds)) {
+          throw new Error(`Invalid ttlSeconds: ${String(ttlSeconds)}`);
+        }
         if (ttlSeconds <= 0) {
           await redis.del(k);
           return;
         }
-        await redis.set(k, JSON.stringify(value), "EX", Math.ceil(ttlSeconds));
+        await redis.set(k, serialized, "EX", Math.ceil(ttlSeconds));
         return;
       }
-      await redis.set(k, JSON.stringify(value));
+      await redis.set(k, serialized);
     },
 
     async del(key: string): Promise<void> {
@@ -82,13 +91,25 @@ export function createRedisCache(cfg: RedisCacheConfig = {}): DexCache {
       ttlSeconds: number,
       fn: () => Promise<T> | T,
     ): Promise<T> {
-      const existing = await cache.get<T>(key);
-      if (existing !== null) {
-        return existing;
+      const k = formatKey(key);
+      const pending = inFlight.get(k);
+      if (pending) {
+        return (await pending) as T;
       }
-      const computed = await fn();
-      await cache.set(key, computed, ttlSeconds);
-      return computed;
+      const task = (async (): Promise<T> => {
+        const redis = await getClient();
+        const raw = await redis.get(k);
+        if (raw !== null) {
+          return JSON.parse(raw) as T;
+        }
+        const computed = await fn();
+        await cache.set(key, computed, ttlSeconds);
+        return computed;
+      })().finally(() => {
+        inFlight.delete(k);
+      });
+      inFlight.set(k, task);
+      return await task;
     },
 
     close(): void {

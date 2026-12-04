@@ -194,7 +194,7 @@ export async function createDevServer(
 		const apiEntry = resolveApiEntry(resolvedRoot)
 		if (apiEntry) {
 			const apiMod: any = await import(pathToFileURL(apiEntry).href)
-			const apiRoutes = apiMod?.apiRoutes ?? apiMod?.default
+			const apiRoutes = apiMod?.apiRoutes ?? apiMod?.api ?? apiMod?.default
 			const apiPrefix = config.apiPrefix ?? config.api?.prefix ?? '/api'
 			if (typeof apiRoutes === 'function') {
 				app = app.group(apiPrefix, (api: any) => api.use(apiRoutes()))
@@ -265,6 +265,7 @@ export async function createDevServer(
 						fonts: config.fonts ?? {},
 						trustProxy: config.server?.trustProxy,
 						allowedHosts: config.server?.allowedHosts,
+						injectDevConsole: true,
 						renderRoute,
 						loadRouteData,
 					})
