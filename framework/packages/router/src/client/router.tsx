@@ -1453,12 +1453,17 @@ export function FileRouter(props: FileRouterProps) {
 
 	const pathWithSearch = `${routerLoc.pathname}${routerLoc.search}`
 	const hasMatch = Boolean(match)
+	const routeHasLoader = match?.route.hasLoader
 	const loaderPromise = useMemo(() => {
 		if (!routerLoc.hasNavigated || !hasMatch) return undefined
-		const p = fetchRouteLoaderData(pathWithSearch).then((res) => (res.hasLoader ? res.data : undefined))
+		const loaderResultPromise =
+			routeHasLoader === false
+				? Promise.resolve({ hasLoader: false as const })
+				: fetchRouteLoaderData(pathWithSearch)
+		const p = loaderResultPromise.then((res) => (res.hasLoader ? res.data : undefined))
 		p.catch(() => {})
 		return p
-	}, [routerLoc.hasNavigated, pathWithSearch, hasMatch, retryNonce])
+	}, [routerLoc.hasNavigated, pathWithSearch, hasMatch, routeHasLoader, retryNonce])
 
 	const loaderContextValue = routerLoc.hasNavigated ? loaderPromise : undefined
 

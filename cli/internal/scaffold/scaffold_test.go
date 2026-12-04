@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -250,6 +251,15 @@ func TestCmdSync_ChecksumMismatch(t *testing.T) {
 	})
 	if err := os.WriteFile(cachePath, tgz, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	tgzSum := sha256.Sum256(tgz)
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return map[string]string{
+			"dex-template-spa.tgz": hex.EncodeToString(tgzSum[:]),
+		}, nil
 	}
 
 	origFetch := fetchTemplateDiff
@@ -916,5 +926,182 @@ func TestUpdateProjectPackageJSON_MalformedDoesNotOverwrite(t *testing.T) {
 	}
 	if string(gotAfterSet) != malformed {
 		t.Fatalf("setPackageName overwrote malformed package.json! got %q, want %q", string(gotAfterSet), malformed)
+	}
+}
+
+func TestSyncWithTemplate_TemplateSHA256Mismatch(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	projectDir := filepath.Join(tmpDir, "proj")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.WriteDexMetadata(projectDir, "v0.1.0", "v0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := "testowner/dex"
+	targetTag := "v0.2.0"
+	tmplTgz := createTestTgz(t, "dex-template-spa", map[string]string{
+		"src/app.ts": "console.log('fresh')\n",
+	})
+	tmplSum := sha256.Sum256(tmplTgz)
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/testowner/dex/releases/tags/v0.2.0":
+			_ = json.NewEncoder(w).Encode(core.ReleaseInfo{
+				TagName: targetTag,
+				Assets: []core.ReleaseAsset{
+					{
+						Name:               "dex-template-spa.tgz",
+						BrowserDownloadURL: srvURL + "/assets/dex-template-spa.tgz",
+					},
+				},
+			})
+		case "/assets/dex-template-spa.tgz":
+			_, _ = w.Write(tmplTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	origBase := core.GitHubAPIBaseURL
+	core.GitHubAPIBaseURL = srv.URL
+	t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
+
+	origFetch := fetchTemplateDiff
+	t.Cleanup(func() { fetchTemplateDiff = origFetch })
+	fetchTemplateDiff = func(r, tag string) (*core.TemplateDiff, error) {
+		return &core.TemplateDiff{
+			Version:      tag,
+			ChangedFiles: []string{"src/app.ts"},
+		}, nil
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return map[string]string{
+			"dex-template-spa.tgz": strings.Repeat("a", 64),
+		}, nil
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	err = CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--repo", repo, "--tag", targetTag}))
+	if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+		t.Fatalf("expected checksum verification failure for template tarball, got %v", err)
+	}
+	cachePath := core.CachePathForTemplate(repo, targetTag, "dex-template-spa.tgz")
+	if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected unverified template tarball to be removed from cache on miss")
+	}
+	if _, statErr := os.Stat(filepath.Join(projectDir, "src", "app.ts")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected unverified template NOT to extract files to project")
+	}
+
+	// Verify valid SHA256SUMS succeeds
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return map[string]string{
+			"dex-template-spa.tgz": hex.EncodeToString(tmplSum[:]),
+		}, nil
+	}
+	if err := CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--repo", repo, "--tag", targetTag})); err != nil {
+		t.Fatalf("expected CmdSync with matching template SHA256 to succeed, got %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(projectDir, "src", "app.ts"))
+	if err != nil || string(got) != "console.log('fresh')\n" {
+		t.Fatalf("expected synced file content, got %q err=%v", string(got), err)
+	}
+}
+
+func TestDownloadAndExtractPackages_BackupAndRestoreOnSwapFailure(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	projectDir := filepath.Join(tmpDir, "proj")
+	existingPkgDir := filepath.Join(projectDir, "packages", "core")
+	if err := os.MkdirAll(existingPkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origPkgJSON := `{"name":"@dex/core","version":"0.1.0"}`
+	if err := os.WriteFile(filepath.Join(existingPkgDir, "package.json"), []byte(origPkgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := "testowner/dex"
+	tag := "v0.2.0"
+	asset := "dex-package-core.tgz"
+	cachePath := core.CachePathForTemplate(repo, tag, asset)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newTgz := createTestTgz(t, "pkg-core", map[string]string{
+		"package.json": `{"name":"@dex/core","version":"0.2.0"}`,
+	})
+	if err := os.WriteFile(cachePath, newTgz, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(newTgz)
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return map[string]string{asset: hex.EncodeToString(sum[:])}, nil
+	}
+
+	// Simulate failure on the second rename (tmpExtract -> outDir)
+	origRename := osRename
+	t.Cleanup(func() { osRename = origRename })
+	osRename = func(oldpath, newpath string) error {
+		if strings.Contains(filepath.Base(oldpath), ".tmp-") && newpath == existingPkgDir {
+			return errors.New("simulated swap failure")
+		}
+		return origRename(oldpath, newpath)
+	}
+
+	_, err := downloadAndExtractPackages(projectDir, repo, tag, []string{"core"}, false)
+	if err == nil || !strings.Contains(err.Error(), "simulated swap failure") {
+		t.Fatalf("expected simulated swap failure, got %v", err)
+	}
+
+	// Original package directory must be restored and backup removed
+	got, readErr := os.ReadFile(filepath.Join(existingPkgDir, "package.json"))
+	if readErr != nil {
+		t.Fatalf("expected restored package.json after failed swap, got %v", readErr)
+	}
+	if string(got) != origPkgJSON {
+		t.Fatalf("expected original package.json %q, got %q", origPkgJSON, string(got))
+	}
+	if _, statErr := os.Stat(existingPkgDir + ".bak"); !os.IsNotExist(statErr) {
+		t.Fatalf("expected backup dir to be restored, not left behind")
+	}
+
+	// Now allow swap to succeed and verify backup dir is cleaned up
+	osRename = origRename
+	versions, err := downloadAndExtractPackages(projectDir, repo, tag, []string{"core"}, false)
+	if err != nil {
+		t.Fatalf("expected downloadAndExtractPackages to succeed, got %v", err)
+	}
+	if versions["@dex/core"] != "0.2.0" {
+		t.Fatalf("expected @dex/core 0.2.0, got %v", versions)
+	}
+	if _, statErr := os.Stat(existingPkgDir + ".bak"); !os.IsNotExist(statErr) {
+		t.Fatalf("expected backup dir to be removed after successful swap")
 	}
 }

@@ -124,5 +124,6 @@ export type Route = {
     file: string;
     path: string;
     segments: RouteSegment[];
+    hasLoader?: boolean;
     importPage: () => Promise<PageModule>;
 };

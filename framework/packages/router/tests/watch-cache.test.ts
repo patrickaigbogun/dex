@@ -66,7 +66,7 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 
 		const cacheRaw = await readFile(proj.defaultCacheFile, 'utf8')
 		const cache = JSON.parse(cacheRaw)
-		expect(cache.version).toBe(2)
+		expect(cache.version).toBe(3)
 		expect(cache.pagesDir).toBe(proj.pagesDir)
 		expect(cache.outTsDir).toBe(proj.outDir)
 		expect(Object.keys(cache.entries).sort()).toEqual(['blog/[slug].tsx', 'index.tsx'])
@@ -165,7 +165,7 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 		const routesTs = await readFile(proj.outTs, 'utf8')
 		expect(routesTs).toContain('"/"')
 		let rebuilt = JSON.parse(await readFile(proj.defaultCacheFile, 'utf8'))
-		expect(rebuilt.version).toBe(2)
+		expect(rebuilt.version).toBe(3)
 		expect(Object.keys(rebuilt.entries)).toEqual(['index.tsx'])
 
 		// Wrong version and different pagesDir also recover cleanly
@@ -179,7 +179,7 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 			outJson: proj.outJson,
 		})
 		rebuilt = JSON.parse(await readFile(proj.defaultCacheFile, 'utf8'))
-		expect(rebuilt.version).toBe(2)
+		expect(rebuilt.version).toBe(3)
 		expect(rebuilt.pagesDir).toBe(proj.pagesDir)
 		expect(rebuilt.outTsDir).toBe(proj.outDir)
 		expect(Object.keys(rebuilt.entries)).toEqual(['index.tsx'])
@@ -238,8 +238,44 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 		expect(deepRoutesTs).not.toContain('import("../../web/pages/index.tsx")')
 
 		const updatedCache = JSON.parse(await readFile(sharedCache, 'utf8'))
-		expect(updatedCache.version).toBe(2)
+		expect(updatedCache.version).toBe(3)
 		expect(updatedCache.outTsDir).toBe(deepOutDir)
+	})
+
+	it('detects loader exports and emits hasLoader: true/false in routes.ts', async () => {
+		const proj = await makeTempProject(true)
+		await writeFile(
+			path.join(proj.pagesDir, 'index.tsx'),
+			'export async function loader() { return { ok: true } }\nexport default function Home() { return null }\n'
+		)
+		await writeFile(
+			path.join(proj.pagesDir, 'const-loader.tsx'),
+			'export const loader = () => ({ ok: true })\nexport default function ConstLoader() { return null }\n'
+		)
+		await writeFile(
+			path.join(proj.pagesDir, 'reexport-loader.tsx'),
+			'function loader() { return { ok: true } }\nexport { loader }\nexport default function ReexportLoader() { return null }\n'
+		)
+		await writeFile(
+			path.join(proj.pagesDir, 'about.tsx'),
+			'export default function About() { return null }\n'
+		)
+
+		await generateFsRoutes({
+			pagesDir: proj.pagesDir,
+			outTs: proj.outTs,
+			outJson: proj.outJson,
+		})
+
+		const routesTs = await readFile(proj.outTs, 'utf8')
+		expect(routesTs).toMatch(/file:\s*"index\.tsx"[\s\S]*?hasLoader:\s*true/)
+		expect(routesTs).toMatch(/file:\s*"const-loader\.tsx"[\s\S]*?hasLoader:\s*true/)
+		expect(routesTs).toMatch(/file:\s*"reexport-loader\.tsx"[\s\S]*?hasLoader:\s*true/)
+		expect(routesTs).toMatch(/file:\s*"about\.tsx"[\s\S]*?hasLoader:\s*false/)
+
+		const cache = JSON.parse(await readFile(proj.defaultCacheFile, 'utf8'))
+		expect(cache.entries['index.tsx'].route.hasLoader).toBe(true)
+		expect(cache.entries['about.tsx'].route.hasLoader).toBe(false)
 	})
 })
 

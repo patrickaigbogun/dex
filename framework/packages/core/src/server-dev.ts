@@ -10,7 +10,7 @@ import {
 	dexSpaFallback,
 	findAvailablePort,
 } from '@dex/server'
-import { loadProjectConfig } from './config'
+import { loadProjectConfig, type DexCoreConfig } from './config'
 import { runPluginHook } from './plugins'
 
 const API_ENTRY_CANDIDATES = [
@@ -78,9 +78,31 @@ function formatDevError(err: unknown): {
 	return { message, stack, fix, docsUrl, logText }
 }
 
-function buildDevErrorApp(err: unknown) {
+const ERROR_WATCH_FILE_CANDIDATES = [
+	'dex.config.ts',
+	'dex.config.js',
+	'dex.config.mjs',
+	'dex.config.json',
+	'dex.config.cjs',
+	'config/core/index.ts',
+	'config/core/index.js',
+	'config/core/index.mjs',
+	'config/core/index.json',
+	'config/dex.config.ts',
+	'config/dex.config.js',
+	'config/dex.config.mjs',
+	'config/dex.config.json',
+	'config/dex.config.cjs',
+	'.dex/generated/routes.ts',
+	'.dex/generated/layouts.ts',
+] as const
+
+function buildDevErrorApp(err: unknown, rootDir: string) {
 	const info = formatDevError(err)
 	console.error(info.logText)
+
+	const watchDirs = [path.join(rootDir, 'config', 'core'), path.join(rootDir, '.dex', 'generated')]
+	const watchFiles = ERROR_WATCH_FILE_CANDIDATES.map((rel) => path.join(rootDir, rel)).filter((abs) => existsSync(abs))
 
 	const html = `<!doctype html>
 <html lang="en">
@@ -130,7 +152,7 @@ function buildDevErrorApp(err: unknown) {
 
 	return new Elysia()
 		.use(dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' }))
-		.use(dexDevReloadRouter({ watchFiles: [], watchDirs: [] }))
+		.use(dexDevReloadRouter({ watchFiles, watchDirs }))
 		.all('*', ({ set }) => {
 			set.status = 500
 			return new Response(html, {
@@ -146,11 +168,17 @@ function buildDevErrorApp(err: unknown) {
 /**
  * Compose the Elysia dev server for a Dex project with opt-in API and frontend mounting.
  */
-export async function createDevServer(rootDir = process.cwd()): Promise<any> {
+export async function createDevServer(
+	rootDir = process.cwd(),
+	opts?: { preloadedConfig?: DexCoreConfig; configError?: unknown }
+): Promise<any> {
 	const resolvedRoot = path.resolve(rootDir)
 
 	try {
-		const config = await loadProjectConfig(resolvedRoot)
+		if (opts && 'configError' in opts && opts.configError !== undefined) {
+			throw opts.configError
+		}
+		const config = opts?.preloadedConfig ?? (await loadProjectConfig(resolvedRoot))
 
 		let app: any = new Elysia().use(dexPrettyLogger({ ignore: (p) => p === '/__dev/reload' }))
 
@@ -237,7 +265,7 @@ export async function createDevServer(rootDir = process.cwd()): Promise<any> {
 		app = await runPluginHook(config.plugins, 'onServer', app, { rootDir: resolvedRoot, mode: 'dev' })
 		return app
 	} catch (err) {
-		return buildDevErrorApp(err)
+		return buildDevErrorApp(err, resolvedRoot)
 	}
 }
 
@@ -246,13 +274,17 @@ export async function createDevServer(rootDir = process.cwd()): Promise<any> {
  */
 export async function startDevServer(rootDir = process.cwd()): Promise<any> {
 	const resolvedRoot = path.resolve(rootDir)
-	let config: any = {}
+	let config: DexCoreConfig = {}
+	let preloadedConfig: DexCoreConfig | undefined
+	let configError: unknown
 	try {
 		config = await loadProjectConfig(resolvedRoot)
-	} catch {
+		preloadedConfig = config
+	} catch (err) {
+		configError = err
 		// createDevServer logs the config error and serves a dev error page while staying alive
 	}
-	const app = await createDevServer(resolvedRoot)
+	const app = await createDevServer(resolvedRoot, { preloadedConfig, configError })
 
 	const basePort = Number(process.env.PORT ?? config.port ?? config.server?.port ?? 7990)
 	if (!Number.isFinite(basePort) || basePort <= 0) {

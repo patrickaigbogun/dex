@@ -24,6 +24,7 @@ var (
 	fetchReleaseSHA256Sums = core.FetchReleaseSHA256Sums
 	getLatestReleaseTag    = core.GetLatestReleaseTag
 	resolveReleaseTag      = core.ResolveReleaseTag
+	osRename               = os.Rename
 	validPkgNameRe         = regexp.MustCompile("^[a-z0-9][a-z0-9-]*$")
 )
 
@@ -673,13 +674,28 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 			_ = os.RemoveAll(tmpExtract)
 			return nil, err
 		}
-		if err := os.RemoveAll(outDir); err != nil {
+		backupDir := outDir + ".bak"
+		hasBackup := false
+		if _, statErr := os.Lstat(outDir); statErr == nil {
+			_ = os.RemoveAll(backupDir)
+			if err := osRename(outDir, backupDir); err != nil {
+				_ = os.RemoveAll(tmpExtract)
+				return nil, err
+			}
+			hasBackup = true
+		} else if !os.IsNotExist(statErr) {
 			_ = os.RemoveAll(tmpExtract)
+			return nil, statErr
+		}
+		if err := osRename(tmpExtract, outDir); err != nil {
+			_ = os.RemoveAll(tmpExtract)
+			if hasBackup {
+				_ = osRename(backupDir, outDir)
+			}
 			return nil, err
 		}
-		if err := os.Rename(tmpExtract, outDir); err != nil {
-			_ = os.RemoveAll(tmpExtract)
-			return nil, err
+		if hasBackup {
+			_ = os.RemoveAll(backupDir)
 		}
 
 		pkgJSONPath := filepath.Join(outDir, "package.json")
@@ -1224,8 +1240,16 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 	if err := core.StepRun("Download and sync template", func() error {
 		const templateAsset = "dex-template-spa.tgz"
 		noCache := args.HasFlag("no-cache", "fresh")
-		tgzPath, _, err := core.GetTemplateTgzPath(repo, targetTag, templateAsset, noCache)
+		tgzPath, cache, err := core.GetTemplateTgzPath(repo, targetTag, templateAsset, noCache)
 		if err != nil {
+			return err
+		}
+
+		sums, sumsErr := fetchReleaseSHA256Sums(repo, targetTag)
+		if err := verifyAssetSHA256(repo, targetTag, templateAsset, tgzPath, cache, sums, sumsErr); err != nil {
+			if cache == "miss" {
+				_ = os.Remove(tgzPath)
+			}
 			return err
 		}
 

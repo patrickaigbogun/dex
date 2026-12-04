@@ -1001,4 +1001,83 @@ describe('Client-side navigation loader refresh', () => {
 
 		mounted.unmount()
 	})
+
+	it('skips fetching /__dex/data when navigating to a route with hasLoader: false', async () => {
+		const env = setupBrowserEnv('/home', JSON.stringify({ msg: 'Initial Home SSR' }))
+		const fetchCalls: string[] = []
+
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input)
+			fetchCalls.push(url)
+			if (url === '/__dex/data?path=%2Fwith-loader') {
+				return new Response(
+					JSON.stringify({ hasLoader: true, data: { msg: 'From Server Loader' } }),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				)
+			}
+			return new Response(JSON.stringify({ hasLoader: false }), { status: 404 })
+		}) as any
+
+		function HomePage() {
+			const data = useLoaderData<{ msg: string } | undefined>()
+			return <main>{data ? data.msg : 'NO_DATA'}</main>
+		}
+
+		function StaticPage() {
+			const data = useLoaderData<{ msg: string } | undefined>()
+			return <section>{data ? data.msg : 'STATIC_NO_LOADER'}</section>
+		}
+
+		function LoaderPage() {
+			const data = useLoaderData<{ msg: string } | undefined>()
+			return <article>{data ? data.msg : 'NO_DATA'}</article>
+		}
+
+		const routes: Route[] = [
+			{
+				file: 'home.tsx',
+				path: '/home',
+				segments: [{ kind: 'static', value: 'home' }],
+				hasLoader: true,
+				importPage: async () => ({ default: HomePage }),
+			},
+			{
+				file: 'static.tsx',
+				path: '/static',
+				segments: [{ kind: 'static', value: 'static' }],
+				hasLoader: false,
+				importPage: async () => ({ default: StaticPage }),
+			},
+			{
+				file: 'with-loader.tsx',
+				path: '/with-loader',
+				segments: [{ kind: 'static', value: 'with-loader' }],
+				hasLoader: true,
+				importPage: async () => ({ default: LoaderPage }),
+			},
+		]
+
+		const mounted = mountClientTree(FileRouter, { routes, loadingDelayMs: 0 })
+		await new Promise((r) => setTimeout(r, 15))
+		expect(mounted.getMarkup()).toContain('Initial Home SSR')
+		expect(fetchCalls).toEqual([])
+
+		const routerState = mounted.getContextValue(RouterContext)!
+
+		// Navigate to a route with hasLoader: false — must NOT call fetch('/__dex/data...')
+		routerState.navigate('/static')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(env.wasScriptRemoved()).toBe(true)
+		expect(fetchCalls).toEqual([])
+		expect(mounted.getMarkup()).toContain('STATIC_NO_LOADER')
+		expect(mounted.getMarkup()).not.toContain('Initial Home SSR')
+
+		// Navigate to a route with hasLoader: true — must call fetch('/__dex/data...')
+		routerState.navigate('/with-loader')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(fetchCalls).toEqual(['/__dex/data?path=%2Fwith-loader'])
+		expect(mounted.getMarkup()).toContain('From Server Loader')
+
+		mounted.unmount()
+	})
 })

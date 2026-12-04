@@ -13,6 +13,7 @@ type RouteRecord = {
 	file: string
 	path: string
 	segments: RouteSegment[]
+	hasLoader?: boolean
 	importPath: string
 }
 
@@ -155,7 +156,10 @@ type RouteCacheEntry = {
 	route: RouteRecord
 }
 
-const ROUTE_CACHE_VERSION = 2
+const ROUTE_CACHE_VERSION = 3
+
+const LOADER_EXPORT_RE =
+	/export\s+(?:async\s+)?function\s+loader\b|export\s+(?:const|let|var)\s+loader\b|export\s*\{[^}]*\bloader\b[^}]*\}/
 
 type RouteCache = {
 	version: typeof ROUTE_CACHE_VERSION
@@ -179,6 +183,7 @@ function isValidRouteRecord(route: unknown): route is RouteRecord {
 		typeof r.file === 'string' &&
 		typeof r.path === 'string' &&
 		typeof r.importPath === 'string' &&
+		typeof r.hasLoader === 'boolean' &&
 		Array.isArray(r.segments) &&
 		r.segments.every(isValidRouteSegment)
 	)
@@ -379,7 +384,9 @@ export async function generateFsRoutes(opts?: {
 			const { path: routePath, segments } = fileToRoute(relNoExt)
 			const importPath = toPosix(path.relative(outTsDirAbs, abs))
 			const importPathNormalized = importPath.startsWith('.') ? importPath : './' + importPath
-			route = { file: rel, path: routePath, segments, importPath: importPathNormalized }
+			const source = await readFile(abs, 'utf8')
+			const hasLoader = LOADER_EXPORT_RE.test(source)
+			route = { file: rel, path: routePath, segments, hasLoader, importPath: importPathNormalized }
 		}
 
 		if (cacheEnabled && fileStat) {
@@ -392,7 +399,8 @@ export async function generateFsRoutes(opts?: {
 
 	const ts = `/* eslint-disable */\n// AUTO-GENERATED. DO NOT EDIT.\n// Source: ${toPosix(path.relative(root, pagesDirAbs))}\n\nimport type { Route } from '@dex/router'\n\nexport const routes: Route[] = [\n${routes
 		.map(
-			(r) => `  {\n    file: ${JSON.stringify(r.file)},\n    path: ${JSON.stringify(r.path)},\n    segments: ${JSON.stringify(r.segments)},\n    importPage: () => import(${JSON.stringify(r.importPath)}),\n  }`
+			(r) =>
+				`  {\n    file: ${JSON.stringify(r.file)},\n    path: ${JSON.stringify(r.path)},\n    segments: ${JSON.stringify(r.segments)},\n    hasLoader: ${Boolean(r.hasLoader)},\n    importPage: () => import(${JSON.stringify(r.importPath)}),\n  }`
 		)
 		.join(',\n')}\n]\n`
 
