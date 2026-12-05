@@ -21,7 +21,7 @@ Every other variable stays strictly on the server and is read at runtime by your
 
 ## Example `.env`
 
-```env
+```dotenv
 PORT=7990
 DATABASE_URL=postgres://localhost:5432/myapp
 API_URL=https://api.example.com

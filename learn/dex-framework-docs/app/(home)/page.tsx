@@ -1,5 +1,8 @@
 import Link from 'next/link';
-import { ArrowRight, BookOpen, Terminal } from 'lucide-react';
+import { ArrowRight, BookOpen } from 'lucide-react';
+import { highlight } from 'fumadocs-core/highlight';
+import { CodeBlock, Pre } from 'fumadocs-ui/components/codeblock';
+import { monokaiProTheme } from '@/lib/monokai-pro';
 import {
   DexAuthIcon,
   DexCacheIcon,
@@ -126,7 +129,24 @@ const features = [
   },
 ];
 
-export default function HomePage() {
+const quickStartCode = `# Install the Dex CLI
+curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
+
+# Create a project and start working
+dex scaffold my-app && cd my-app && dex start`;
+
+export default async function HomePage() {
+  const quickStartHighlighted = await highlight(quickStartCode, {
+    lang: 'bash',
+    themes: {
+      light: 'github-light',
+      dark: monokaiProTheme,
+    },
+    components: {
+      pre: (props) => <Pre {...props}>{props.children}</Pre>,
+    },
+  });
+
   return (
     <main className="flex-1">
       <section className="relative overflow-hidden border-b border-fd-border">
@@ -160,21 +180,8 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="mx-auto mt-12 max-w-3xl overflow-hidden rounded-xl border border-fd-border bg-fd-card shadow-sm">
-            <div className="flex items-center justify-between border-b border-fd-border bg-fd-secondary/40 px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-fd-muted-foreground">
-                <Terminal className="size-3.5" />
-                <span>Quick Start</span>
-              </div>
-              <span className="text-xs text-fd-muted-foreground">macOS &amp; Linux</span>
-            </div>
-            <pre className="overflow-x-auto p-5 text-sm leading-relaxed text-fd-foreground">
-              <code>{`# Install the Dex CLI
-curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
-
-# Create a project and start working
-dex scaffold my-app && cd my-app && dex start`}</code>
-            </pre>
+          <div className="mx-auto mt-12 max-w-3xl text-left">
+            <CodeBlock title="Quick Start">{quickStartHighlighted}</CodeBlock>
           </div>
         </div>
       </section>
