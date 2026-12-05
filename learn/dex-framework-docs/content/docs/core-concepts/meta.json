@@ -2,6 +2,9 @@
   "title": "Core Concepts",
   "pages": [
     "index",
+    "the-dex-mentality",
+    "the-right-layer",
+    "built-for-agents",
     "file-based-routing",
     "pages-and-layouts",
     "configuration",

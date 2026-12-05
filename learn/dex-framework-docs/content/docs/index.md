@@ -13,7 +13,7 @@ Dex achieves this by tapping into well-supported ecosystems like Bun, React, and
 
 If you have experience in any of Nuxt 4, React, Next.js App Router, or Laravel 10-12, you will find many of the best parts of those frameworks in Dex. Understandably, this is shaped by the author's own experience picking the parts of those frameworks that felt good to work with. Even so, once you begin using Dex, you will likely miss very little from them.
 
-Welcome to Dex. The framework for agents and their human.
+Welcome to Dex. The framework for agents and their human companion.
 
 ## How to read these docs
 

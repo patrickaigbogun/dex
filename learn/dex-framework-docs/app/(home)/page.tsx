@@ -61,7 +61,7 @@ export default function HomePage() {
         <div className="mx-auto max-w-6xl px-6 py-20 sm:py-24">
           <div className="mx-auto max-w-3xl text-center">
             <h1 className="text-4xl font-bold tracking-tight text-fd-foreground sm:text-6xl">
-              The framework for agents and their human.
+              The framework for agents and their human companion.
             </h1>
 
             <p className="mt-6 text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
