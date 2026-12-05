@@ -12,7 +12,7 @@ const baseProps: IconProps = {
   'aria-hidden': true,
 };
 
-export function DexConceptsIcon(props: IconProps) {
+export function DexCoreIcon(props: IconProps) {
   return (
     <svg {...baseProps} {...props}>
       <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
@@ -23,17 +23,7 @@ export function DexConceptsIcon(props: IconProps) {
   );
 }
 
-export function DexCliIcon(props: IconProps) {
-  return (
-    <svg {...baseProps} {...props}>
-      <rect x="3" y="4" width="18" height="16" rx="2.5" />
-      <path d="M7.5 9.5 10.5 12l-3 2.5" />
-      <path d="M12.5 14.5h4" />
-    </svg>
-  );
-}
-
-export function DexRoutingIcon(props: IconProps) {
+export function DexRouterIcon(props: IconProps) {
   return (
     <svg {...baseProps} {...props}>
       <circle cx="6" cy="6" r="2.25" />
@@ -58,7 +48,7 @@ export function DexServerIcon(props: IconProps) {
   );
 }
 
-export function DexClientIcon(props: IconProps) {
+export function DexPieIcon(props: IconProps) {
   return (
     <svg {...baseProps} {...props}>
       <path d="M4.5 8.5 12 4l7.5 4.5v7L12 20l-7.5-4.5v-7Z" />
@@ -74,6 +64,25 @@ export function DexValidationIcon(props: IconProps) {
     <svg {...baseProps} {...props}>
       <path d="M12 3.5 19 6.5v5.2c0 4.2-2.9 7.6-7 8.8-4.1-1.2-7-4.6-7-8.8V6.5L12 3.5Z" />
       <path d="m9 12 2.1 2.1L15.5 9.7" />
+    </svg>
+  );
+}
+
+export function DexDevIcon(props: IconProps) {
+  return (
+    <svg {...baseProps} {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M8 9.5h8" />
+      <path d="M8 14.5h5" />
+    </svg>
+  );
+}
+
+export function DexSharedIcon(props: IconProps) {
+  return (
+    <svg {...baseProps} {...props}>
+      <circle cx="9.25" cy="12" r="5" />
+      <circle cx="14.75" cy="12" r="5" />
     </svg>
   );
 }
@@ -119,7 +128,8 @@ export function DexMailIcon(props: IconProps) {
 export function DexCacheIcon(props: IconProps) {
   return (
     <svg {...baseProps} {...props}>
-      <path d="M13 3.5 5.5 13h6l-0.5 7.5L18.5 11h-6L13 3.5Z" />
+      <path d="M12 4.5 20 9l-8 4.5L4 9l8-4.5Z" />
+      <path d="M4 13.5 12 18l8-4.5" />
     </svg>
   );
 }
@@ -134,34 +144,13 @@ export function DexQueueIcon(props: IconProps) {
   );
 }
 
-export function DexLoggingIcon(props: IconProps) {
-  return (
-    <svg {...baseProps} {...props}>
-      <rect x="4" y="3.5" width="16" height="17" rx="2" />
-      <path d="M8 8h8" />
-      <path d="M8 12h8" />
-      <path d="M8 16h5" />
-    </svg>
-  );
-}
-
-export function DexDevIcon(props: IconProps) {
-  return (
-    <svg {...baseProps} {...props}>
-      <path d="M4.5 12a7.5 7.5 0 0 1 13.1-5" />
-      <path d="M17.6 4.5v2.6H15" />
-      <path d="M19.5 12a7.5 7.5 0 0 1-13.1 5" />
-      <path d="M6.4 19.5v-2.6H9" />
-    </svg>
-  );
-}
-
 export function DexDeployIcon(props: IconProps) {
   return (
     <svg {...baseProps} {...props}>
-      <path d="M12 4v11" />
-      <path d="m8 8 4-4 4 4" />
-      <path d="M4.5 15.5v2.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2.5" />
+      <circle cx="12" cy="12" r="8.25" />
+      <ellipse cx="12" cy="12" rx="3.75" ry="8.25" />
+      <path d="M4.2 9.5h15.6" />
+      <path d="M4.2 14.5h15.6" />
     </svg>
   );
 }

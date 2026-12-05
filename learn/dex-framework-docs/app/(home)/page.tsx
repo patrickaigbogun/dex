@@ -1,131 +1,122 @@
 import Link from 'next/link';
-import { ArrowRight, BookOpen } from 'lucide-react';
 import { highlight } from 'fumadocs-core/highlight';
 import { CodeBlock, Pre } from 'fumadocs-ui/components/codeblock';
 import { monokaiProTheme } from '@/lib/monokai-pro';
 import {
   DexAuthIcon,
   DexCacheIcon,
-  DexCliIcon,
-  DexClientIcon,
-  DexConceptsIcon,
+  DexCoreIcon,
   DexDatabaseIcon,
   DexDeployIcon,
   DexDevIcon,
-  DexLoggingIcon,
   DexMailIcon,
+  DexPieIcon,
   DexQueueIcon,
-  DexRoutingIcon,
+  DexRouterIcon,
   DexServerIcon,
+  DexSharedIcon,
   DexStorageIcon,
   DexValidationIcon,
 } from '@/components/dex-feature-icons';
 
 const features = [
   {
-    name: 'Core Concepts',
+    name: 'Core',
     href: '/docs/core-concepts',
-    icon: DexConceptsIcon,
+    icon: DexCoreIcon,
     description:
-      'A short course on the mentality behind Dex so you can hold the whole framework in your head.',
+      'Configuration, lifecycle hooks, and the shared glue that holds a Dex project together.',
   },
   {
-    name: 'CLI',
-    href: '/docs/cli',
-    icon: DexCliIcon,
-    description:
-      'Create projects, add features, read docs, and ship builds purely from the terminal.',
-  },
-  {
-    name: 'Routing',
+    name: 'Router',
     href: '/docs/router',
-    icon: DexRoutingIcon,
+    icon: DexRouterIcon,
     description:
-      'Turn files into pages with nested layouts, dynamic paths, metadata, and data loading.',
+      'File-based pages, nested layouts, dynamic paths, head metadata, and data loaders.',
   },
   {
-    name: 'Server and APIs',
+    name: 'Server',
     href: '/docs/server',
     icon: DexServerIcon,
     description:
-      'Write backend endpoints beside your pages with compression and security defaults ready.',
+      'API endpoints, static assets, request logging, compression, and security defaults.',
   },
   {
-    name: 'Typed API Client',
+    name: 'Pie',
     href: '/docs/pie',
-    icon: DexClientIcon,
+    icon: DexPieIcon,
     description:
-      'Call your API or external services with end-to-end types, retries, and backoff built in.',
+      'Typed API client with retries, backoff, and OpenAPI generation built in.',
   },
   {
     name: 'Validation',
     href: '/docs/server',
     icon: DexValidationIcon,
     description:
-      'Validate inputs and payloads once and return clear, consistent error responses.',
+      'Shared request and payload validation with clean, consistent error responses.',
+  },
+  {
+    name: 'Dev',
+    href: '/docs/dev',
+    icon: DexDevIcon,
+    description:
+      'File watching, live reload, browser log forwarding, and standalone production builds.',
+  },
+  {
+    name: 'Shared',
+    href: '/docs/reference/config-schema',
+    icon: DexSharedIcon,
+    description:
+      'Zero-dependency utilities and config loaders shared cleanly across the workspace.',
   },
   {
     name: 'Database',
     href: '/docs/adapters/database',
     icon: DexDatabaseIcon,
     description:
-      'Connect Postgres or SQLite and manage schema changes through one steady workflow.',
+      'Postgres and SQLite connections, schemas, and migrations through one workflow.',
   },
   {
-    name: 'Authentication',
+    name: 'Auth',
     href: '/docs/adapters/auth',
     icon: DexAuthIcon,
     description:
-      'Add user accounts, sessions, and protected routes without hand-rolling auth plumbing.',
+      'User accounts, sessions, and protected routes with one configuration surface.',
   },
   {
     name: 'Storage',
     href: '/docs/adapters/storage',
     icon: DexStorageIcon,
     description:
-      'Read and write files through one interface across local development and cloud buckets.',
+      'Read and write files through one interface across local disk and cloud buckets.',
   },
   {
-    name: 'Email',
+    name: 'Mail',
     href: '/docs/adapters/mail',
     icon: DexMailIcon,
     description:
-      'Send transactional mail with retries and background delivery so requests stay responsive.',
+      'Transactional email over SMTP or HTTP with background queue and retry support.',
   },
   {
-    name: 'Caching',
+    name: 'Cache',
     href: '/docs/adapters/cache-and-queues',
     icon: DexCacheIcon,
     description:
-      'Store hot reads and shared state with a simple interface and clean expiration.',
+      'Key-value caching for hot reads and shared state with clean expiration.',
   },
   {
-    name: 'Background Queues',
+    name: 'Queue',
     href: '/docs/adapters/cache-and-queues',
     icon: DexQueueIcon,
     description:
-      'Move slow work off the request path into background jobs with retries built in.',
+      'Background job workers with retries to keep slow tasks off the request path.',
   },
   {
-    name: 'Logging',
-    href: '/docs/server/logging',
-    icon: DexLoggingIcon,
-    description:
-      'Structured logs and request IDs in one top-level folder that humans and agents can read.',
-  },
-  {
-    name: 'Local Development',
-    href: '/docs/dev',
-    icon: DexDevIcon,
-    description:
-      'File watching, live reload, and forwarded browser logs in one quiet dev loop.',
-  },
-  {
-    name: 'Deployment',
+    name: 'Deploy',
     href: '/docs/deployment',
     icon: DexDeployIcon,
     description:
-      'Build once and deploy to Docker, a VPS, or hosted platforms with no vendor lock-in.',
+      'Ready-made deployment adapters for Docker, Vercel, Cloudflare, Netlify, Railway, and Render.',
   },
 ];
 
@@ -165,17 +156,15 @@ export default async function HomePage() {
             <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
               <Link
                 href="/docs"
-                className="inline-flex items-center gap-2 rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-semibold text-fd-primary-foreground transition-opacity hover:opacity-90"
+                className="inline-flex items-center rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-semibold text-fd-primary-foreground transition-opacity hover:opacity-90"
               >
-                <span>Read the docs</span>
-                <ArrowRight className="size-4" />
+                Read the docs
               </Link>
               <Link
                 href="/docs/getting-started/your-first-app"
-                className="inline-flex items-center gap-2 rounded-lg border border-fd-border bg-fd-card px-5 py-2.5 text-sm font-semibold text-fd-foreground transition-colors hover:bg-fd-accent"
+                className="inline-flex items-center rounded-lg border border-fd-border bg-fd-card px-5 py-2.5 text-sm font-semibold text-fd-foreground transition-colors hover:bg-fd-accent"
               >
-                <BookOpen className="size-4" />
-                <span>Start a project</span>
+                Start a project
               </Link>
             </div>
           </div>
@@ -189,7 +178,7 @@ export default async function HomePage() {
       <section className="mx-auto max-w-6xl px-6 py-16 sm:py-20">
         <div className="mb-10 max-w-2xl">
           <h2 className="text-2xl font-bold tracking-tight text-fd-foreground sm:text-3xl">
-            Everything Dex gives you
+            Everything included in Dex
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground sm:text-base">
             Take what you need from day one, or add pieces as your project grows. Every part follows
@@ -236,10 +225,9 @@ export default async function HomePage() {
             <div className="mt-6">
               <Link
                 href="/docs"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-fd-primary hover:underline"
+                className="inline-flex items-center text-sm font-medium text-fd-primary hover:underline"
               >
-                <span>Read the introduction</span>
-                <ArrowRight className="size-4" />
+                Read the introduction
               </Link>
             </div>
           </div>
