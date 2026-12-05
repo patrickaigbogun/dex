@@ -1,13 +1,13 @@
 ---
 title: "Cache and Queues"
-description: "Use Bun native Redis caching with @dex/adapter-cache and BullMQ background jobs with @dex/adapter-queue."
+description: "Add Redis caching with @dex/adapter-cache and background job queues with @dex/adapter-queue."
 ---
 
 # Cache and Queues
 
-Use `@dex/adapter-cache` for fast key-value caching on Bun's native Redis client, and `@dex/adapter-queue` for durable background jobs powered by BullMQ.
+Two things keep slow work out of your request path: remembering results you have already computed, and moving work that does not belong in the HTTP response into the background. `@dex/adapter-cache` and `@dex/adapter-queue` handle both with minimal setup.
 
-## 1. Enable and Construct
+## 1. Enable and construct
 
 Enable `cache` and `queue` in `config/adapters/index.ts`:
 
@@ -26,7 +26,7 @@ Run `dex construct`:
 dex construct
 ```
 
-This installs `bullmq`, scaffolds `config/adapters/cache.ts` and `config/adapters/queue.ts`, and adds `REDIS_URL=redis://localhost:6379` to `.env.example`.
+Dex installs the queue dependency, creates `config/adapters/cache.ts` and `config/adapters/queue.ts`, and adds `REDIS_URL=redis://localhost:6379` to `.env.example`.
 
 ## 2. Caching with `@dex/adapter-cache`
 
@@ -42,25 +42,25 @@ export const cache = createCache({
 })
 ```
 
-Connection setup is deferred until your first cache call.
+No connection is opened until your application actually performs its first cache operation.
 
-### Common Cache Operations
+### Basic cache operations
 
 ```ts
-// Set a value with a 60-second TTL
+// Store a value with a 60-second TTL
 await cache.set('user:42', { name: 'Ada' }, 60)
 
 // Read a cached value
 const user = await cache.get<{ name: string }>('user:42')
 
-// Check existence or delete
+// Check existence or delete a key
 const exists = await cache.has('user:42')
 await cache.del('user:42')
 ```
 
-### Read-Through Caching with `remember()`
+### Read-through caching with `remember()`
 
-`remember()` caches computed values (including `null`) and coalesces concurrent misses for the same key so expensive queries only run once:
+Most caching bugs come from writing the same check-compute-store dance everywhere, or from ten concurrent requests missing the cache at once and running the same heavy query ten times. `remember()` handles both: it stores the computed value (including `null`) and coalesces concurrent misses for the same key so the callback runs once:
 
 ```ts
 const stats = await cache.remember('dashboard:stats', 120, async () => {
@@ -68,7 +68,7 @@ const stats = await cache.remember('dashboard:stats', 120, async () => {
 })
 ```
 
-## 3. Background Jobs with `@dex/adapter-queue`
+## 3. Background jobs with `@dex/adapter-queue`
 
 Create a `Queueable` instance using `createQueue`:
 
@@ -87,9 +87,9 @@ export const queue = createQueue({
 })
 ```
 
-### Enqueue Jobs
+### Enqueueing jobs
 
-Use `dispatch()` for the default queue or `enqueue()` to target a named queue:
+Use `dispatch()` to send a job to your `defaultQueue`, or `enqueue()` when you want to target a named queue with per-job options:
 
 ```ts
 await queue.dispatch('welcome-email', { userId: '42' })
@@ -102,9 +102,9 @@ await queue.enqueue(
 )
 ```
 
-### Register Workers
+### Registering workers
 
-Register a processor to handle jobs from a queue:
+Register a processor to handle jobs for a queue and job name:
 
 ```ts
 queue.registerProcessor<{ userId: string }>(
@@ -117,8 +117,8 @@ queue.registerProcessor<{ userId: string }>(
 )
 ```
 
-Call `await queue.close()` during shutdown to close queue and worker connections cleanly.
+During application shutdown, call `await queue.close()` so active queues and workers close cleanly.
 
 ## Next
 
-Review all CLI commands in [CLI](../cli/) or prepare your production rollout in [Deployment](../deployment/).
+Review the full set of commands in [CLI](../cli/) or prepare your release in [Deployment](../deployment/).

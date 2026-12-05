@@ -5,11 +5,11 @@ description: "Deploy Dex apps to Vercel, Docker, Cloudflare, Netlify, Railway, a
 
 # Deployment Platforms
 
-Dex supports six first-class deployment targets: **Vercel**, **Docker**, **Cloudflare**, **Netlify**, **Railway**, and **Render**.
+When you prefer a managed host or containers over running `build/server` on a bare machine, Dex supports six deployment targets out of the box: **Vercel**, **Docker**, **Cloudflare**, **Netlify**, **Railway**, and **Render**.
 
-## Declarative Deploy Configuration
+## Declarative deploy configuration
 
-Enable your target platforms in `config/deploy/index.ts`:
+Start by listing the platforms you target in `config/deploy/index.ts`:
 
 ```ts
 import { defineDeployConfig } from '@dex/core'
@@ -20,11 +20,11 @@ export default defineDeployConfig({
 })
 ```
 
-Run `dex construct` to scaffold typed per-target override stubs in `config/deploy/<target>.ts` (or pass `--dry-run` to preview changes first).
+Run `dex construct` to scaffold typed per-target override files in `config/deploy/<target>.ts`. Pass `--dry-run` first if you want to preview which files Dex will create.
 
-## Generating and Running Deployments
+## Generating and running deployments
 
-Use `dex deploy <target>` to generate platform configuration files and build artifacts:
+Use `dex deploy <target>` to generate the platform configuration and build output for a target:
 
 ```bash
 dex deploy <vercel|docker|cloudflare|netlify|railway|render> [--dry-run] [--prod]
@@ -32,10 +32,10 @@ dex deploy <vercel|docker|cloudflare|netlify|railway|render> [--dry-run] [--prod
 
 ### Vercel
 
-`dex deploy vercel` prepares a **Vercel Build Output API v3** bundle (`.vercel/output/`) with immutable `/assets/*` caching headers, subdomain rewrites, and a serverless API function.
+`dex deploy vercel` prepares a Vercel Build Output API v3 bundle (`.vercel/output/`) with immutable `/assets/*` caching headers, subdomain rewrites, and a serverless API function:
 
 - If the `vercel` CLI is installed, `dex deploy vercel` runs `vercel deploy --prebuilt` automatically (add `--prod` for production).
-- Pass `--dry-run` to generate `.vercel/output/` without invoking `vercel`.
+- Pass `--dry-run` to write `.vercel/output/` without invoking `vercel`.
 
 ### Docker
 
@@ -55,4 +55,4 @@ docker compose up --build -d
 
 ### Netlify and Cloudflare
 
-`dex deploy netlify` and `dex deploy cloudflare` generate platform configuration for serving your static build output and routing rules, then print the exact provider CLI command (`netlify deploy --dir=build` or `wrangler deploy`) to publish.
+`dex deploy netlify` and `dex deploy cloudflare` generate the configuration files needed to serve your static build output and routing rules, then print the exact provider command (`netlify deploy --dir=build` or `wrangler deploy`) to publish.

@@ -1,57 +1,74 @@
 ---
 title: "Path Issues"
+description: "Resolve 404 errors on refresh, config path mismatches, and dynamic route matching issues."
 ---
 
 # Path and Routing Issues
 
-Solutions for routing and path resolution problems.
+Routing bugs often look mysterious at first, especially when a link works in the browser but fails after a hard refresh. Most path issues trace back to one of a few clear causes.
 
-## 404 After Refresh
+## 404 After Refreshing the Browser
 
-**Problem:** Page works with client-side navigation but returns 404 on refresh.
+A page loads cleanly when you click a `<Link>`, then returns `404` when you reload the browser tab.
 
-**Solution:** Ensure SPA fallback is enabled in server:
+That means the browser asked the server directly for `/about` or `/users/123`, and the server did not fall back to the frontend shell. Check two things:
+
+1. Make sure `DEX_API_ONLY` is not set to `1` or `true` in your environment, because API-only mode turns off HTML fallback.
+2. If you built a custom server entry using `@dex/server`, make sure `dexSpaFallback` is mounted after your API routes:
 
 ```ts
 import { dexSpaFallback } from '@dex/server'
 
-app.use(dexSpaFallback({
-  indexHtmlPath: 'build/index.html'
-}))
+app.use(
+  dexSpaFallback({
+    indexHtmlPath: 'build/index.html',
+  })
+)
 ```
 
 ## Routes Not Generating
 
-**Problem:** `dex-router generate` finds no routes.
+When `bunx dex-router generate` finds no pages:
 
-**Solution:**
-- Check `web/pages/` exists with `.tsx` files
-- Verify `dex.config.ts` `pagesDir` path is correct
-- Run `bun install` to ensure dependencies are installed
+- Confirm that `web/pages/` exists and contains `.tsx` files.
+- Check `pagesDir` in `config/core/router.ts` (or `dex.config.ts`) if you moved your pages to a custom folder.
+- Run `bun install` if the `@dex/router` package is missing.
 
-## Configuration Paths Not Working
+## Configuration Paths Not Taking Effect
 
-**Problem:** Config values not being used.
+If changes to `pagesDir` or `layoutsDir` appear to be ignored:
 
-**Solution:**
-- CLI flags override config: `bun run dev --pagesDir src/views`
-- Config must be `dex.config.ts` or `dex.config.js` in project root
-- Restart dev server after config changes
+- Check whether you passed CLI flags such as `--pagesDir` that override your config file.
+- Verify your configuration lives in `config/core/` or `dex.config.ts` at the project root.
+- Restart `dex start` after changing folder paths in config.
 
 ## Dynamic Route Not Matching
 
-**Problem:** `/users/123` doesn't match `[id].tsx`.
+If `/users/123` does not render `web/pages/users/[id].tsx`:
 
-**Solution:**
-- Check route file is in `web/pages/users/[id].tsx`
-- Parameter name must match in code: `const { id } = useParams()`
-- Ensure no conflicting static routes
+- Confirm the file name uses square brackets (`[id].tsx`) rather than parentheses or colon syntax.
+- Read the parameter with the exact same name in your component:
 
-## Catch-All Route Matching Everything
+```tsx
+import { useParams } from '@dex/router/client'
 
-**Problem:** `[...slug].tsx` matches too much.
+export default function UserPage() {
+  const { id } = useParams<{ id: string }>()
+  return <h1>User {id}</h1>
+}
+```
 
-**Solution:**
-- Place catch-all last in folder structure
-- Use more specific routes first: `/admin` before `[...slug]`
-- Check for duplicate routes
+- Check for a static route at the same level, because static paths always match before dynamic ones.
+
+## Catch-All Route Matching Too Much
+
+If `[...slug].tsx` handles paths you expected another page to serve:
+
+- Place specific routes such as `web/pages/admin.tsx` alongside the catch-all file so Dex ranks static and single-parameter routes ahead of `[...slug].tsx`.
+- Scope catch-all routes to a subdirectory such as `web/pages/docs/[...slug].tsx` instead of the root when you only need to match one section.
+- Check for duplicate route files mapping to the same path.
+
+## See Also
+
+- [Routing Rules](../router/routing-rules): Route precedence, dynamic segments, and ignore rules.
+- [SPA Fallback](../server/spa-fallback): How Dex serves `index.html` and pre-rendered pages.

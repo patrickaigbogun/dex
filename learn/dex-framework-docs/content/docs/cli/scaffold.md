@@ -1,11 +1,11 @@
 ---
 title: "Scaffold"
-description: "Create a new Dex workspace with dex scaffold, configure release channels, and install dependencies."
+description: "Create a new Dex workspace with dex scaffold, choose release channels, and prepare project dependencies."
 ---
 
 # Scaffold a New Project
 
-Create a new Dex project with `dex scaffold`:
+Starting a Dex project happens in one command from the terminal, giving both humans and agents a clean, predictable starting point:
 
 ```bash
 dex scaffold my-app
@@ -13,11 +13,11 @@ dex scaffold my-app
 
 ## What `dex scaffold` Does
 
-1. Creates the target directory and verifies it is empty.
-2. Downloads and verifies the template archive checksum (`SHA256SUMS`) from GitHub Releases, or uses a local cache / `--template` path.
-3. Extracts the project skeleton with `config/core/`, `web/`, `routes/api/`, and `lib/api.ts`.
-4. Downloads the matching framework packages and records version metadata in `.dex/metadata.json`.
-5. Runs `bun install` automatically unless `--no-install` is passed.
+1. Creates the target directory and confirms it is empty before writing files.
+2. Downloads and verifies the template archive checksum (`SHA256SUMS`) from GitHub Releases, or reads from your local cache or `--template` path.
+3. Extracts the project layout containing `config/core/`, `web/`, `routes/api/`, and `lib/api.ts`.
+4. Fetches the matching framework packages and records version metadata in `.dex/metadata.json`.
+5. Installs project dependencies automatically unless `--no-install` is passed.
 
 ## Useful Options
 
@@ -27,15 +27,17 @@ dex scaffold my-app
 | `--prerelease` | Use the latest prerelease channel instead of stable |
 | `--template <path>` | Scaffold from a local `.tgz` template archive |
 | `--template-url <url>` | Download a template `.tgz` from a custom URL |
-| `--repo <owner/repo>` | Override the GitHub repository for templates |
-| `--no-install` | Skip running `bun install` after scaffolding |
+| `--repo <owner/repo>` | Override the GitHub repository used for templates |
+| `--no-install` | Skip installing dependencies after scaffolding |
 | `--no-cache`, `--fresh` | Bypass the local template cache |
 
 ## Next Steps After Scaffolding
+
+Move into your new directory and start the development server:
 
 ```bash
 cd my-app
 dex start
 ```
 
-Continue to [Commands](./commands) for the full CLI command reference.
+From there, you can enable adapters in `config/adapters/index.ts` and wire them in with `dex construct`, or explore the full terminal surface in [Commands](./commands).

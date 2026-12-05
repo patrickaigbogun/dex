@@ -5,28 +5,28 @@ description: "Key differences between running dex start in development and dex s
 
 # Dev vs Production
 
-Dex optimizes for instant feedback during development (`dex start`) and hardened performance in production (`dex start -p`).
+Dex separates local work from live traffic so you get fast feedback while writing code and strict, predictable defaults when running in production.
 
 ## Side-by-Side Comparison
 
 | Capability | Development (`dex start`) | Production (`dex start -p`) |
 |---|---|---|
-| **Server execution** | Runs directly from TypeScript source | Executes the compiled `build/server` binary |
+| **Server execution** | Runs directly from your project source | Runs the compiled `build/server` executable |
 | **Asset caching** | Disabled (`Cache-Control: no-store`) | Immutable (`public, max-age=31536000, immutable`) with `?v=<hash>` URLs |
-| **Live reload** | Active via SSE (`/__dev/reload`) | Disabled |
-| **Dev console forwarding** | Forwards browser console logs and uncaught errors to your terminal | Disabled |
-| **Error responses** | Detailed terminal output and browser error overlay with fix hints | Sanitized generic error pages without stack trace leaks |
-| **Response compression** | Disabled by default unless configured | Zstd and Gzip compression enabled by default (`server.compression`) |
-| **Logs** | Colorized pretty output at `debug` level by default | Structured JSON output at `info` level by default, with rotating `logs/dex.log` when `server.logging` is enabled |
-| **CSRF on dev endpoints** | `/__dev/` endpoints exempt in non-production | Strict CSRF verification enforced across mutating routes when `server.csrf` is enabled |
+| **Live reload** | Active while editing files | Disabled |
+| **Browser log forwarding** | Forwards browser console logs and uncaught errors to your terminal | Disabled |
+| **Error responses** | Detailed terminal output and browser error overlay with fix hints | Sanitized generic error pages without stack trace details |
+| **Response compression** | Disabled by default unless configured | Enabled by default via `server.compression` |
+| **Logs** | Colorized readable output at `debug` level by default | Structured JSON output at `info` level by default, with rotating `logs/dex.log` files when `server.logging` is enabled |
+| **CSRF checks** | Development reload routes are exempt | Strict CSRF verification enforced across mutating routes when `server.csrf` is enabled |
 
 ## Port Selection
 
-Both modes read `PORT` from the environment or `server.port` in `config/core/server.ts` (default `7990`). If the configured port is busy, Dex automatically selects the next available port and logs the active URL.
+Both modes read `PORT` from your environment or `server.port` in `config/core/server.ts`, which defaults to `7990`. If that port is already in use, Dex selects the next available port and prints the active URL in your terminal.
 
 ## Skipping Watchers in Development
 
-If you want to run the development server without file watchers (for example in a custom process manager), pass `--no-watch`:
+If you want to run the development server without file watchers, for example under your own process manager, pass `--no-watch`:
 
 ```bash
 dex start --no-watch
@@ -34,4 +34,4 @@ dex start --no-watch
 
 ## Next
 
-Explore the [Router](../router/) section to master dynamic routes, nested layouts, loaders, and navigation hooks.
+Explore the [Router](../router/) section to dive deeper into dynamic routes, nested layouts, server loaders, and navigation hooks.

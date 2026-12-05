@@ -1,56 +1,128 @@
 import Link from 'next/link';
+import { ArrowRight, BookOpen, Terminal } from 'lucide-react';
 import {
-  ArrowRight,
-  BookOpen,
-  Blocks,
-  Globe,
-  Layers,
-  Rocket,
-  Terminal,
-} from 'lucide-react';
+  DexAuthIcon,
+  DexCacheIcon,
+  DexCliIcon,
+  DexClientIcon,
+  DexConceptsIcon,
+  DexDatabaseIcon,
+  DexDeployIcon,
+  DexDevIcon,
+  DexLoggingIcon,
+  DexMailIcon,
+  DexQueueIcon,
+  DexRoutingIcon,
+  DexServerIcon,
+  DexStorageIcon,
+  DexValidationIcon,
+} from '@/components/dex-feature-icons';
 
-const capabilities = [
-  {
-    name: 'The Dex CLI',
-    href: '/docs/cli',
-    icon: Terminal,
-    description:
-      'A core part of Dex. Built so you and your agents can interact with Dex purely from the terminal, from starting a project and adding features to shaping and building your codebase.',
-  },
-  {
-    name: 'Pages and Routing',
-    href: '/docs/router',
-    icon: Layers,
-    description:
-      'Add a file and you have a page. Nested layouts, dynamic paths, page metadata, and data loading all follow the folder structure of your project.',
-  },
-  {
-    name: 'APIs, Server, and Typed Client',
-    href: '/docs/server',
-    icon: Globe,
-    description:
-      'Write backend endpoints right next to your pages and call them with a typed API client that stays in sync with your routes, with logging and security defaults already wired.',
-  },
-  {
-    name: 'Adapters',
-    href: '/docs/adapters',
-    icon: Blocks,
-    description:
-      'Add a database, authentication, file storage, email, caching, or background jobs with a single command when your app needs them.',
-  },
+const features = [
   {
     name: 'Core Concepts',
     href: '/docs/core-concepts',
-    icon: BookOpen,
+    icon: DexConceptsIcon,
     description:
-      'A short course on the mentality behind Dex, so the structure and conventions make sense before you write much code.',
+      'A short course on the mentality behind Dex so you can hold the whole framework in your head.',
+  },
+  {
+    name: 'CLI',
+    href: '/docs/cli',
+    icon: DexCliIcon,
+    description:
+      'Create projects, add features, read docs, and ship builds purely from the terminal.',
+  },
+  {
+    name: 'Routing',
+    href: '/docs/router',
+    icon: DexRoutingIcon,
+    description:
+      'Turn files into pages with nested layouts, dynamic paths, metadata, and data loading.',
+  },
+  {
+    name: 'Server and APIs',
+    href: '/docs/server',
+    icon: DexServerIcon,
+    description:
+      'Write backend endpoints beside your pages with compression and security defaults ready.',
+  },
+  {
+    name: 'Typed API Client',
+    href: '/docs/pie',
+    icon: DexClientIcon,
+    description:
+      'Call your API or external services with end-to-end types, retries, and backoff built in.',
+  },
+  {
+    name: 'Validation',
+    href: '/docs/server',
+    icon: DexValidationIcon,
+    description:
+      'Validate inputs and payloads once and return clear, consistent error responses.',
+  },
+  {
+    name: 'Database',
+    href: '/docs/adapters/database',
+    icon: DexDatabaseIcon,
+    description:
+      'Connect Postgres or SQLite and manage schema changes through one steady workflow.',
+  },
+  {
+    name: 'Authentication',
+    href: '/docs/adapters/auth',
+    icon: DexAuthIcon,
+    description:
+      'Add user accounts, sessions, and protected routes without hand-rolling auth plumbing.',
+  },
+  {
+    name: 'Storage',
+    href: '/docs/adapters/storage',
+    icon: DexStorageIcon,
+    description:
+      'Read and write files through one interface across local development and cloud buckets.',
+  },
+  {
+    name: 'Email',
+    href: '/docs/adapters/mail',
+    icon: DexMailIcon,
+    description:
+      'Send transactional mail with retries and background delivery so requests stay responsive.',
+  },
+  {
+    name: 'Caching',
+    href: '/docs/adapters/cache-and-queues',
+    icon: DexCacheIcon,
+    description:
+      'Store hot reads and shared state with a simple interface and clean expiration.',
+  },
+  {
+    name: 'Background Queues',
+    href: '/docs/adapters/cache-and-queues',
+    icon: DexQueueIcon,
+    description:
+      'Move slow work off the request path into background jobs with retries built in.',
+  },
+  {
+    name: 'Logging',
+    href: '/docs/server/logging',
+    icon: DexLoggingIcon,
+    description:
+      'Structured logs and request IDs in one top-level folder that humans and agents can read.',
+  },
+  {
+    name: 'Local Development',
+    href: '/docs/dev',
+    icon: DexDevIcon,
+    description:
+      'File watching, live reload, and forwarded browser logs in one quiet dev loop.',
   },
   {
     name: 'Deployment',
     href: '/docs/deployment',
-    icon: Rocket,
+    icon: DexDeployIcon,
     description:
-      'Build your application once and deploy it wherever you prefer, from a container or VPS to hosted platforms.',
+      'Build once and deploy to Docker, a VPS, or hosted platforms with no vendor lock-in.',
   },
 ];
 
@@ -110,37 +182,31 @@ dex scaffold my-app && cd my-app && dex start`}</code>
       <section className="mx-auto max-w-6xl px-6 py-16 sm:py-20">
         <div className="mb-10 max-w-2xl">
           <h2 className="text-2xl font-bold tracking-tight text-fd-foreground sm:text-3xl">
-            What Dex handles for you
+            Everything Dex gives you
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground sm:text-base">
-            You should not have to assemble five separate tools just to start building. Dex brings
-            the everyday parts of a web application together under one roof, with each piece
-            staying out of your way until you need it.
+            Take what you need from day one, or add pieces as your project grows. Every part follows
+            the same calm conventions and lives right inside your codebase.
           </p>
         </div>
 
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {capabilities.map((item) => {
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {features.map((item) => {
             const Icon = item.icon;
             return (
               <Link
-                key={item.href}
+                key={item.name}
                 href={item.href}
-                className="group flex flex-col justify-between rounded-xl border border-fd-border bg-fd-card p-6 transition-colors hover:border-fd-primary/50 hover:bg-fd-accent/40"
+                className="group flex flex-col justify-between rounded-xl border border-fd-border bg-fd-card p-5 transition-colors hover:border-fd-primary/50 hover:bg-fd-accent/40"
               >
                 <div>
-                  <div className="mb-4 inline-flex size-10 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary/60 text-fd-foreground">
-                    <Icon className="size-5" />
+                  <div className="mb-3.5 inline-flex size-9 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary/60 text-fd-foreground">
+                    <Icon className="size-4.5" />
                   </div>
-                  <h3 className="text-lg font-semibold text-fd-foreground">{item.name}</h3>
-                  <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground">
+                  <h3 className="text-base font-semibold text-fd-foreground">{item.name}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">
                     {item.description}
                   </p>
-                </div>
-
-                <div className="mt-5 inline-flex items-center gap-1.5 text-sm font-medium text-fd-primary">
-                  <span>Read about {item.name}</span>
-                  <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
                 </div>
               </Link>
             );

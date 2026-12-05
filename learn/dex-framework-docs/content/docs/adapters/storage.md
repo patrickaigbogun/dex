@@ -1,13 +1,13 @@
 ---
 title: "Storage"
-description: "Store files with S3 via Bun.S3Client, local filesystem storage, and typed browser storage helpers."
+description: "Store files in S3-compatible object storage or on the local filesystem, and persist typed values in the browser."
 ---
 
 # Storage
 
-`@dex/adapter-storage` provides one consistent interface for **S3-compatible object storage** and **local filesystem storage**, plus a typed helper for browser `localStorage` and `sessionStorage`.
+Files tend to live in one place during local development and another in production. `@dex/adapter-storage` gives you one server API for both S3-compatible object storage and the local filesystem, along with a typed helper for browser storage.
 
-## 1. Enable and Construct
+## 1. Enable and construct
 
 Enable `storage` in `config/adapters/index.ts`:
 
@@ -21,7 +21,7 @@ export default defineAdaptersConfig({
 
 Run `dex construct` to scaffold `config/adapters/storage.ts` and add `S3_BUCKET`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` to `.env.example`.
 
-## 2. Server Storage (`s3` and `fs`)
+## 2. Server storage (`s3` and `fs`)
 
 Create a storage instance with `createStorageAdapter`:
 
@@ -39,7 +39,7 @@ export const storage = createStorageAdapter({
 })
 ```
 
-For local development or single-server deployments, switch to the `fs` driver without changing any calling code:
+For local development or single-server setups, switch `driver` to `'fs'` without touching any of the code that reads or writes files:
 
 ```ts
 export const storage = createStorageAdapter({
@@ -48,11 +48,11 @@ export const storage = createStorageAdapter({
 })
 ```
 
-The `fs` driver enforces strict path containment so keys containing traversal segments (`..`) or symlink escapes are rejected.
+The `fs` driver keeps all reads and writes confined to `rootDir`, rejecting keys that contain traversal segments (`..`) or follow symlinks outside that directory.
 
-### Storage Operations
+### Common storage operations
 
-Every `DexStorage` driver supports:
+Every `DexStorage` driver supports the same set of operations:
 
 ```ts
 // Upload text, binary data, ArrayBuffer, or Blob
@@ -60,7 +60,7 @@ await storage.put('avatars/user-1.png', fileBytes, {
   contentType: 'image/png',
 })
 
-// Check existence and read
+// Check existence and read bytes
 if (await storage.exists('avatars/user-1.png')) {
   const bytes = await storage.get('avatars/user-1.png')
 }
@@ -74,7 +74,7 @@ const files = await storage.list('avatars/')
 // Delete an object
 await storage.delete('avatars/user-1.png')
 
-// Generate a presigned URL (S3 driver)
+// Generate a presigned URL (when supported by the driver)
 const uploadUrl = storage.presign?.('avatars/user-1.png', {
   method: 'PUT',
   expiresIn: 300,
@@ -82,9 +82,9 @@ const uploadUrl = storage.presign?.('avatars/user-1.png', {
 })
 ```
 
-## 3. Browser Storage (`createBrowserStorage`)
+## 3. Browser storage (`createBrowserStorage`)
 
-On the client, use `createBrowserStorage` for typed JSON persistence with key prefixing and optional TTL expiration:
+When you need to persist small pieces of client state across reloads or tabs, `createBrowserStorage` wraps `localStorage` and `sessionStorage` with JSON serialization, key prefixing, and optional expiration:
 
 ```ts
 import { createBrowserStorage } from '@dex/adapter-storage'

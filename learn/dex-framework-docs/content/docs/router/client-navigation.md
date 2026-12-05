@@ -5,11 +5,11 @@ description: "Navigate with Link and Redirect, read loader data, inspect router 
 
 # Client Navigation
 
-Import navigation components and hooks from `@dex/router/client` to move smoothly between routes without full-page reloads.
+Import navigation components and hooks from `@dex/router/client` to move between pages without triggering full-page browser reloads.
 
 ## `<Link />`
 
-`<Link />` renders a standard `<a>` element that handles in-app navigation, active link styling, safe URL validation, and smart prefetching:
+`<Link />` renders a standard `<a>` element that handles in-app transitions, active link styling, URL validation, and prefetching:
 
 ```tsx
 import { Link } from '@dex/router/client'
@@ -36,15 +36,15 @@ export function Navbar() {
 
 Key `<Link />` props:
 
-- `to` or `href` — Destination path or external URL.
-- `prefetch` — `'intent'` (default: prefetches on hover or focus), `'render'` (prefetches on mount), or `'none'` / `false`. Respects browser Data Saver preferences automatically.
-- `replace` — Replaces the current browser history entry instead of pushing a new one.
-- `activeClassName` — Added automatically when the link matches the current route (`aria-current="page"` is also set).
-- `exact` — Defaults to `true`. Set `exact={false}` to keep a parent nav link active on child routes like `/blog/my-post`.
+- `to` or `href`: Destination path or external URL.
+- `prefetch`: `'intent'` by default, which prefetches on hover or focus. You can also pass `'render'` to prefetch on mount, or `'none'` / `false` to disable it. Browser Data Saver preferences are respected automatically.
+- `replace`: Replaces the current browser history entry instead of pushing a new one.
+- `activeClassName`: Added automatically when the link matches the current route, alongside `aria-current="page"`.
+- `exact`: Defaults to `true`. Set `exact={false}` to keep a parent navigation link active on nested routes such as `/blog/my-post`.
 
 ## Programmatic Navigation and `<Redirect />`
 
-Use `useNavigate()` to navigate from event handlers, or `<Redirect />` for declarative redirects:
+Use `useNavigate()` when you need to navigate from an event handler, or `<Redirect />` when a component should redirect declaratively:
 
 ```tsx
 import { Redirect, useNavigate } from '@dex/router/client'
@@ -64,11 +64,11 @@ export function LoginSuccess({ isNewUser }: { isNewUser: boolean }) {
 }
 ```
 
-Pass `{ scroll: false }` to `navigate()` if you want to preserve the current scroll position across a route transition.
+Pass `{ scroll: false }` to `navigate()` when you want to keep the current scroll position across a transition.
 
 ## Reading Route Data with `useLoaderData()`
 
-When a page exports a `loader()`, call `useLoaderData()` inside your component. It works consistently whether the page was server-rendered, streamed with PPR, or navigated to on the client:
+When a page exports a `loader()`, call `useLoaderData()` inside your component. It works the same way whether the page was server-rendered, streamed with PPR, or visited through client navigation:
 
 ```tsx
 import { useLoaderData } from '@dex/router/client'
@@ -91,13 +91,13 @@ export default function ProfilePage() {
 | `useParams<T>()` | Object of matched params | Read `[id]` or `[...slug]` values |
 | `useQuery()` | `URLSearchParams` | Read `?tab=billing` query parameters |
 | `useLocation()` | `{ pathname, search, hash }` | Inspect current URL parts |
-| `useIsNavigating()` | `boolean` | Show a subtle progress bar during route transitions |
+| `useIsNavigating()` | `boolean` | Show a subtle progress bar during transitions |
 | `useNavigate()` | `(to, options?) => void` | Navigate imperatively |
 | `usePrefetch()` | `(to) => Promise<void>` | Warm a route before the user clicks |
 
 ## Client-Only Components
 
-Wrap browser-only widgets (such as charts or canvas editors that depend on `window` or `localStorage`) in `<ClientOnly>` or `clientOnly()` so they do not run during static pre-rendering or SSR:
+Wrap browser-only widgets, such as charts or canvas editors that rely on `window` or `localStorage`, in `<ClientOnly>` or `clientOnly()` so they only mount in the browser and never run during static pre-rendering or SSR:
 
 ```tsx
 import { ClientOnly } from '@dex/router/client'
@@ -111,10 +111,14 @@ export default function AnalyticsPage() {
 }
 ```
 
+## Subdomain Routing
+
+When you pass a `subdomains` map such as `{ blog: '/blog' }` to `<FileRouter />`, requests on `blog.example.com` resolve against `web/pages/blog/` while keeping browser URLs and `<Link />` destinations clean, such as `/post-1` instead of `/blog/post-1`.
+
 ## Scroll Restoration and Error Handling
 
-Dex automatically scrolls to the top on navigation, scrolls smoothly to `#hash` targets, and restores scroll positions when users click Back or Forward. If a route or data loader throws, Dex catches the error in an automatic boundary and renders `web/pages/_error.tsx` when present.
+Dex scrolls to the top on navigation, scrolls smoothly to `#hash` targets, and restores scroll positions when visitors use the browser Back and Forward buttons. If a route or `loader()` throws an error, Dex catches it in an automatic error boundary and renders `web/pages/_error.tsx` if you have defined one.
 
 ## Next
 
-Proceed to [Server](../server/) to configure security, compression, structured logging, and production server behavior.
+Proceed to [Server](../server/) to configure security, compression, structured logging, and your production server.

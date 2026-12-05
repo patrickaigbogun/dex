@@ -1,23 +1,23 @@
 ---
 title: "Server"
-description: "Configure your Dex Elysia server for static assets, rendering modes, security, compression, and logging."
+description: "Configure your Dex server for static assets, rendering modes, security, compression, and logging."
 ---
 
 # Server
 
-Dex runs on a unified Elysia HTTP server across development and production. It serves your `routes/api/` endpoints, handles `ssr`, `isr`, `ppr`, `ssg`, and `spa` page rendering, serves cache-busted static assets, and includes production-ready security and observability out of the box.
+Dex runs one HTTP server across both development and production. From a single place, it serves your `routes/api/` endpoints, handles `ssr`, `isr`, `ppr`, `ssg`, and `spa` page rendering, delivers cache-busted static assets, and applies security defaults, compression, and structured logging.
 
 ## Reading Order
 
-1. [Serving Assets](./serving-assets) — Serve `/assets/*` with proper caching headers in development and production.
-2. [SPA Fallback](./spa-fallback) — Understand how frontend routes, pre-rendered HTML, subdomains, and Google Fonts are served.
-3. [Dev Reload](./dev-reload) — Live browser reload and console forwarding in development.
-4. [Logging](./logging) — Structured application logging, request IDs, console/fetch capture, and rotating `logs/dex.log` files.
-5. [Production Server](./production) — CSRF protection, Zstd/Gzip compression, API-only mode, and running `build/server`.
+1. [Serving Assets](./serving-assets): Deliver `/assets/*` with environment-aware cache headers.
+2. [SPA Fallback](./spa-fallback): Serve pre-rendered HTML, subdomain redirects, Google Fonts, and fallback routes.
+3. [Dev Reload](./dev-reload): Refresh the browser automatically during development.
+4. [Logging](./logging): Structured application logging, request correlation IDs, and rotating `logs/dex.log` files.
+5. [Production Server](./production): CSRF protection, Zstd and Gzip compression, API-only mode, and running `build/server`.
 
 ## Server Configuration Overview
 
-Configure server behavior in `config/core/server.ts`:
+You configure how the server behaves in `config/core/server.ts`:
 
 ```ts
 import { defineServerConfig } from '@dex/core'
@@ -38,9 +38,9 @@ export default defineServerConfig({
 })
 ```
 
-## Elysia Route Macros and Web Handlers
+## Route Macros and Web Handlers
 
-`@dex/core` exports `dexMacros()` and `mountWebHandler()` so you can add HTTP cache headers declaratively or mount standard Fetch handlers inside `routes/api/`:
+`@dex/core` provides `dexMacros()` for declarative HTTP cache headers and `mountWebHandler()` for mounting standard Fetch handlers alongside your `routes/api/` endpoints:
 
 ```ts
 import { Elysia } from 'elysia'
@@ -59,3 +59,7 @@ mountWebHandler(publicRoutes, '/webhook', async (req) => {
   return Response.json({ ok: true })
 })
 ```
+
+## Calling Your Server APIs
+
+Once your API routes are in place under `routes/api/`, you do not have to maintain request types or URL strings by hand on the frontend. Pair your server routes with [Pie (Typed API Client)](../pie/) to generate and call a typed client that stays aligned with your API endpoints.

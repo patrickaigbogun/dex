@@ -5,7 +5,7 @@ description: "Capture single URL parameters and catch-all path segments in Dex p
 
 # Dynamic Routes
 
-Use bracket syntax in filenames or folders under `web/pages/` to match dynamic URL segments.
+When a page needs to respond to different IDs, slugs, or nested paths, wrap the filename or folder name under `web/pages/` in square brackets.
 
 ## Single Dynamic Segment
 
@@ -28,17 +28,17 @@ export default function UserProfile() {
 | `/users/jane.doe` | `{ id: 'jane.doe' }` |
 | `/users/hello%20world` | `{ id: 'hello world' }` |
 
-Percent-encoded URL segments are automatically decoded.
+Percent-encoded URL segments are decoded automatically before reaching your component.
 
 ## Nested Dynamic Segments
 
-You can combine static and dynamic segments in folders:
+You can mix static folders and dynamic segments at any depth:
 
 ```text
 web/pages/orgs/[orgId]/projects/[projectId].tsx
 ```
 
-Matches `/orgs/acme/projects/web` with:
+Visiting `/orgs/acme/projects/web` populates both parameters:
 
 ```ts
 const { orgId, projectId } = useParams<{ orgId: string; projectId: string }>()
@@ -46,7 +46,7 @@ const { orgId, projectId } = useParams<{ orgId: string; projectId: string }>()
 
 ## Catch-All Routes
 
-Use `[...param]` to match one or more remaining path segments as an array of strings:
+Use `[...param]` to capture one or more trailing path segments as an array of strings:
 
 ```tsx
 // web/pages/docs/[...slug].tsx
@@ -66,7 +66,7 @@ export default function DocsCatchAll() {
 
 ## Using Params in Server Loaders
 
-Dynamic parameters are also passed to `loader({ params })` on the server:
+Every matched parameter is also handed to your page's server `loader({ params })` function, so you can fetch records on the server and read the result with `useLoaderData()`:
 
 ```tsx
 import type { LoaderContext } from '@dex/router'
@@ -84,8 +84,8 @@ export default function UserPage() {
 
 ## Route Precedence
 
-Static routes always take priority over dynamic `[param]` routes, which take priority over catch-all `[...slug]` routes. For example, `/users/new` matches `web/pages/users/new.tsx` before `web/pages/users/[id].tsx`.
+Static routes always take priority over dynamic `[param]` routes, and dynamic `[param]` routes take priority over catch-all `[...slug]` routes. For example, `/users/new` matches `web/pages/users/new.tsx` before `web/pages/users/[id].tsx`.
 
 ## Next
 
-Learn how to link between routes, prefetch data, and handle navigation state in [Client Navigation](./client-navigation).
+Learn how to link between routes, prefetch data, and work with navigation state in [Client Navigation](./client-navigation).

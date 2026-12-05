@@ -1,77 +1,42 @@
 ---
 title: "Overview"
+description: "Writing principles and organization guidelines for the Dex documentation."
 ---
 
+# Documentation Guidelines
 
-**Guideline**
-1. Start every feature from the beginner path.
-   - Each topic should answer: “What is this?”, “Why would I use it?”, “What do I build with it?”, and “What do I need to know next?”
-   - Do not start with APIs or file lists. Start with the user outcome.
+Good documentation helps a reader go from zero context to a working application without having to guess what happens next. These guidelines keep every page in the Dex docs clear, honest, and easy to follow.
 
-2. Organize docs by learning stage, not by file location.
-   - Landing page
-   - Getting started
-   - Core concepts
-   - Feature guides ([Router](../router/), [Server](../server/), [Dev](../dev/), [CLI](../cli/), [Pie](../pie/))
-   - API reference ([Reference](../reference/))
+## Core Principles
+
+1. **Start from the reader's goal.**
+   Each page should begin with what a feature does, why someone would reach for it, and what they can build with it. Save exhaustive option tables for the reference pages.
+
+2. **Organize by learning stage.**
+   Readers move naturally from orientation to practice to reference:
+   - Getting Started ([Getting Started](../getting-started/))
+   - Core Concepts ([Core Concepts](../core-concepts/))
+   - Feature Guides ([Router](../router/), [Server](../server/), [Dev](../dev/), [CLI](../cli/), [Pie](../pie/), [Adapters](../adapters/))
    - Recipes ([Recipes](../recipes/))
    - Deployment ([Deployment](../deployment/))
+   - Reference ([Reference](../reference/))
    - Troubleshooting ([Troubleshooting](../troubleshooting/))
-   - Migration and edge cases
 
-3. Make each page do one job.
-   - A guide teaches a workflow.
-   - A reference documents behavior and options.
-   - A recipe solves a specific task.
-   - A concept page explains a mental model.
-   - Do not mix all four in one page unless the page is tiny.
+3. **Give every page one job.**
+   A guide walks through a workflow. A concept page builds a mental model. A recipe solves one concrete task. A reference page lists exact options, defaults, and signatures. Keeping those roles separate prevents pages from feeling scattered.
 
-4. Write like the reader is new to Dex, not new to programming.
-   - Define terms the first time they appear.
-   - Avoid “obviously” assumptions.
-   - Explain where files live, what runs when, and what changes are generated.
-   - Prefer “here’s the shape of the system” before “here’s the API.”
+4. **Assume the reader knows programming, not Dex.**
+   Define Dex terms the first time they appear. Show where files live, what commands run, and what files are generated rather than treating conventions as obvious.
 
-5. Cover behavior completely.
-   - Laravel-style docs are strong because they document what happens, not just what exists.
-   - For each feature, include defaults, precedence, failure modes, and edge cases.
-   - If something is configurable, document the precedence order and examples for each level.
+5. **Document behavior completely.**
+   Do not stop at the happy path. Explain defaults, precedence rules (such as CLI flags overriding config files), common failure modes, and edge cases.
 
-6. Include examples in every major feature doc.
-   - Happy path example
-   - Minimal example
-   - Customization example
-   - One or two “real world” examples
-   - A troubleshooting note if the feature commonly fails in one way
+6. **Show complete, runnable examples.**
+   Whenever a page answers "how do I do X in Dex?", include a small, realistic example the reader can adapt right away.
 
-7. Keep reference docs separate from narrative docs.
-   - Narrative docs should read like a path.
-   - Reference docs should be exhaustive and structured.
-   - This prevents the “I read the docs and still can’t use the framework” problem.
+7. **Keep the abstraction consistent.**
+   Speak in Dex's own terms: pages, layouts, routes, loaders, adapters, config files, and builds. Mention underlying tools only when the reader genuinely needs to configure or debug them.
 
-8. Add a docs coverage checklist for every package.
-   - What it does
-   - When to use it
-   - When not to use it
-   - Minimal example
-   - Full example
-   - Configuration
-   - Defaults
-   - Edge cases
-   - Common errors
-   - Related features
+## Writing Tone
 
-**Recommended structure**
-- “Start here” for first-time users
-- “Build your first app” for a guided end-to-end path
-- “Core concepts” for packages, routing, runtime, build-time, and conventions
-- “Router”, “Server”, “Dev”, “CLI”, “Pie” as feature guides with full behavior coverage
-- “Recipes” for real use cases like custom paths, API-only deploy, prerendering, monorepo layout
-- “Reference” for CLI flags, config fields, exported functions, and defaults
-- “Troubleshooting” for errors, build issues, and path-resolution problems
-
-**Writing rule of thumb**
-- If a page teaches you how to accomplish a task, it should feel like a tutorial.
-- If a page explains how something behaves, it should feel like a specification.
-- If a page answers “how do I do X with Dex?”, it should include one complete example that you can copy and run.
-
+Aim for a calm, unhurried, conversational voice. Write directly to the reader, explain one idea at a time, and let clear examples carry the weight instead of marketing adjectives.

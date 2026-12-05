@@ -5,9 +5,11 @@ description: "Write pages with server loaders, select rendering strategies, comp
 
 # Pages and Layouts
 
-Every route in `web/pages/` exports a React component as `default`. Alongside the component, you can export `metadata`, `layout`, and a server-only `loader` function.
+Every route file in `web/pages/` exports a page component as `default`. Alongside that component, a page can export `metadata`, `layout`, and a server-only `loader` function.
 
 ## Basic Page
+
+A minimal page exports a single component:
 
 ```tsx
 // web/pages/about.tsx
@@ -23,7 +25,7 @@ export default function AboutPage() {
 
 ## Server Data Loading with `loader()` and `useLoaderData()`
 
-Export `loader` from a page to run code exclusively on the server before rendering or during client navigation. Read the returned JSON data inside your component with `useLoaderData()`:
+When a page needs data from the server before rendering or during client navigation, export a `loader` function. Inside your component, read the returned JSON data with `useLoaderData()`:
 
 ```tsx
 // web/pages/dashboard.tsx
@@ -66,21 +68,21 @@ export default function DashboardPage() {
 }
 ```
 
-`LoaderContext` gives you:
+`LoaderContext` gives you what you need to inspect the incoming request:
 
-- `params` — Dynamic route parameters from the URL.
-- `query` — Standard `URLSearchParams` for query strings.
-- `request` — The incoming `Request` object.
-- `url` — Parsed `URL` instance.
-- `cookies` — Bun's `Bun.CookieMap` for reading request cookies cleanly.
+- `params`: Dynamic route parameters captured from the URL.
+- `query`: Standard `URLSearchParams` for reading query strings.
+- `request`: The incoming `Request` object.
+- `url`: Parsed `URL` instance.
+- `cookies`: Helper for reading cookies on the request.
 
-Any server-only imports used only by `loader` are automatically stripped from client browser bundles.
+Any server-only imports used exclusively inside `loader` are stripped from browser bundles automatically.
 
-## Page Metadata and React 19 `<Head />`
+## Page Metadata and `<Head />`
 
-Dex gives you three ways to manage `<title>`, `<meta>`, Open Graph, and Twitter Card tags:
+Dex gives you three clear ways to manage `<title>`, `<meta>`, Open Graph, and Twitter Card tags:
 
-1. **Static `metadata` export** — Used at build time for SSG and at request time for SSR, ISR, and PPR:
+1. **Static `metadata` export**: Used at build time for `ssg` and on each request for `ssr`, `isr`, and `ppr`:
 
 ```tsx
 import type { Metadata } from '@dex/router'
@@ -94,7 +96,7 @@ export const metadata: Metadata = {
 }
 ```
 
-2. **Declarative `<Head />` component** — Leverages React 19 native metadata hoisting inside JSX, ideal when metadata depends on loader data:
+2. **Declarative `<Head />` component**: Place `<Head />` directly inside your JSX when tags depend on data returned by `loader()`:
 
 ```tsx
 import { Head, useLoaderData } from '@dex/router/client'
@@ -117,16 +119,16 @@ export default function ArticlePage() {
 }
 ```
 
-3. **`useHead()` hook** — Imperatively updates `document.title` and `<meta>` tags on the client and restores them on unmount.
+3. **`useHead()` hook**: Imperatively updates `document.title` and `<meta>` tags in the browser and restores the previous values when the component unmounts.
 
 ## Per-Page Rendering Strategies
 
-Override the app's default `renderStrategy` in `metadata`:
+You can override your project's default `renderStrategy` on any page by setting it in `metadata`:
 
-- `'spa'` — Client-side rendering only.
-- `'ssg'` — Pre-rendered once at build time.
-- `'ssr'` — Rendered on the server on every request.
-- `'isr'` — Cached on the server and revalidated in the background after `revalidate` seconds:
+- `'spa'`: Renders only in the browser on the client.
+- `'ssg'`: Pre-renders static HTML once during `dex build`.
+- `'ssr'`: Renders on the server on every request.
+- `'isr'`: Serves cached HTML and refreshes it in the background after `revalidate` seconds:
 
 ```tsx
 export const metadata: Metadata = {
@@ -135,11 +137,11 @@ export const metadata: Metadata = {
 }
 ```
 
-- `'ppr'` — Partial Prerendering: serves an immediate static shell from build time and streams dynamic `<Suspense>` boundaries on request.
+- `'ppr'`: Serves an immediate static shell from build time and streams dynamic `<Suspense>` regions on request.
 
 ## Layouts
 
-Create `web/layouts/global.tsx` to wrap every page in your application, and add named layouts like `web/layouts/dashboard.tsx` for sections that share sidebars or navigation:
+Create `web/layouts/global.tsx` to wrap every page in your application. When a section needs its own navigation or sidebar, add a named layout such as `web/layouts/dashboard.tsx` and select it from the page:
 
 ```tsx
 // web/pages/billing.tsx
@@ -154,4 +156,4 @@ export default function BillingPage() {
 
 ## Next
 
-Continue to [Configuration](./configuration) to see how `config/` controls routing, server security, logging, adapters, and deployments.
+Continue to [Configuration](./configuration) to see how `config/` keeps your core settings, adapters, and deployments organized.

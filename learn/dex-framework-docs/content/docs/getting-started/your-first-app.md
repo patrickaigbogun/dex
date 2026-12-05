@@ -1,26 +1,28 @@
 ---
 title: "Your First App"
-description: "Step-by-step tutorial to create a Dex app with pages, layouts, server loaders, and an API route."
+description: "Step-by-step guide to creating a Dex app with pages, layouts, server loaders, and an API endpoint."
 ---
 
 # Your First App
 
-In this guide, you will scaffold a Dex project, add a new page with a server data loader, create a shared layout, and add an API route.
+In this guide, you will scaffold a fresh Dex project, add a page with metadata, load data on the server, wrap your pages in a shared layout, and expose an API endpoint.
 
 ## 1. Scaffold the Project
+
+Create a new workspace and move into it:
 
 ```bash
 dex scaffold hello-dex
 cd hello-dex
 ```
 
-Start the development server:
+Start the local development server:
 
 ```bash
 dex start
 ```
 
-Visit `http://localhost:7990`. Whenever you edit a page, layout, stylesheet, or config file, your browser reloads automatically.
+Open `http://localhost:7990` in your browser. As you edit pages, layouts, stylesheets, or configuration files, Dex updates your running application and reloads the browser automatically.
 
 ## 2. Create a Page with Metadata
 
@@ -37,7 +39,7 @@ export default function AboutPage() {
         description="Learn more about our application."
       />
       <h1 className="text-3xl font-semibold">About</h1>
-      <p>Built with React 19, Bun, and Dex.</p>
+      <p>Welcome to my first Dex application.</p>
       <Link to="/" className="underline">
         Back home
       </Link>
@@ -46,11 +48,11 @@ export default function AboutPage() {
 }
 ```
 
-Navigate to `http://localhost:7990/about` to see your new route.
+Visit `http://localhost:7990/about` in your browser to see your new page.
 
 ## 3. Load Data on the Server
 
-Export a `loader` function from any page to fetch data on the server, then read it in your component with `useLoaderData()`:
+When a page needs data before it renders, export a `loader` function alongside your component. Dex runs `loader` on the server and makes the returned JSON available inside your component through `useLoaderData()`:
 
 ```tsx
 // web/pages/posts/[slug].tsx
@@ -81,11 +83,11 @@ export default function PostPage() {
 }
 ```
 
-Dex automatically removes server-only `loader` code from browser bundles while keeping `useLoaderData()` working seamlessly across server rendering and client-side navigation.
+Server-only code inside `loader` is automatically excluded from browser bundles, while `useLoaderData()` continues to work across both initial server renders and client-side navigation.
 
 ## 4. Add a Shared Layout
 
-`web/layouts/global.tsx` wraps every page in your app:
+Place a global layout at `web/layouts/global.tsx` to wrap every page in your application:
 
 ```tsx
 import type { PropsWithChildren } from 'react'
@@ -106,7 +108,7 @@ export default function GlobalLayout({ children }: PropsWithChildren) {
 
 ## 5. Add an API Endpoint
 
-Add or edit a route module under `routes/api/` and mount it in `routes/api/index.ts`:
+Add a route module under `routes/api/` and mount it in `routes/api/index.ts`. First, create `routes/api/hello.ts`:
 
 ```ts
 // routes/api/hello.ts
@@ -123,7 +125,7 @@ export const helloRoutes = new Elysia({ prefix: '/hello' }).get(
 )
 ```
 
-Mount it in `routes/api/index.ts`:
+Next, mount it inside `routes/api/index.ts`:
 
 ```ts
 import { Elysia } from 'elysia'
@@ -133,9 +135,11 @@ export const apiRoutes = () =>
   new Elysia({ prefix: '/v1' }).use(helloRoutes)
 ```
 
-Test it at `http://localhost:7990/api/v1/hello/dex`.
+Test the endpoint in your browser or with `curl` at `http://localhost:7990/api/v1/hello/dex`.
 
 ## 6. Build for Production
+
+When you are ready to run the compiled application, build it and start in production mode:
 
 ```bash
 dex build
@@ -144,4 +148,4 @@ dex start -p
 
 ## Next
 
-Continue to [How Dex Works](./how-dex-works) to see how Dex connects routing, rendering, and configuration.
+Continue to [How Dex Works](./how-dex-works) to see how configuration, routes, rendering modes, and builds fit together across a project.

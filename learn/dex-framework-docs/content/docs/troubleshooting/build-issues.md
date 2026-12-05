@@ -1,63 +1,70 @@
 ---
 title: "Build Issues"
+description: "Solutions for compilation, styling, and bundling failures during dex build."
 ---
 
 # Build Failures
 
-Solutions for build and compilation errors.
+When `dex build` fails or produces unexpected output, the cause is usually either a broken page export, missing styles, or leftover files in your project.
 
-## Syntax Error in Page Component
+## Syntax or Export Errors in a Page
 
-```
+```text
 SyntaxError: Unexpected token '}'
 ```
 
-**Solution:**
-- Check JSX is valid in `.tsx` file
-- Ensure exports are correct: `export default function`
-- Run `bun run dev` to see full error
+Run `dex start` first to get a clearer view of where the syntax or type error lives, then verify that your `.tsx` page file has valid JSX and a default component export:
 
-## Module Not Found
-
+```tsx
+export default function Page() {
+  return <main>Hello</main>
+}
 ```
+
+## Missing Framework or Package Modules
+
+```text
 Error: Cannot find module '@dex/router'
 ```
 
-**Solution:**
+Make sure dependencies are installed before running `dex build`:
+
 ```bash
 bun install
 ```
 
-## CSS Not Compiling
+If you recently pulled changes or changed adapter settings in `config/adapters/index.ts`, run `dex construct` to install any newly enabled packages.
 
-**Problem:** Styles not applied after build.
+## Styles Not Appearing After Build
 
-**Solution:**
-- Check `web/styles/` files exist
-- Ensure CSS import in pages: `import '../styles/index.css'`
-- Restart dev server after CSS changes
+If your page renders without styles after `dex build`:
 
-## Build Output Too Large
+1. Confirm your stylesheet exists at `web/styles/index.css`.
+2. Check that your global layout or entry imports the stylesheet (`import '../styles/index.css'`).
+3. Run `dex build` again so the compiled stylesheet is written to `build/assets/styles.css`.
 
-**Problem:** `build/` folder is very large.
+## Build Output Is Larger Than Expected
 
-**Solution:**
-- Check for large assets in `web/public/`
-- Minification is enabled by default
-- Remove unused dependencies
+If `build/` grows larger than you expect:
 
-## Port Already in Use
+- Check `web/public/` for uncompressed images, videos, or archives that are copied directly into the output.
+- Audit your `package.json` for large client-side libraries that can be moved to server-only API routes or loaders.
+- Remember that `dex build` minifies client bundles and stylesheets by default, so large increases usually come from assets or third-party dependencies.
 
-```
+## Port Conflict When Starting the Built App
+
+```text
 Error: Address already in use :::7990
 ```
 
-**Solution:**
+Another server is already running on port `7990`. Start your production build on another port:
+
 ```bash
-PORT=7991 bun run dev
+PORT=7991 dex start -p
 ```
 
-Or kill the process using the port:
+Or find and stop the process holding port `7990`:
+
 ```bash
 lsof -i :7990
 kill -9 <PID>

@@ -5,47 +5,49 @@ description: "Compile production assets, static HTML, PPR shells, and the standa
 
 # Production Build
 
-Run `dex build` (or `bun run build`) to compile a production-ready build into `build/`.
+When you are ready to prepare a release, run `dex build` (or `bun run build`) to compile everything your app needs into `build/`:
 
 ```bash
 dex build
 ```
 
-## What Gets Built
+## What gets built
 
 ```text
 build/
-├── server                 # Standalone compiled Bun server executable
+├── server                 # Standalone compiled server executable
 ├── index.html             # SPA shell with cache-busted asset URLs (?v=<hash>)
 ├── __ssg/                 # Pre-rendered SSG route HTML
 ├── __ppr/                 # Pre-rendered PPR shells and resume state
 ├── <route>/index.html     # Static route HTML copied at the build root
 └── assets/
     ├── client.js          # Client entry bundle
-    ├── chunks/          # Code-split ESM route chunks
-    └── styles.css       # Minified Tailwind CSS bundle
+    ├── chunks/            # Code-split ESM route chunks
+    └── styles.css         # Minified Tailwind CSS bundle
 ```
 
-## Running the Build
+## Running the build
 
-Start the production server with the CLI:
+You can start the production server straight from the CLI:
 
 ```bash
 dex start -p
 ```
 
-Or execute the compiled binary directly on any compatible Linux, macOS, or Windows host without installing Bun globally:
+Or run the compiled `build/server` binary directly on a compatible Linux, macOS, or Windows host without needing a global runtime installed:
 
 ```bash
 cd build
 NODE_ENV=production PORT=7990 ./server
 ```
 
-## Public vs Server Environment Variables
+## Public vs server environment variables
 
-- Variables prefixed with `PUBLIC_`, `NEXT_PUBLIC_`, or `VITE_` are inlined into browser bundles during `dex build`.
-- All other environment variables (such as `DATABASE_URL`, `BETTER_AUTH_SECRET`, `REDIS_URL`, and `S3_SECRET_ACCESS_KEY`) remain strictly server-side and are read at runtime.
+Dex draws a clear line between values meant for the browser and secrets meant only for your server:
+
+- Variables prefixed with `PUBLIC_`, `NEXT_PUBLIC_`, or `VITE_` are inlined into your client bundles when `dex build` runs.
+- All other environment variables (such as `DATABASE_URL`, `BETTER_AUTH_SECRET`, `REDIS_URL`, and `S3_SECRET_ACCESS_KEY`) stay strictly on the server and are read from the environment at runtime.
 
 ## Next
 
-Choose your hosting target in [Platforms](./platforms).
+Choose how you want to host your app in [Platforms](./platforms).

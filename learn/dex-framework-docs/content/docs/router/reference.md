@@ -1,18 +1,17 @@
 ---
 title: "Reference"
+description: "Complete API reference for @dex/router/client and @dex/router components, hooks, types, and generators."
 ---
 
 # Router API Reference
 
-Comprehensive reference for `@dex/router/client` and `@dex/router` in v0.3.0.
-
----
+This page lists the components, hooks, types, and route utilities exported by `@dex/router/client` and `@dex/router` in v0.3.0.
 
 ## Client API (`@dex/router/client`)
 
 ### `<Link />`
 
-Client-side navigation link rendering an `<a>` element with History API navigation, scheme sanitization, subdomain href rewriting, and Data Saver-aware prefetching.
+Client-side navigation link that renders an `<a>` element with History API navigation, URL scheme sanitization, subdomain href rewriting, and Data Saver-aware prefetching.
 
 ```tsx
 import { Link } from '@dex/router/client'
@@ -23,17 +22,16 @@ import { Link } from '@dex/router/client'
 ```
 
 #### Props (`LinkProps`)
-- `to?: string` — Destination path or URL.
-- `href?: string` — Alternative destination prop (used if `to` is omitted). Throws an error at runtime if neither `to` nor `href` is a `string`.
-- `replace?: boolean` — Replaces the current history entry instead of pushing a new one.
-- `prefetch?: 'intent' | 'render' | 'none' | boolean` — Prefetch strategy (default: `'intent'`):
-  - `'intent'` — Prefetches route + layout modules on hover (debounced by 65ms) or focus.
-  - `'render'` — Prefetches immediately when mounted.
-  - `'none'` / `false` — Disables prefetching.
-  - Automatically disabled when `navigator.connection.saveData` is `true`.
-- Standard `React.AnchorHTMLAttributes<HTMLAnchorElement>` (`target`, `rel`, `className`, `onClick`, etc.). When `target="_blank"`, `noopener noreferrer` is merged into `rel`. Unsafe schemes (`javascript:`, `data:`, `vbscript:`, control-char bypasses, `//`, `/\`) render `href="#"` and are blocked on click.
 
----
+- `to?: string`: Destination path or URL.
+- `href?: string`: Alternative destination prop used when `to` is omitted. Throws an error at runtime if neither `to` nor `href` is a `string`.
+- `replace?: boolean`: Replaces the current history entry instead of pushing a new one.
+- `prefetch?: 'intent' | 'render' | 'none' | boolean`: Prefetch strategy (defaults to `'intent'`):
+  - `'intent'`: Prefetches route and layout modules on hover (debounced by 65ms) or focus.
+  - `'render'`: Prefetches immediately when mounted.
+  - `'none'` or `false`: Disables prefetching.
+  - Automatically disabled when `navigator.connection.saveData` is `true`.
+- Standard `React.AnchorHTMLAttributes<HTMLAnchorElement>` (`target`, `rel`, `className`, `onClick`, and so on). When `target="_blank"`, `noopener noreferrer` is merged into `rel`. Unsafe schemes (`javascript:`, `data:`, `vbscript:`, control-char bypasses, `//`, `/\`) render `href="#"` and are blocked on click.
 
 ### `<FileRouter />`
 
@@ -63,20 +61,19 @@ import GlobalLayout from '../../web/layouts/global'
 ```
 
 #### Props (`FileRouterProps`)
-- `routes: Route[]` — Generated route records.
-- `layouts?: Record<string, () => Promise<LayoutModule>>` — Generated lazy layout map.
-- `GlobalLayout?: React.ComponentType<{ children: React.ReactNode }>` — Outer application shell component.
-- `notFound?: React.ReactNode` — Rendered when no route matches (defaults to `<div>404</div>`).
-- `loading?: React.ReactNode` — Initial mount placeholder before first route loads (defaults to `<div>Loading...</div>`).
-- `error?: React.ComponentType<{ error: unknown }>` — Rendered when async page/layout import fails.
-- `errorBoundary?: React.ComponentType<{ error: unknown; reset: () => void }>` — Custom fallback passed to `<RouterErrorBoundary />` for synchronous render errors.
-- `subdomains?: Record<string, string>` — Map of subdomain labels to internal route prefixes (e.g. `{ blog: '/blog' }`).
 
----
+- `routes: Route[]`: Generated route records.
+- `layouts?: Record<string, () => Promise<LayoutModule>>`: Generated lazy layout map.
+- `GlobalLayout?: React.ComponentType<{ children: React.ReactNode }>`: Outer application shell component.
+- `notFound?: React.ReactNode`: Rendered when no route matches (defaults to `<div>404</div>`).
+- `loading?: React.ReactNode`: Initial mount placeholder before the first route loads (defaults to `<div>Loading...</div>`).
+- `error?: React.ComponentType<{ error: unknown }>`: Rendered when an async page or layout import fails.
+- `errorBoundary?: React.ComponentType<{ error: unknown; reset: () => void }>`: Custom fallback passed to `<RouterErrorBoundary />` for synchronous render errors.
+- `subdomains?: Record<string, string>`: Map of subdomain labels to internal route prefixes, such as `{ blog: '/blog' }`.
 
 ### `<RouterErrorBoundary />`
 
-React class error boundary wrapping rendered router views inside `<FileRouter />`. Catches synchronous render errors, logs them via `console.error`, and automatically clears the error state whenever `resetKey` changes.
+Error boundary wrapping rendered router views inside `<FileRouter />`. It catches synchronous render errors, logs them via `console.error`, and clears its error state automatically whenever `resetKey` changes.
 
 ```tsx
 import { RouterErrorBoundary } from '@dex/router/client'
@@ -92,15 +89,14 @@ import { RouterErrorBoundary } from '@dex/router/client'
 ```
 
 #### Props (`RouterErrorBoundaryProps`)
-- `children: React.ReactNode`
-- `fallback?: React.ComponentType<{ error: unknown; reset: () => void }>`
-- `resetKey?: string` — When changed, resets `hasError` and `error` automatically.
 
----
+- `children: React.ReactNode`: Child subtree protected by the boundary.
+- `fallback?: React.ComponentType<{ error: unknown; reset: () => void }>`: Fallback component rendered after an error.
+- `resetKey?: string`: Resets `hasError` and `error` automatically whenever this key changes.
 
-### `RouterContext` & `createStaticRouterState(pathname, params?)`
+### `RouterContext` and `createStaticRouterState(pathname, params?)`
 
-Creates a static `RouterState` for `renderToString` prerendering (used automatically by `dexPrerender`) so `useLocation()`, `useParams()`, `useQuery()`, `useRouterState()`, and `<Link />` work without a browser environment.
+Creates a static `RouterState` for pre-rendering (used automatically by `dexPrerender`) so `useLocation()`, `useParams()`, `useQuery()`, `useRouterState()`, and `<Link />` work outside a browser environment.
 
 ```tsx
 import { RouterContext, createStaticRouterState } from '@dex/router/client'
@@ -109,40 +105,34 @@ const state = createStaticRouterState('/blog/hello?tab=comments', { slug: 'hello
 // state = { pathname: '/blog/hello', search: '?tab=comments', hash: '', params: { slug: 'hello' }, query: URLSearchParams, isNavigating: false, navigate, prefetch, resolveHref }
 ```
 
----
+### Hooks and Helpers
 
-### Hooks
+- `useNavigate(): (to: string, options?: NavigateOptions) => void`: Programmatic navigation (`{ replace?: boolean }`).
+- `useIsNavigating(): boolean`: `true` while a route transition or async page/layout load is pending.
+- `useRouterState(): RouterState`: Returns `{ pathname, search, hash, params, query, isNavigating, navigate, prefetch, resolveHref }`.
+- `usePrefetch(): (to: string) => Promise<void>`: Preloads a route's page and layout modules into memory.
+- `useParams<T extends Params = Params>(): T`: Dynamic route parameters (`string` for `[param]`, `string[]` for `[...param]`).
+- `useLocation(): { pathname: string; search: string; hash: string }`: Current URL location.
+- `useQuery(): URLSearchParams`: Current query parameters.
+- `<Outlet<T> context?: T />` and `useOutletContext<T>(): T`: Pass and consume layout context.
+- `<ClientOnly fallback?: React.ReactNode />` and `clientOnly(Component, fallback?)`: Defer browser-only rendering until after client mount.
 
-- `useNavigate(): (to: string, options?: NavigateOptions) => void` — Programmatic navigation (`{ replace?: boolean }`).
-- `useIsNavigating(): boolean` — `true` while a route transition or async page/layout load is pending.
-- `useRouterState(): RouterState` — Returns `{ pathname, search, hash, params, query, isNavigating, navigate, prefetch, resolveHref }`.
-- `usePrefetch(): (to: string) => Promise<void>` — Preloads a route's page and layout modules into memory.
-- `useParams<T extends Params = Params>(): T` — Dynamic route parameters (`string` for `[param]`, `string[]` for `[...param]`).
-- `useLocation(): { pathname: string; search: string; hash: string }` — Current URL location.
-- `useQuery(): URLSearchParams` — Current query parameters.
-- `<Outlet<T> context?: T />` & `useOutletContext<T>(): T` — Pass and consume layout context.
-- `<ClientOnly fallback?: React.ReactNode />` & `clientOnly(Component, fallback?)` — Defer browser-only rendering until after client mount.
+### Subdomain and URL Utilities (`@dex/router/client`)
 
----
+- `resolveSubdomainMount(subdomains?: Record<string, string>): string | null`: Returns the normalized mount prefix for the active browser subdomain (returns `null` on SSR, `localhost`, IPv4, or `host:port`).
+- `toInternalPathname(browserPathname: string, mountPrefix: string | null): string`: Prepends `mountPrefix` to a browser pathname when needed.
+- `toExternalPathname(pathname: string, mountPrefix: string | null): string`: Strips `mountPrefix` for display in the browser URL bar or subdomain links.
+- `toExternalHref(to?: string, mountPrefix?: string | null): string`: Rewrites same-origin hrefs to external subdomain form.
+- `resolveMainDomainSubdomainRedirect(pathname, search, hash, subdomains?): string | null`: Computes the canonical redirect URL when visiting a subdomain prefix on the main domain (skips `localhost`, `*.localhost`, IPv4, and `host:port`).
+- `hasUnsafeScheme(to?: string): boolean`: Detects unsafe URL schemes (`javascript:`, `data:`, `vbscript:`, and similar) and protocol-relative `//` or `/\`.
+- `normalizePathname(p: string): string`: Normalizes trailing slashes while preserving `'/'`.
+- `splitPathname(pathname: string): string[]`: Splits a normalized pathname into non-empty segments.
+- `matchRoute(segments: RouteSegment[], pathname: string): Params | null`: Matches a route's segment descriptors against a pathname.
+- `findMatchingRoute(routes: Route[], pathname: string): { route: Route; params: Params } | null`: Finds the first matching route in a sorted list.
 
-### Subdomain & URL Utilities (`@dex/router/client`)
+## Types and Server Generator API (`@dex/router`)
 
-- `resolveSubdomainMount(subdomains?: Record<string, string>): string | null` — Returns normalized mount prefix for the active browser subdomain (returns `null` on SSR, `localhost`, IPv4, or `host:port`).
-- `toInternalPathname(browserPathname: string, mountPrefix: string | null): string` — Prepends `mountPrefix` to a browser pathname when needed.
-- `toExternalPathname(pathname: string, mountPrefix: string | null): string` — Strips `mountPrefix` for display in the browser URL bar or subdomain links.
-- `toExternalHref(to?: string, mountPrefix?: string | null): string` — Rewrites same-origin hrefs to external subdomain form.
-- `resolveMainDomainSubdomainRedirect(pathname, search, hash, subdomains?): string | null` — Computes canonical redirect URL when visiting a subdomain prefix on the main domain (skips `localhost`, `*.localhost`, IPv4, `host:port`).
-- `hasUnsafeScheme(to?: string): boolean` — Detects unsafe URL schemes (`javascript:`, `data:`, `vbscript:`, etc.) and protocol-relative `//` or `/\`.
-- `normalizePathname(p: string): string` — Normalizes trailing slashes (preserving `'/'`).
-- `splitPathname(pathname: string): string[]` — Splits a normalized pathname into non-empty segments.
-- `matchRoute(segments: RouteSegment[], pathname: string): Params | null` — Matches a route's segment descriptors against a pathname.
-- `findMatchingRoute(routes: Route[], pathname: string): { route: Route; params: Params } | null` — Finds the first matching route in a sorted list.
-
----
-
-## Types & Server/Generator API (`@dex/router`)
-
-### `Metadata` & `RenderStrategy`
+### `Metadata` and `RenderStrategy`
 
 ```ts
 export type RenderStrategy = 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'
@@ -163,9 +153,10 @@ export type Metadata = {
 
 ### `composeRoutes(app, routes)`
 
-Chains an array of Elysia route plugin functions into a single typed app instance.
+Chains an array of API route modules into a single typed app instance.
 
 ```ts
+import type { Elysia } from 'elysia'
 import { composeRoutes } from '@dex/router'
 import health from './health'
 import users from './users'
@@ -175,7 +166,7 @@ export function apiRoutes() {
 }
 ```
 
-### `generateFsRoutes(options?)` & `generateLayouts(options?)`
+### `generateFsRoutes(options?)` and `generateLayouts(options?)`
 
 Scan `web/pages` and `web/layouts` (ignoring `_`-prefixed entries and symbolic links) and emit typed routes, manifest JSON, and lazy layout maps.
 
@@ -210,20 +201,18 @@ await watchAndGenerate({
 })
 ```
 
-### Precedence, Config & Parsing Utilities
+### Precedence, Config, and Parsing Utilities
 
-- `sortRoutesByPrecedence(routes)` — Sorts routes in-place by segment precedence (`static` = 3 > `param` = 2 > `catchAll` = 1).
-- `compareRouteSegments(a, b)` — Comparator for two `RouteSegment[]` arrays.
-- `getSegmentScore(seg)` — Returns `3` (`static`), `2` (`param`), or `1` (`catchAll`).
-- `parseSegment(seg)` — Parses a segment string into a `RouteSegment`.
-- `fileToRoute(relPosixNoExt)` — Converts a relative page file path into `{ path, segments }`.
-- `fileToLayoutName(relPosixNoExt)` — Normalizes a layout file path into a layout identifier.
-- `loadDexConfig(startDir?)` & `DEFAULT_PATHS` — Loads `dex.config.{ts,js,mjs,cjs}` walking up from `startDir` (or `process.cwd()`).
-
----
+- `sortRoutesByPrecedence(routes)`: Sorts routes in-place by segment precedence (`static` = 3, `param` = 2, `catchAll` = 1).
+- `compareRouteSegments(a, b)`: Comparator for two `RouteSegment[]` arrays.
+- `getSegmentScore(seg)`: Returns `3` (`static`), `2` (`param`), or `1` (`catchAll`).
+- `parseSegment(seg)`: Parses a segment string into a `RouteSegment`.
+- `fileToRoute(relPosixNoExt)`: Converts a relative page file path into `{ path, segments }`.
+- `fileToLayoutName(relPosixNoExt)`: Normalizes a layout file path into a layout identifier.
+- `loadDexConfig(startDir?)` and `DEFAULT_PATHS`: Loads `dex.config.{ts,js,mjs,cjs}` walking up from `startDir` (or `process.cwd()`).
 
 ## See Also
 
-- [Routing Rules](./routing-rules) — Route patterns and segment precedence
-- [Client Navigation](./client-navigation) — Navigation, error boundaries, and subdomain routing
-- [Layouts](./layouts) — Layout composition and page metadata
+- [Routing Rules](./routing-rules): Route patterns and segment precedence.
+- [Client Navigation](./client-navigation): Navigation, error boundaries, and subdomain routing.
+- [Layouts](./layouts): Layout composition and page metadata.

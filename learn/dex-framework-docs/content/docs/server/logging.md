@@ -5,11 +5,11 @@ description: "Use structured logging with request correlation IDs, rotating logs
 
 # Logging
 
-Dex provides built-in structured logging across development and production, writing to stdout and rotating `logs/dex.log` files with zero external dependencies.
+Dex includes structured logging for both development and production. Logs write to stdout and rotate into `logs/dex.log` without any external logging packages.
 
 ## Enabling Server Logging
 
-Enable logging in `config/core/server.ts`:
+Turn on and configure logging in `config/core/server.ts`:
 
 ```ts
 import { defineServerConfig } from '@dex/core'
@@ -28,11 +28,11 @@ export default defineServerConfig({
 })
 ```
 
-You can also pass `logging: true` to enable file logging and request correlation with defaults. New projects automatically add `logs/` to `.gitignore`.
+You can also pass `logging: true` to turn on file logging and request correlation with the standard defaults. Newly scaffolded projects already include `logs/` in `.gitignore`.
 
 ## Using `logger` in Your Code
 
-Import `logger` from `@dex/core` (or `@dex/server`) anywhere in your API routes, adapters, or server loaders:
+Import `logger` from `@dex/core` (or `@dex/server`) inside any API route, adapter, or server `loader()`:
 
 ```ts
 import { logger } from '@dex/core'
@@ -42,18 +42,18 @@ logger.warn('Retrying webhook delivery', { attempt: 2 })
 logger.error('Payment failed', new Error('Gateway timeout'))
 ```
 
-Create scoped child loggers that automatically attach shared metadata to every log line:
+Create scoped child loggers when you want shared context attached automatically to every entry:
 
 ```ts
 const billingLog = logger.child({ module: 'billing' })
 billingLog.info('Invoice finalized', { invoiceId: 'inv_456' })
 ```
 
-When `server.logging` is enabled, the shared `logger` singleton automatically writes to `logs/dex.log` in addition to stdout.
+When `server.logging` is enabled, the shared `logger` writes to `logs/dex.log` as well as stdout.
 
 ## Request Correlation (`x-request-id`)
 
-When logging is enabled, every incoming HTTP request gets an `x-request-id` header (reusing a valid incoming `x-request-id` header or generating a UUID) and a request-scoped `log` instance on Elysia's route context:
+When logging is enabled, every incoming HTTP request receives an `x-request-id` header (reusing a valid incoming `x-request-id` header or generating a UUID) and exposes a request-scoped `log` instance on the route handler context:
 
 ```ts
 // routes/api/orders.ts
@@ -68,18 +68,18 @@ export const orderRoutes = new Elysia({ prefix: '/orders' }).post(
 )
 ```
 
-Validation errors logged by the request plugin redact raw request payloads automatically so sensitive body fields are not written to log files.
+When validation errors occur, the request logger redacts raw request payloads automatically so sensitive body fields never land in log files.
 
 ## Console and Outgoing Fetch Capture
 
-- **`captureConsole: true`** mirrors `console.log`, `console.info`, `console.warn`, and `console.error` into `logs/dex.log` without duplicating terminal output.
-- **`logFetch: true`** logs outgoing `fetch()` method, `origin + pathname`, HTTP status, and duration in milliseconds while stripping query strings and credentials from logged URLs.
+- **`captureConsole: true`**: Mirrors `console.log`, `console.info`, `console.warn`, and `console.error` into `logs/dex.log` without duplicating terminal output.
+- **`logFetch: true`**: Logs outgoing `fetch()` calls with method, `origin + pathname`, HTTP status, and duration in milliseconds while stripping query strings and credentials from logged URLs.
 
-You can also wire these helpers manually on custom servers using `createLogger`, `dexLoggerPlugin`, `installConsoleCapture`, and `installFetchLogging` from `@dex/core` or `@dex/server`.
+If you assemble a custom server entry, you can wire these pieces directly using `createLogger`, `dexLoggerPlugin`, `installConsoleCapture`, and `installFetchLogging` from `@dex/core` or `@dex/server`.
 
 ## Environment Variable Override
 
-Set `DEX_LOG_LEVEL` (`debug`, `info`, `warn`, or `error`) at runtime to adjust verbosity without rebuilding.
+Set `DEX_LOG_LEVEL` to `debug`, `info`, `warn`, or `error` at runtime to change log verbosity without rebuilding.
 
 ## Next
 

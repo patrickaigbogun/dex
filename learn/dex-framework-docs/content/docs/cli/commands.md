@@ -1,15 +1,17 @@
 ---
 title: "Commands"
-description: "Reference for all dex CLI commands including dev, build, construct, db, install, sync, deploy, pie, and saviour."
+description: "Reference for all dex CLI commands including start, build, construct, db, install, sync, deploy, pie, and saviour."
 ---
 
 # CLI Commands
+
+Every stage of working with Dex is designed to run cleanly from the terminal. Whether you are building by hand or working alongside an agent, these commands cover local development, adding capabilities, database changes, reading documentation, and production builds.
 
 ## Development and Production
 
 ### `dex start`
 
-Start the development server and file watchers (`dex dev` is an alias):
+Start the local development server and file watchers (`dex dev` works as an alias):
 
 ```bash
 dex start
@@ -18,7 +20,7 @@ dex start --no-watch   # Disable file watchers
 
 ### `dex build`
 
-Build production client bundles, CSS, pre-rendered HTML/PPR shells, and the `build/server` executable:
+Compile production client bundles, stylesheets, pre-rendered HTML and PPR shells, and the `build/server` executable:
 
 ```bash
 dex build
@@ -26,38 +28,38 @@ dex build
 
 ### `dex start -p`
 
-Run the compiled production server (`NODE_ENV=production`):
+Run the compiled production build (`NODE_ENV=production`):
 
 ```bash
 dex start -p
 ```
 
-## Adapters, Packages, and Database
+## Capabilities, Packages, and Database
 
 ### `dex construct`
 
-Read `config/adapters/index.ts` and `config/deploy/index.ts`, install required peer packages, scaffold typed config override files without overwriting existing edits, and update `.env.example`:
+Read `config/adapters/index.ts` and `config/deploy/index.ts`, install the required packages, scaffold typed config override files without overwriting your existing edits, and add missing keys to `.env.example`:
 
 ```bash
 dex construct
-dex construct --dry-run      # Preview files, env vars, and packages without changing disk
-dex construct --no-install   # Scaffold config stubs without running bun add
+dex construct --dry-run      # Preview files, env vars, and packages without writing to disk
+dex construct --no-install   # Scaffold config stubs without installing packages
 ```
 
 ### `dex db <subcommand>`
 
-Run Drizzle Kit database workflows directly through the Dex CLI, forwarding any extra flags to `drizzle-kit`:
+Run your database schema and migration workflow directly through the Dex CLI. Any extra flags are forwarded to the underlying schema tool:
 
 ```bash
 dex db generate   # Generate SQL migrations from your schema
 dex db migrate    # Apply pending migrations
 dex db push       # Push schema changes directly to the database
-dex db studio     # Launch Drizzle Studio
+dex db studio     # Launch the visual database studio
 ```
 
 ### `dex install`
 
-Reconcile enabled `@dex/*` packages based on `config/core/` and scaffold any missing starter files without overwriting your code:
+Reconcile enabled `@dex/*` packages based on `config/core/` and scaffold any missing starter files without overwriting your existing code:
 
 ```bash
 dex install
@@ -66,7 +68,7 @@ dex install --packages router,server --no-install
 
 ### `dex sync`
 
-Upgrade framework packages cleanly across versions, with optional template diff syncing:
+Upgrade framework packages cleanly across versions, with optional template diff inspection:
 
 ```bash
 dex sync --dry-run
@@ -77,7 +79,7 @@ dex sync --include-template --interactive
 
 ### `dex pie generate`
 
-Generate a typed `@dex/pie` route-tree client from a JSON or YAML OpenAPI specification (`dex api` is an alias):
+Generate a typed `@dex/pie` route-tree client from a JSON or YAML OpenAPI specification (`dex api` works as an alias):
 
 ```bash
 dex pie generate https://api.example.com/openapi.json --out lib/api.ts --prefix /api
@@ -119,7 +121,7 @@ dex prune                  # Remove inactive cached versions
 
 ### `dex tag <patch|minor|major>`
 
-Bump your project's SemVer version and create a matching git tag:
+Bump your project's semantic version and create a matching git tag:
 
 ```bash
 dex tag patch
@@ -127,7 +129,11 @@ dex tag patch
 
 ### `dex saviour`
 
-Browse version-matched Dex documentation directly from your terminal with quick links to `https://framework.dexx.systems/docs`.
+Browse version-matched Dex documentation directly from your terminal so both you and your agents can look up accurate guides without leaving the command line, with quick links to `https://framework.dexx.systems/docs`:
+
+```bash
+dex saviour
+```
 
 ### `dex --version`
 
@@ -153,4 +159,4 @@ dex --version -f
 
 ## Next
 
-Explore [Adapters](../adapters/) to add database, auth, storage, mail, cache, and queues, or jump to [Deployment](../deployment/).
+Explore [Adapters](../adapters/) to add a database, authentication, file storage, email, caching, or background queues, or jump to [Deployment](../deployment/).

@@ -1,14 +1,15 @@
 ---
 title: "Serving Assets"
+description: "Serve static files and code-split client bundles under /assets/* with environment-aware cache headers."
 ---
 
 # Serving Assets
 
-Dex serves static assets and code-split ESM client chunks from your assets directory under the `/assets/*` URL prefix.
+Dex serves static files and code-split client chunks from your assets directory under the `/assets/*` URL prefix.
 
 ## Asset Helper
 
-Use `dexAssetsRoute()` from `@dex/server` to mount static asset serving on your Elysia server:
+Mount `dexAssetsRoute()` from `@dex/server` on your server to handle `/assets/*` requests:
 
 ```ts
 import { dexAssetsRoute } from '@dex/server'
@@ -28,21 +29,22 @@ app.use(
 | `cacheControlProd` | `string` | `'public, max-age=31536000, immutable'` | Value of the `Cache-Control` header sent when `NODE_ENV === 'production'`. |
 | `cacheControlDev` | `string` | `'no-store'` | Value of the `Cache-Control` header sent in development. |
 
-## Path Routing & Traversal Protection
+## Path Routing and Traversal Protection
 
-`dexAssetsRoute` serves all requests under `/assets/*`:
+`dexAssetsRoute` maps every request under `/assets/*` directly to your assets directory:
+
 - `/assets/client.js` resolves to `<assetsDir>/client.js`.
-- Code-split ESM chunks like `/assets/chunks/about-a1b2c3d4.js` resolve to `<assetsDir>/chunks/about-a1b2c3d4.js`.
-- Nested assets like `/assets/icons/logo.png` resolve to `<assetsDir>/icons/logo.png`.
-- Malformed percent-encodings, null bytes (`\0`), backslashes (`\`), `..` segments, and resolved paths escaping `assetsDir` are rejected with HTTP `400 Bad asset path`.
+- Code-split chunks such as `/assets/chunks/about-a1b2c3d4.js` resolve to `<assetsDir>/chunks/about-a1b2c3d4.js`.
+- Nested assets such as `/assets/icons/logo.png` resolve to `<assetsDir>/icons/logo.png`.
+- Malformed percent-encodings, null bytes (`\0`), backslashes (`\`), `..` segments, and resolved paths that escape `assetsDir` are rejected with HTTP `400 Bad asset path`.
 
 ## Directory Structure
 
 ### Development
 
-In development, `dexDev` outputs bundles into `web/public/assets`:
+In development, `dexDev` writes client bundles into `web/public/assets`:
 
-```
+```text
 web/public/
 └─ assets/
    ├─ client.js
@@ -50,13 +52,13 @@ web/public/
    └─ styles.css
 ```
 
-URL: `http://localhost:7990/assets/client.js`
+These files are served at `http://localhost:7990/assets/client.js`.
 
 ### Production
 
-In production builds (`dexBuild`), assets and content-hashed chunks are placed in `build/assets`:
+During a production build (`dexBuild`), assets and content-hashed chunks are placed inside `build/assets`:
 
-```
+```text
 build/
 ├─ assets/
 │  ├─ client.js
@@ -75,10 +77,10 @@ build/
 | Development (`NODE_ENV !== 'production'`) | `no-store` |
 | Production (`NODE_ENV === 'production'`) | `public, max-age=31536000, immutable` |
 
-Because `dexBuild` stamps 8-character SHA-256 content hashes (`?v=<hash>`) onto `/assets/client.js` and `/assets/styles.css` in every HTML file (and hashes ESM chunk filenames), immutable caching in production is safe across deployments. Override defaults via `cacheControlDev` and `cacheControlProd`.
+Because `dexBuild` stamps 8-character SHA-256 content hashes (`?v=<hash>`) onto `/assets/client.js` and `/assets/styles.css` in every HTML file, and hashes client chunk filenames, long-lived immutable caching in production stays safe across deployments. You can override either header with `cacheControlDev` and `cacheControlProd`.
 
 ## See Also
 
-- [Server Exports](../reference/server-exports) — Server helpers API
-- [Build Process](../../core-concepts/build-process) — Build output
-- [Production Server](./production) — Deployment setup
+- [Server Exports](../reference/server-exports): Server helpers API reference.
+- [Build Process](../core-concepts/build-process): What `dex build` produces.
+- [Production Server](./production): Running the compiled server.

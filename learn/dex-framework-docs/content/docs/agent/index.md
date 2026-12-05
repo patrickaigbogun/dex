@@ -1,42 +1,71 @@
 ---
 title: "Agent"
+description: "Quick orientation, key paths, and standard commands for coding agents working with Dex."
 ---
 
-# Dex (Agent Docs)
+# Dex for Agents
 
-Fast references for working inside this repo.
+This section gives coding agents a concise map of where files live, which commands to run, and where to inspect runtime state inside a Dex project or the Dex framework repository.
 
-## Key paths
+## Project and Repository Paths
 
-- Packages: `framework/packages/*`
-- Example app/template: `templates/starter/`
-- Documentation sections: [`../router/`](../router/), [`../server/`](../server/), [`../dev/`](../dev/), [`../cli/`](../cli/), [`../pie/`](../pie/)
+In an application created with Dex, start by checking these directories:
 
-## Run commands (starter)
+- `config/core/`: Router, server, API, build, and plugin settings
+- `config/adapters/` and `config/deploy/`: Opt-in infrastructure and deployment overrides
+- `web/pages/` and `web/layouts/`: File-based pages, server loaders, and layouts
+- `routes/api/`: Backend API route modules
+- `lib/api.ts`: Application typed API client
+- `packages/`: Workspace packages owned directly by the repository
+- `logs/dex.log`: Structured server, console, and request logs
+
+When working inside the Dex framework source repository itself:
+
+- Framework packages: `framework/packages/*`
+- Starter template: `templates/starter/`
+- Go CLI source: `cli/`
+- Narrative guides: [`../cli/`](../cli/), [`../router/`](../router/), [`../server/`](../server/), [`../dev/`](../dev/), [`../pie/`](../pie/)
+
+## Standard Commands
+
+Start local development with watchers:
 
 ```bash
-cd templates/starter
 dex start
 ```
 
+Build and run the compiled production server:
+
 ```bash
-cd templates/starter
 dex build
-cd build
-PORT=7990 ./server
+dex start -p
 ```
 
-API-only:
+Run a compiled starter build directly in API-only mode:
 
 ```bash
-cd templates/starter/build
+cd build
 DEX_API_ONLY=1 PORT=7990 ./server
 ```
 
-## References
+Read version-matched documentation from the terminal without leaving the repo:
 
-- Router agent reference: [`router.md`](./router)
-- Server helper reference: [`server.md`](./server)
-- Dev supervisor reference: [`dev.md`](./dev)
-- CLI reference: [`cli.md`](./cli)
-- Pie (typed client) reference: [`pie.md`](./pie)
+```bash
+dex saviour --helpme
+dex saviour router
+```
+
+## Working Rules of Thumb
+
+1. Read `config/core/` before assuming paths or ports.
+2. Inspect `logs/dex.log` to see what actually happened during a request or build failure.
+3. Add custom integrations as packages following the existing adapter pattern instead of editing generated files under `.dex/generated/`.
+
+## Agent References
+
+- [CLI Reference](./cli): Commands and binary distribution
+- [Router Reference](./router): File routing, generated manifests, and hooks
+- [Server Reference](./server): Server middleware, rendering fallback, and logging
+- [Dev Reference](./dev): Watchers, build stages, and `spawnGroup`
+- [Pie Reference](./pie): Typed API client and OpenAPI generation
+- [Built for Agents](../core-concepts/built-for-agents): Design principles behind Dex's agent workflow

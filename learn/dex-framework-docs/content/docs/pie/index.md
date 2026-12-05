@@ -1,12 +1,13 @@
 ---
 title: "Pie (Typed API Client)"
+description: "Generate and call a typed, resilient HTTP API client from any OpenAPI specification with @dex/pie."
 ---
 
-# `@dex/pie` — Typed API Client
+# Typed API Client (`@dex/pie`)
 
-Dex Pie is a **framework-agnostic, typed route-tree HTTP client** and **OpenAPI code generator**.
+Sooner or later, every frontend needs to talk to an API. Writing raw `fetch` calls by hand works for the first few endpoints, then quickly drifts out of sync with the backend: URL typos slip in, query parameters lose their types, retries accidentally duplicate mutations, and cross-origin calls carry headers they should not.
 
-It turns any OpenAPI 3.0 / 3.1 / Swagger contract (Phoenix, Go, Rails, FastAPI, NestJS, Express, Elysia) into an autocompleteable TypeScript route tree:
+`@dex/pie` gives you a typed route-tree HTTP client generated directly from an OpenAPI 3.0 or 3.1 specification. It runs on standard `fetch`, `Headers`, `Request`, and `AbortSignal`, so the same client works in browsers, Bun, Node.js, Deno, and Cloudflare Workers without pulling a backend framework into your frontend bundle.
 
 ```ts
 // Chainable, type-safe API calls
@@ -15,22 +16,16 @@ const { data, error, status } = await api.v1.guilds('123').channels('456').messa
 })
 ```
 
----
+## What Pie gives you
 
-## Key Features
+- **Works with any backend**: Point Pie at any OpenAPI 3.0, 3.1, or Swagger specification (JSON or YAML, up to 50 MB) and generate an autocompleteable TypeScript route tree.
+- **Safe retries by default**: Network glitches and transient `5xx` errors are retried with exponential backoff and jitter only for idempotent HTTP methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). `POST` and `PATCH` are never retried automatically unless you opt in.
+- **Defensive path and credential handling**: Dynamic path segments are validated against `.`, `..`, `/`, and `\` before encoding, and global auth headers are stripped automatically if a per-request `baseUrl` points to another origin.
+- **Timeouts, raw bodies, and hooks**: Pass `timeoutMs` or an `AbortSignal` per call, send JSON or raw binary and form payloads directly, and hook into `onRequest`, `onResponse`, and `onError`.
 
-1. **Framework-Agnostic**: Zero runtime framework dependencies. Uses standard `fetch`, `Headers`, `Request`, and `AbortSignal` — works in Browsers, Bun, Node.js, Deno, and Cloudflare Workers.
-2. **Native YAML & JSON OpenAPI 3.0/3.1 Codegen**: Both the native Go CLI (`dex pie generate`) and `@dex/pie/generator` (`generateApi` using `Bun.YAML.parse` / `JSON.parse`) support JSON and YAML specs out of the box (up to 50 MB) with code-injection sanitization for titles, versions, parameter names, query keys, and `$ref` schemas.
-3. **Safe Idempotent-Only Default Retries**: Automatic exponential backoff with jitter retries only idempotent HTTP methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`) by default so `POST` and `PATCH` mutations are never duplicated on transient 5xx errors unless explicitly opted in.
-4. **Hardened Security Defaults**: Built-in Client-Side Path Traversal (CSPT) protection rejecting `.` / `..` / `/` / `\` path segments, plus automatic stripping of global auth headers on cross-origin `baseUrl` overrides.
-5. **Per-Request Timeouts & Raw Bodies**: `timeoutMs` via `AbortSignal.timeout` (composed with any caller `signal` via `AbortSignal.any`) and first-class support for `Uint8Array`, `ArrayBuffer`, `FormData`, `Blob`, `URLSearchParams`, and `string` bodies.
-6. **Lifecycle Hooks**: `onRequest`, `onResponse`, and `onError` interceptors, plus async `headers` factories for dynamic token refresh.
+## 1. Generating a client (`dex pie generate`)
 
----
-
-## 1. Code Generation (`dex pie generate`)
-
-Generate a typed route-tree client from a JSON or YAML OpenAPI specification:
+Point `dex pie generate` at a remote OpenAPI URL or a local file in either YAML or JSON format:
 
 ```bash
 # From a remote URL (JSON or YAML)
@@ -41,7 +36,7 @@ dex pie generate ./openapi.json
 dex pie generate ./openapi.yaml
 ```
 
-You can also invoke the TypeScript generator programmatically via `@dex/pie/generator`:
+If you prefer to run code generation from a build script, call `generateApi` from `@dex/pie/generator`:
 
 ```ts
 import { generateApi } from '@dex/pie/generator'
@@ -54,14 +49,17 @@ await generateApi({
 })
 ```
 
-### Identifier & Comment Sanitization
+### Safe TypeScript output from external specs
 
-Both the Go CLI generator and `@dex/pie/generator` sanitize untrusted OpenAPI metadata before emitting TypeScript:
-- Schema `$ref` names, dynamic route parameter names, and TypeScript reserved words are normalized into safe identifiers (`sanitizeTsIdentifier`).
-- Non-identifier object property names and query parameter keys are safely JSON-quoted.
-- `info.title` and `info.version` strip `\r`, `\n`, `\u2028`, and `\u2029` to prevent comment-breakout code injection.
+Because OpenAPI specs can come from external services or teams, both `dex pie generate` and `@dex/pie/generator` sanitize metadata before writing TypeScript:
 
-### Configuration (`dex.config.ts`)
+- Schema `$ref` names, dynamic route parameter names, and TypeScript reserved words are normalized with `sanitizeTsIdentifier`.
+- Object property names and query parameter keys that are not valid identifiers are safely JSON-quoted.
+- `info.title` and `info.version` strip `\r`, `\n`, `\u2028`, and `\u2029` so comments cannot break out into generated code.
+
+### Configuring generation in `dex.config.ts`
+
+Once your spec location is set in `dex.config.ts`, running `dex pie generate` needs no arguments at all:
 
 ```ts
 // dex.config.ts
@@ -70,24 +68,23 @@ export default {
   apiSpec: 'https://api.example.com/openapi.yaml',
   apiUrl: 'https://api.example.com',
   outApiTs: 'core/api/generated.ts',
-  apiPrefix: '/api', // Stripped so route calls start cleanly: api.v1...
+  apiPrefix: '/api', // Stripped so route calls start cleanly at api.v1...
 }
 ```
-
-Then run:
 
 ```bash
 dex pie generate
 ```
 
-This generates `core/api/generated.ts` containing:
-- All schema models and DTO interfaces/types (including `oneOf`/`anyOf` unions, `enum` literals, `additionalProperties` maps, and `format: 'binary'` -> `Blob | File`).
-- The `ApiRoutes` route-tree type interface.
+This writes `core/api/generated.ts` with:
+
+- All schema models and DTO types (including `oneOf` and `anyOf` unions, `enum` literals, `additionalProperties` maps, and `format: 'binary'` mapped to `Blob | File`).
+- The `ApiRoutes` route-tree interface.
 - A preconfigured `createApiClient(options?)` factory.
 
----
+## 2. Setting up your client (`lib/api.ts`)
 
-## 2. Client Setup (`lib/api.ts`)
+Create a shared client instance in `lib/api.ts` using `createPie`:
 
 ```ts
 // lib/api.ts
@@ -112,11 +109,11 @@ export const api = createPie<ApiRoutes>({
 })
 ```
 
-### Default Retry Behavior (Idempotent Methods Only)
+### How default retries behave
 
-By default, `@dex/pie` only retries idempotent methods (`['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']`) on network errors and status codes `[408, 425, 429, 500, 502, 503, 504]`. `POST` and `PATCH` requests are **not** retried automatically so transient `500`s never cause duplicate writes.
+By default, `@dex/pie` retries only idempotent methods (`['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE']`) on network errors and status codes `[408, 425, 429, 500, 502, 503, 504]`. `POST` and `PATCH` are excluded so a transient `500` never creates duplicate records behind your back.
 
-To explicitly allow retries on `POST` (for example with an idempotency key) or customize retry logic:
+When an endpoint uses an idempotency key or you need custom retry rules, you can opt in explicitly:
 
 ```ts
 export const idempotentPostApi = createPie<ApiRoutes>({
@@ -124,7 +121,7 @@ export const idempotentPostApi = createPie<ApiRoutes>({
   retry: {
     retries: 3,
     methods: ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'POST'],
-    // Or provide a custom predicate (bypasses default method allowlist):
+    // Or supply a custom predicate (bypasses the default method allowlist):
     retryOn: ({ attempt, method, response, error }) => {
       if (error) return attempt <= 2
       return Boolean(response && response.status >= 500)
@@ -133,11 +130,11 @@ export const idempotentPostApi = createPie<ApiRoutes>({
 })
 ```
 
----
+## 3. Making requests
 
-## 3. Usage Examples
+### Static routes and query parameters
 
-### Static Subroutes & Query Parameters
+Every endpoint returns `{ data, error, status }`, so error handling stays explicit and consistent:
 
 ```ts
 // GET /api/v1/health?verbose=true
@@ -152,7 +149,9 @@ if (error) {
 }
 ```
 
-### Dynamic Path Parameters & CSPT Protection
+### Dynamic path parameters and traversal checks
+
+Pass dynamic path segments as function calls along the route chain:
 
 ```ts
 // GET /api/v1/guilds/123/channels/456/messages?limit=50
@@ -164,11 +163,11 @@ const { data: messages } = await api.v1
   })
 ```
 
-Every dynamic path segment is trimmed, validated against `.` / `..` / `/` / `\` (Client-Side Path Traversal protection — throws `[dex-pie] Invalid path segment: ...`), and URI-encoded via `encodeURIComponent`.
+Before building the URL, Pie trims each segment, rejects `.`, `..`, `/`, and `\` (throwing `[dex-pie] Invalid path segment: ...` to block path traversal), and encodes the segment with `encodeURIComponent`.
 
-### JSON & Raw Binary Request Bodies
+### JSON and raw binary bodies
 
-Plain objects are serialized with `JSON.stringify` and receive `content-type: application/json` automatically (unless already set). Raw `Uint8Array`, `ArrayBuffer`, `FormData`, `Blob`, `URLSearchParams`, and `string` bodies are passed directly to `fetch` without JSON serialization:
+Plain objects are serialized with `JSON.stringify` and sent with `content-type: application/json` unless you provide your own content type header. Raw `Uint8Array`, `ArrayBuffer`, `FormData`, `Blob`, `URLSearchParams`, and `string` bodies are handed directly to `fetch`:
 
 ```ts
 // JSON body
@@ -191,9 +190,9 @@ await api.v1.telemetry.post({
 })
 ```
 
-### Per-Request Timeouts (`timeoutMs`) & `AbortSignal`
+### Per-request timeouts and cancellation
 
-Use `timeoutMs` on any request to enforce a per-call timeout via `AbortSignal.timeout(timeoutMs)`. If you also pass a `signal`, both signals are combined with `AbortSignal.any([signal, timeoutSignal])`:
+Pass `timeoutMs` on any call to enforce a per-request deadline with `AbortSignal.timeout(timeoutMs)`. If you also pass your own `signal`, Pie combines both signals using `AbortSignal.any([signal, timeoutSignal])`:
 
 ```ts
 const controller = new AbortController()
@@ -204,10 +203,12 @@ const { data, error } = await api.v1.reports.get({
 })
 ```
 
-### Per-Request `baseUrl` & Cross-Origin Credential Protection
+### Cross-origin safety on `baseUrl` overrides
+
+You can override `baseUrl` for a single request when calling an external service:
 
 ```ts
-// Call an external or microservice endpoint with a one-off baseUrl:
+// Call an external endpoint with a one-off baseUrl:
 const { data: voiceSession } = await api.voice.session.get({
   baseUrl: 'https://voice.example.com',
   headers: {
@@ -216,13 +217,11 @@ const { data: voiceSession } = await api.voice.session.get({
 })
 ```
 
-When a per-request `baseUrl` resolves to a different origin than the client's configured `baseUrl` (or `window.location.origin`, or uses a protocol-relative `//` URL), global `headers` (such as `Authorization` tokens) are **automatically stripped** to prevent leaking credentials cross-origin. Only explicit per-request `options.headers` are included on that request.
+Whenever a per-request `baseUrl` resolves to a different origin than the client's configured `baseUrl` (or `window.location.origin`, or uses a protocol-relative `//` URL), global `headers` such as `Authorization` tokens are stripped automatically so credentials never leak across origins. Only the headers you pass explicitly on that request are sent.
 
----
+## 4. Direct server type sharing in a monorepo (optional)
 
-## 4. Fullstack Elysia Treaty Compatibility (Optional)
-
-If your project shares TypeScript types in a monorepo with an Elysia backend, `@dex/pie` also exports the `treatyPie` adapter:
+If your frontend and server live in the same TypeScript monorepo and share an app type directly instead of going through an OpenAPI spec, `@dex/pie` also exports `treatyPie`:
 
 ```ts
 import { treatyPie } from '@dex/pie/treaty'

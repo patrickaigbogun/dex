@@ -1,116 +1,183 @@
 ---
 title: "Server Exports"
+description: "Helpers, middleware, metadata utilities, and server utilities exported by @dex/server."
 ---
 
 # Server Exports
 
-API reference for `@dex/server` helpers and utilities.
+`@dex/server` provides the HTTP helpers, rendering utilities, security middleware, and structured logger that power a Dex server in development and production.
 
-## dexAssetsRoute
+## `dexAssetsRoute`
+
+Serves static files from your assets directory under `/assets/*` with path traversal guards and environment-appropriate cache headers.
 
 ```ts
 import { dexAssetsRoute } from '@dex/server'
 
-app.use(dexAssetsRoute({
-  assetsDir: 'web/public/assets',
-  cacheControlProd: 'public, max-age=31536000, immutable',
-  cacheControlDev: 'no-store'
-}))
+app.use(
+  dexAssetsRoute({
+    assetsDir: 'web/public/assets',
+    cacheControlProd: 'public, max-age=31536000, immutable',
+    cacheControlDev: 'no-store',
+  }),
+)
 ```
 
 | Option | Type | Default | Description |
-|---|---|---|---|
-| `assetsDir` | `string` | *(required)* | Path to the directory containing static assets. |
-| `cacheControlProd` | `string` | `'public, max-age=31536000, immutable'` | Production cache control header. |
-| `cacheControlDev` | `string` | `'no-store'` | Development cache control header. |
+|--------|------|---------|-------------|
+| `assetsDir` | `string` | Required | Path to the directory containing static assets |
+| `cacheControlProd` | `string` | `'public, max-age=31536000, immutable'` | Cache header sent in production |
+| `cacheControlDev` | `string` | `'no-store'` | Cache header sent in development |
 
----
+## `dexSpaFallback`
 
-## dexSpaFallback
+Handles frontend routes by serving pre-rendered SSG HTML, executing SSR, ISR, and PPR routes, answering `/__dex/data` loader requests, or falling back to `index.html` with injected head metadata and Google Fonts.
 
 ```ts
 import { dexSpaFallback } from '@dex/server'
 
-app.use(dexSpaFallback({
-  indexHtmlPath: 'build/index.html',
-  ssgDir: 'build/__ssg',
-  subdomains: { admin: '/admin' },
-  trustProxy: true,
-  allowedHosts: ['example.com'],
-  fonts: {},
-  resolveHead: async ({ pathname }) => ({ title: 'Page' })
-}))
+app.use(
+  dexSpaFallback({
+    indexHtmlPath: 'build/index.html',
+    ssgDir: 'build/__ssg',
+    subdomains: { admin: '/admin' },
+    trustProxy: true,
+    allowedHosts: ['example.com'],
+    fonts: {},
+    resolveHead: async ({ pathname }) => ({ title: `App | ${pathname}` }),
+  }),
+)
 ```
 
 | Option | Type | Default | Description |
-|---|---|---|---|
-| `indexHtmlPath` | `string` | *(required)* | Path to base `index.html`. |
-| `ssgDir` | `string` | `'build/__ssg'` | Directory containing pre-rendered SSG HTML files. |
-| `subdomains` | `Record<string, string>` | `{}` | Subdomain routing prefix mapping. |
-| `trustProxy` | `boolean` | `false` | Trust proxy headers for host resolution. |
-| `allowedHosts` | `string[]` | `[]` | Allowed incoming host headers. |
-| `fonts` | `DexFontsConfig` | `{}` | Google Fonts configuration spec. |
-| `resolveHead` | `Function` | `undefined` | Async function to resolve page head metadata dynamically. |
+|--------|------|---------|-------------|
+| `indexHtmlPath` | `string` | Required | Path to the base `index.html` file |
+| `ssgDir` | `string` | `'build/__ssg'` | Directory containing pre-rendered SSG HTML files |
+| `subdomains` | `Record<string, string>` | `{}` | Map of subdomain names to internal route prefixes |
+| `trustProxy` | `boolean` | `false` | Trust `X-Forwarded-*` headers when resolving hostnames |
+| `allowedHosts` | `string[]` | `[]` | Allowed incoming host headers |
+| `fonts` | `DexFontsConfig` | `{}` | Google Fonts specification |
+| `injectDevConsole` | `boolean` | `false` | Inject the development console bridge script into HTML |
+| `resolveHead` | `Function` | `undefined` | Async resolver for per-request `<head>` metadata |
+| `renderRoute` | `Function` | `undefined` | Custom handler for SSR, ISR, and PPR route rendering |
+| `loadRouteData` | `Function` | `undefined` | Handler for `/__dex/data` client navigation loader requests |
 
----
+## `dexDevReloadRouter`
 
-## dexDevReloadRouter
+Watches built client assets in development and notifies open browser tabs over SSE when files change.
 
 ```ts
 import { dexDevReloadRouter } from '@dex/server'
 
-app.use(dexDevReloadRouter({
-  watchDirs: ['web/public/assets'],
-  watchFiles: ['web/public/assets/client.js'],
-  pollIntervalMs: 250
-}))
+app.use(
+  dexDevReloadRouter({
+    watchDirs: ['web/public/assets'],
+    watchFiles: ['web/public/assets/client.js'],
+    pollIntervalMs: 250,
+  }),
+)
 ```
 
----
+## `dexPrettyLogger`
 
-## dexPrettyLogger
+Attaches readable request and response logging to your server routes.
 
 ```ts
 import { dexPrettyLogger } from '@dex/server'
 
-app.use(dexPrettyLogger({
-  ignore: (pathname) => pathname.startsWith('/__dev'),
-  includeQuery: false
-}))
+app.use(
+  dexPrettyLogger({
+    ignore: (pathname) => pathname.startsWith('/__dev'),
+    includeQuery: false,
+  }),
+)
 ```
 
----
+## Security and Compression
 
-## Head Meta & Google Fonts
+### `dexCsrf(opts?: DexCsrfOptions)`
+
+Enables origin and token CSRF protection with optional `secret`, `cookieName`, `headerName`, and `ignorePaths` overrides.
+
+### `dexCompression(opts?: DexCompressionOptions)`
+
+Compresses eligible HTTP responses using Zstd or Gzip based on client `Accept-Encoding` headers and an optional size `threshold`.
+
+## Structured Logging
+
+### `createLogger(opts?: DexLoggerOptions): DexLogger`
+
+Creates a structured logger supporting pretty or JSON formatting, log levels (`'debug' | 'info' | 'warn' | 'error'`), and rotating log files under `logs/`.
+
+### `dexLoggerPlugin(opts?: DexLoggerPluginOptions)`
+
+Attaches request IDs and structured request timing logs to Elysia routes.
+
+### `logger`
+
+Default shared `DexLogger` instance used across Dex server internals.
+
+### `installConsoleCapture(log: DexLogger): () => void`
+
+Captures `console.*` output and routes it into the structured logger.
+
+### `installFetchLogging(log: DexLogger): () => void`
+
+Logs outgoing `fetch()` calls with status codes and durations.
+
+## Head Meta, Rendering, and Google Fonts
 
 ### `injectHeadMeta(html: string, meta: DexHeadMeta): string`
-Injects title, description, OpenGraph, and Twitter card meta tags into HTML.
 
-### `buildGoogleFontsUrl(fonts: DexFontsConfig): string \| null`
-Builds Google Fonts CSS2 stylesheet URL.
+Injects `<title>`, description, Open Graph, and Twitter card meta tags into an HTML string.
 
-### `injectGoogleFonts(html: string, fonts: DexFontsConfig): string`
-Injects preconnect links, Google Fonts stylesheet, and `:root` CSS variables into HTML.
+### `createDexRenderer(opts: DexRendererOptions)`
+
+Builds the route renderer and loader dispatcher used for `ssr`, `isr`, and `ppr` pages.
+
+### `IsrCache`
+
+In-memory stale-while-revalidate HTML cache used by ISR routes.
+
+### `escapeJsonForScript(data: unknown): string`
+
+Safely serializes JSON data for embedding inside inline `<script>` tags.
+
+### `buildGoogleFontsUrl(fonts: DexFontsConfig): string | null`
+
+Builds a Google Fonts CSS2 stylesheet URL from your font configuration.
+
+### `injectGoogleFonts(html: string, fonts?: DexFontsConfig): string`
+
+Injects preconnect links, the Google Fonts stylesheet, and `:root` CSS variables into HTML.
 
 ### `generateFontThemeCss(fonts: DexFontsConfig): string`
-Generates Tailwind v4 `@theme` block CSS for fonts.
 
----
+Generates a Tailwind v4 `@theme` CSS block for configured fonts.
 
-## Environment & Port Utilities
+## Environment and Port Utilities
 
-### `getPublicEnvDefines(cwd?: string): string[]`
-Reads `.env` and `process.env`, filtering for `PUBLIC_*`, `NEXT_PUBLIC_*`, and `VITE_*` variables to produce `--define` arguments.
+### `getPublicEnvDefines(opts?: string | DexPublicEnvOptions): string[]`
+
+Reads `.env` and `process.env` for `PUBLIC_*`, `NEXT_PUBLIC_*`, and `VITE_*` variables and returns `--define` flags for client bundling.
+
+### `getPublicEnvDefineMap(opts?: string | DexPublicEnvOptions): Record<string, string>`
+
+Returns the same public environment variables as a key-value map.
 
 ### `isPortAvailable(port: number): Promise<boolean>`
-Checks if a port is available.
+
+Checks whether a TCP port can be bound on the current host.
 
 ### `findAvailablePort(startPort: number, maxAttempts?: number): Promise<number>`
-Finds the first available port starting from `startPort`.
 
----
+Finds the first open port starting from `startPort`.
+
+### `listenOnAvailablePort(...)` and `registerGracefulShutdown(app)`
+
+Binds the server to the first open port and registers clean `SIGINT` and `SIGTERM` shutdown handlers.
 
 ## See Also
 
-- [Server Guide](../server/) — Server concepts
-- [Production Deployment](../deployment/production-build) — Deployment guide
+- [Server Guide](../server/): Server concepts and request flow
+- [Production Deployment](../deployment/production-build): Compiling and running `build/server`

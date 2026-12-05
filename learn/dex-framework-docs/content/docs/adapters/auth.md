@@ -1,15 +1,15 @@
 ---
-title: "Authentication (Better Auth)"
-description: "Integrate Better Auth into Elysia routes and protect endpoints with session derivation and requireAuth."
+title: "Authentication"
+description: "Add sessions, sign-in flows, and route protection with @dex/adapter-auth."
 ---
 
-# Authentication (Better Auth)
+# Authentication
 
-`@dex/adapter-auth` provides first-class **Better Auth** integration with lazy configuration, automatic Elysia route mounting, global `session` derivation, and a declarative `requireAuth` macro.
+`@dex/adapter-auth` brings session management, authentication endpoints, and route protection into your Dex app without making you wire middleware or session lookups by hand on every route.
 
-## 1. Enable and Construct
+## 1. Enable and construct
 
-Enable `auth` in `config/adapters/index.ts`:
+Authentication usually pairs with a database, so enable both `db` and `auth` in `config/adapters/index.ts`:
 
 ```ts
 import { defineAdaptersConfig } from '@dex/core'
@@ -26,11 +26,11 @@ Run `dex construct`:
 dex construct
 ```
 
-This installs `better-auth`, scaffolds `config/adapters/auth.ts`, and adds `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` to `.env.example`.
+Dex installs the required auth package, creates `config/adapters/auth.ts`, and adds `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` to `.env.example`.
 
-## 2. Create the Auth Adapter
+## 2. Create the auth adapter
 
-Create `lib/auth-server.ts` using `createAuthAdapter`:
+Create `lib/auth-server.ts` with `createAuthAdapter`:
 
 ```ts
 import { createAuthAdapter } from '@dex/adapter-auth'
@@ -45,11 +45,11 @@ export const authAdapter = createAuthAdapter({
 })
 ```
 
-Pass `database` (for example your Drizzle adapter setup from Better Auth) and `plugins` directly in `createAuthAdapter` whenever you need database-backed sessions or OAuth providers.
+Like the other adapters, `secret` and `baseURL` accept getter functions so environment variables are resolved at request time. When you are ready for database-backed sessions or OAuth providers, pass `database` and `plugins` directly into `createAuthAdapter`.
 
-## 3. Mount on Your Elysia API and Protect Routes
+## 3. Mount endpoints and protect routes
 
-Attach `authAdapter.elysiaPlugin()` in `routes/api/index.ts`. It mounts Better Auth's endpoints at `basePath` (`/api/auth` by default), resolves `session` on incoming requests, and adds the `requireAuth` macro:
+Attach `authAdapter.elysiaPlugin()` in `routes/api/index.ts`. This single plugin mounts your auth endpoints at `basePath` (`/api/auth` by default), resolves `session` on incoming requests, and registers the `requireAuth` option for routes:
 
 ```ts
 // routes/api/index.ts
@@ -64,11 +64,11 @@ export const apiRoutes = () =>
     })
 ```
 
-When `requireAuth: true` is set on a route and no active session exists, Dex automatically responds with `401 Unauthorized`.
+When a route declares `requireAuth: true` and the request does not carry a valid session, Dex responds with `401 Unauthorized` before your handler runs.
 
-## 4. Check Sessions in Server Loaders
+## 4. Check sessions in page loaders
 
-Inside a page `loader()`, call `authAdapter.getSession(request)`:
+Inside a page `loader()`, pass the incoming `request` to `authAdapter.getSession(request)`:
 
 ```ts
 import type { LoaderContext } from '@dex/router'
@@ -80,9 +80,9 @@ export async function loader({ request }: LoaderContext) {
 }
 ```
 
-## Custom Providers
+## Custom providers
 
-To supply your own authentication provider or a test double, pass `provider: { handler, getSession }` to `createAuthAdapter`.
+If you already have an authentication service or want a simple double in tests, pass `provider: { handler, getSession }` to `createAuthAdapter`. Your routes and loaders continue calling the same Dex methods.
 
 ## Next
 

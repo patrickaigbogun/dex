@@ -1,15 +1,15 @@
 ---
-title: "Database (Drizzle ORM)"
-description: "Set up SQLite, PostgreSQL, or MySQL with @dex/adapter-db, Drizzle ORM, and dex db commands."
+title: "Database"
+description: "Set up SQLite, PostgreSQL, or MySQL with @dex/adapter-db and dex db commands."
 ---
 
-# Database (Drizzle ORM)
+# Database
 
-`@dex/adapter-db` pairs Bun's native SQLite and SQL drivers with Drizzle ORM and integrates directly with `dex construct` and `dex db`.
+`@dex/adapter-db` gives you one consistent way to connect to SQLite, PostgreSQL, or MySQL, run typed queries, and manage schema migrations through the Dex CLI.
 
-## 1. Enable and Construct
+## 1. Enable and construct
 
-Enable `db` in `config/adapters/index.ts`:
+Start by enabling `db` in `config/adapters/index.ts`:
 
 ```ts
 import { defineAdaptersConfig } from '@dex/core'
@@ -19,17 +19,17 @@ export default defineAdaptersConfig({
 })
 ```
 
-Run `dex construct`:
+Then run `dex construct`:
 
 ```bash
 dex construct
 ```
 
-This installs `drizzle-orm` and `drizzle-kit`, creates `config/adapters/db.ts` and `drizzle.config.ts`, and adds `DATABASE_URL=file:./dex.db` to `.env.example`.
+Dex installs the database packages for your project, creates `config/adapters/db.ts` and `drizzle.config.ts`, and adds `DATABASE_URL=file:./dex.db` to `.env.example`.
 
-## 2. Configure Your Connection
+## 2. Configure your connection
 
-Customize `config/adapters/db.ts` for SQLite, PostgreSQL, or MySQL:
+Open `config/adapters/db.ts` to choose your driver, connection URL, and schema path:
 
 ```ts
 import type { DexAdaptersConfig } from '@dex/core'
@@ -41,11 +41,11 @@ export default {
 } satisfies DexAdaptersConfig['db']
 ```
 
-`url` accepts a getter function `() => process.env.DATABASE_URL` so environment variables are resolved only when queries run. If you omit `driver`, Dex infers it automatically from `DATABASE_URL` (`postgres://`, `postgresql://`, `mysql://`, or SQLite file paths).
+Passing `url` as a getter function `() => process.env.DATABASE_URL` ensures Dex only reads the environment variable when a query actually runs, rather than when the module is first imported. If you omit `driver`, Dex infers it automatically from `DATABASE_URL` (`postgres://`, `postgresql://`, `mysql://`, or a SQLite file path).
 
-## 3. Define a Drizzle Schema and Client
+## 3. Define a schema and shared client
 
-Create `db/schema.ts`:
+Define your tables in `db/schema.ts`:
 
 ```ts
 import { sqliteTable, integer, text } from 'drizzle-orm/sqlite-core'
@@ -56,7 +56,7 @@ export const posts = sqliteTable('posts', {
 })
 ```
 
-Create a shared adapter in `db/index.ts`:
+Then create a shared adapter instance in `db/index.ts`:
 
 ```ts
 import { createDbAdapter } from '@dex/adapter-db'
@@ -73,27 +73,27 @@ export async function getDb() {
 }
 ```
 
-Use `getDb()` inside Elysia API routes or page `loader()` functions:
+You can call `getDb()` inside API routes or page `loader()` functions to read and write records:
 
 ```ts
 const db = await getDb()
 const allPosts = await db.select().from(posts)
 ```
 
-You can also run health checks with `await dbAdapter.ping()`, access the raw Bun driver via `dbAdapter.getClient()`, and close connections gracefully with `await dbAdapter.close()`.
+The adapter also gives you lifecycle and health helpers when you need them: `await dbAdapter.ping()` checks connectivity, `dbAdapter.getClient()` returns the underlying driver client, and `await dbAdapter.close()` closes connections cleanly during shutdown.
 
-## 4. Manage Migrations with `dex db`
+## 4. Manage migrations with `dex db`
 
-Dex wraps Drizzle Kit commands directly in the CLI:
+You do not need to remember separate migration binaries. Dex exposes your database workflow directly under `dex db`:
 
 ```bash
-dex db generate   # Generate SQL migrations into ./drizzle
-dex db migrate    # Apply migrations to your database
-dex db push       # Push schema changes directly during rapid iteration
-dex db studio     # Open Drizzle Studio in your browser
+dex db generate   # Generate SQL migration files into ./drizzle
+dex db migrate    # Apply pending migrations to your database
+dex db push       # Push schema changes directly while iterating locally
+dex db studio     # Open the visual database browser
 ```
 
-Any extra flags you pass after the subcommand are forwarded straight to `drizzle-kit`.
+Any extra flags you pass after a `dex db` subcommand are forwarded straight to the underlying migration runner (`drizzle-kit`).
 
 ## Next
 

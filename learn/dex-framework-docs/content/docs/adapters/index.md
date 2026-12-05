@@ -5,11 +5,15 @@ description: "Configure database, authentication, storage, email, caching, and b
 
 # Adapters
 
-Dex ships six modular, provider-agnostic adapters for common backend and full-stack capabilities. Every adapter resolves environment variables lazily at runtime, so importing your configuration never fails during builds or tests.
+Most web applications eventually need the same half-dozen capabilities: a database, user sessions, file storage, email, caching, and background jobs. Without a clear boundary, each one drags its own setup script, environment quirks, and client wiring into the middle of your codebase.
 
-## How Adapters Work
+Dex handles these through six modular adapters. Each adapter gives you a consistent interface for a common backend job, and each one reads its environment variables lazily at runtime so importing your configuration never fails during builds or tests.
 
-1. **Enable adapters in `config/adapters/index.ts`**:
+## How adapters work
+
+Setting up an adapter in Dex follows two steps.
+
+First, turn on the adapters you want in `config/adapters/index.ts`. Passing `true` selects the standard defaults, or you can pass an options object directly:
 
 ```ts
 import { defineAdaptersConfig } from '@dex/core'
@@ -24,37 +28,35 @@ export default defineAdaptersConfig({
 })
 ```
 
-You can pass `true` to use the standard defaults or pass an options object directly.
-
-2. **Run `dex construct`**:
+Second, run the construct command:
 
 ```bash
 dex construct
 ```
 
-`dex construct` inspects `config/adapters/index.ts` and does three things safely:
+`dex construct` reads `config/adapters/index.ts` and handles the setup safely:
 
-- Installs only the peer dependencies needed by the adapters you enabled (`drizzle-orm` and `drizzle-kit` for `db`, `better-auth` for `auth`, `bullmq` for `queue`). Storage, mail, and Redis cache run natively on Bun with zero external dependencies.
-- Scaffolds typed override files in `config/adapters/<name>.ts` (plus `drizzle.config.ts` when `db` is enabled) without overwriting files you have already customized.
-- Appends any missing environment variable keys to `.env.example`.
+- It installs only the packages required by the adapters you enabled. Storage, mail, and Redis caching work out of the box with no extra packages.
+- It scaffolds typed configuration files in `config/adapters/<name>.ts` (along with `drizzle.config.ts` when `db` is enabled), leaving any file you have already edited untouched.
+- It appends any missing environment variable keys to `.env.example`.
 
-Pass `--dry-run` to preview every file, package, and environment variable before writing to disk:
+If you want to inspect what will change before anything is written to disk, pass `--dry-run`:
 
 ```bash
 dex construct --dry-run
 ```
 
-## Available Adapters
+## Available adapters
 
-| Adapter | Package | Built-in Drivers | Guide |
+| Adapter | Package | What it covers | Guide |
 |---|---|---|---|
-| **Database** | `@dex/adapter-db` | SQLite, PostgreSQL, MySQL via Drizzle ORM | [Database](./database) |
-| **Authentication** | `@dex/adapter-auth` | Better Auth + Elysia session & `requireAuth` macro | [Authentication](./auth) |
-| **Storage** | `@dex/adapter-storage` | S3 (`Bun.S3Client`), local filesystem, browser storage | [Storage](./storage) |
-| **Mail** | `@dex/adapter-mail` | SMTP (`STARTTLS`/TLS), HTTP API, queue delegation | [Mail](./mail) |
-| **Cache** | `@dex/adapter-cache` | Bun native Redis (`remember`, TTL, prefixing) | [Cache and Queues](./cache-and-queues) |
-| **Queue** | `@dex/adapter-queue` | BullMQ (`Queueable`, workers, retries, delays) | [Cache and Queues](./cache-and-queues) |
+| **Database** | `@dex/adapter-db` | SQLite, PostgreSQL, and MySQL queries and migrations | [Database](./database) |
+| **Authentication** | `@dex/adapter-auth` | Sessions, sign-in flows, and route protection | [Authentication](./auth) |
+| **Storage** | `@dex/adapter-storage` | S3-compatible object storage, local files, and browser storage | [Storage](./storage) |
+| **Mail** | `@dex/adapter-mail` | SMTP and HTTP email delivery, with optional queueing | [Mail](./mail) |
+| **Cache** | `@dex/adapter-cache` | Key-value caching, TTL expiration, and read-through helpers | [Cache and Queues](./cache-and-queues) |
+| **Queue** | `@dex/adapter-queue` | Background jobs, worker processors, retries, and delays | [Cache and Queues](./cache-and-queues) |
 
-## Bring Your Own Provider
+## Bringing your own provider
 
-Every adapter accepts a custom `provider` object if you want to swap in a different backend or mock implementation in tests while keeping the same application code.
+Every adapter accepts a custom `provider` object. When you need a different backend or want to swap in a lightweight test double, you can pass your own provider implementation while keeping the rest of your application code unchanged.

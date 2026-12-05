@@ -5,7 +5,7 @@ description: "Compose global and named layouts, pass context with Outlet, and ma
 
 # Layouts
 
-Layouts let you share persistent navigation, sidebars, and page shells across routes without remounting shared UI during navigation.
+Layouts let you wrap routes with shared headers, sidebars, and page shells. Because the layout stays mounted as the user moves between pages, shared UI and local state do not reset on every click.
 
 ## Global Layout
 
@@ -34,7 +34,7 @@ export default function GlobalLayout({ children }: PropsWithChildren) {
 
 ## Named Layouts
 
-Add extra layout files in `web/layouts/` for specific sections of your app, such as `web/layouts/dashboard.tsx`:
+When one part of your application needs a different shell, add a named layout file under `web/layouts/`, such as `web/layouts/dashboard.tsx`:
 
 ```tsx
 // web/layouts/dashboard.tsx
@@ -67,7 +67,7 @@ export default function SettingsPage() {
 }
 ```
 
-You can also choose a layout dynamically with a function:
+If the layout depends on runtime state, `layout` can also be a function:
 
 ```tsx
 export const layout: LayoutSelector = () =>
@@ -76,7 +76,7 @@ export const layout: LayoutSelector = () =>
 
 ## Passing Context with `<Outlet />`
 
-If your layout uses `<Outlet context={...} />`, child components can read that value with `useOutletContext()`:
+When a layout renders `<Outlet context={...} />`, child components inside the active page can read that context using `useOutletContext()`:
 
 ```tsx
 import { Outlet, useOutletContext } from '@dex/router/client'
@@ -89,7 +89,7 @@ export function UserPanel() {
 
 ## Page Metadata and `<Head />`
 
-Set static metadata with `export const metadata`, or render `<Head />` directly inside a page or layout to hoist `<title>`, `<meta>`, and `<link rel="canonical">` tags with React 19:
+You can define static page metadata with `export const metadata`, or render `<Head />` directly inside a page or layout to set `<title>`, `<meta>`, and `<link rel="canonical">` tags for that route:
 
 ```tsx
 import { Head } from '@dex/router/client'
@@ -108,7 +108,7 @@ export default function DocsPage() {
 }
 ```
 
-For imperative client updates that clean up on unmount, use `useHead()`:
+For imperative updates in client components that should revert when the component unmounts, use `useHead()`:
 
 ```tsx
 import { useHead } from '@dex/router/client'
@@ -121,4 +121,4 @@ export default function LiveCounterPage({ count }: { count: number }) {
 
 ## Next
 
-Continue to [Client Navigation](./client-navigation) to learn about `<Link />`, hooks, loaders, and error boundaries.
+Continue to [Client Navigation](./client-navigation) to read about `<Link />`, navigation hooks, `useLoaderData()`, and error boundaries.

@@ -1,48 +1,59 @@
 ---
 title: "Api Only Deploy"
+description: "Run your built Dex application as an API-only backend without serving frontend HTML or assets."
 ---
 
 # API-Only Deployment
 
-Deploy your Dex app as an API backend without serving the frontend.
+Sometimes you want your Dex backend to run on its own. You might host your frontend separately on a static CDN, run an API gateway, or split a service out into its own backend deployment.
 
-## Build
+Dex supports this through a single runtime flag: `DEX_API_ONLY=1`.
+
+## Build Your Application
+
+Start by building your project as usual:
 
 ```bash
-bun run build
+dex build
 ```
 
-## Run API-Only
+This compiles your server and API routes into `build/server`.
+
+## Start in API-Only Mode
+
+Set `DEX_API_ONLY=1` when launching the production server:
+
+```bash
+DEX_API_ONLY=1 dex start -p
+```
+
+If you are running the compiled binary directly inside `build/`:
 
 ```bash
 cd build
-DEX_API_ONLY=1 ./server
+DEX_API_ONLY=1 NODE_ENV=production ./server
 ```
 
-## What Changes
+## What Changes in API-Only Mode
 
-- No static assets served
-- No SPA fallback
-- Only `/api/*` routes work
-- Smaller memory footprint
+When `DEX_API_ONLY` is set to `1` or `true`:
 
-## Use Cases
+- Routes under `/api/*` continue to work normally.
+- Static assets under `build/assets/` are not served.
+- The SPA HTML fallback is disabled, so browser page paths are not served as HTML.
+- The server keeps a smaller memory footprint because it skips frontend asset and HTML handling.
 
-- API gateway
-- Separate frontend deployment
-- Backend-only microservice
+## Example: Deploying to Railway
 
-## Example: Deploy to Railway
+Set `DEX_API_ONLY=1` in your hosting environment before starting the service:
 
 ```bash
-# Set environment
 railway variables set DEX_API_ONLY=1
-
-# Deploy
 railway up
 ```
 
 ## See Also
 
-- [Production Deployment](./production) — Full deployment guide
-- [Recipes Index](./index) — Other recipes
+- [Production Build](../deployment/production-build): What `dex build` creates and how to run it.
+- [Production Server](../server/production): Runtime environment variables, compression, and CSRF settings.
+- [Recipes Index](./index): Browse the rest of the recipes.

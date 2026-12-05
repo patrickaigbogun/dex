@@ -1,11 +1,13 @@
 ---
 title: "CLI"
-description: "Install and use the native Dex CLI to scaffold, build, configure adapters, manage databases, and deploy."
+description: "Install and use the Dex CLI to scaffold, build, configure capabilities, manage databases, browse docs, and deploy from the terminal."
 ---
 
 # CLI
 
-The `dex` CLI is a standalone native binary that manages every stage of your project lifecycle: scaffolding, package reconciliation, adapter setup, database workflows, OpenAPI client generation, production builds, and deployments.
+The `dex` CLI is a core part of Dex, not an optional helper around the edges. It is built so both humans and agents can work with a Dex project purely from the terminal: scaffolding new apps, adding capabilities with `dex construct`, running the local server with `dex start`, managing database schemas with `dex db`, reading version-matched docs with `dex saviour`, and compiling builds with `dex build`.
+
+Having one predictable command surface keeps day-to-day work straightforward for you and reliable for your agents.
 
 ## Installation
 
@@ -23,18 +25,21 @@ irm https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.ps1 | i
 
 ## Core Workflow
 
+From creating a project to shipping it, the entire lifecycle runs through the terminal:
+
 ```bash
 dex scaffold my-app        # Create a new project
 cd my-app
-dex start                  # Start dev server and watchers
+dex start                  # Start the dev server and file watchers
 dex construct              # Install and wire enabled adapters and deploy targets
-dex db push                # Push Drizzle schema changes to your database
-dex build                  # Compile production assets and build/server
+dex db push                # Push schema changes to your database
+dex saviour                # Browse version-matched docs in your terminal
+dex build                  # Compile client assets and build/server
 dex start -p               # Run the compiled production server
-dex deploy docker          # Prepare deployment files for your platform
+dex deploy docker          # Prepare deployment files for your target
 ```
 
 ## Guides in This Section
 
-1. [Scaffold](./scaffold) — Create new projects from official, cached, or local templates.
-2. [Commands](./commands) — Complete reference for `construct`, `db`, `sync`, `pie`, `deploy`, `saviour`, and version management.
+1. [Scaffold](./scaffold): Create new projects from official, cached, or local templates.
+2. [Commands](./commands): Complete reference for `start`, `build`, `construct`, `db`, `sync`, `pie`, `deploy`, `saviour`, and version management.

@@ -1,13 +1,13 @@
 ---
 title: "Mail"
-description: "Send transactional emails over SMTP or HTTP APIs and optionally offload delivery to a background queue."
+description: "Send transactional emails over SMTP or HTTP APIs and offload delivery to a background queue."
 ---
 
 # Mail
 
-`@dex/adapter-mail` includes a zero-dependency **SMTP** transport with `STARTTLS`/TLS support, a generic **HTTP** transport for providers like Resend, Postmark, or SendGrid, and optional queue delegation.
+Transactional email usually starts simple, then turns into connection handling, TLS negotiation, and slow request handlers. `@dex/adapter-mail` gives you a built-in SMTP transport, an HTTP API transport, and a clean switch to send messages through a background queue.
 
-## 1. Enable and Construct
+## 1. Enable and construct
 
 Enable `mail` in `config/adapters/index.ts`:
 
@@ -19,9 +19,9 @@ export default defineAdaptersConfig({
 })
 ```
 
-Run `dex construct` to scaffold `config/adapters/mail.ts` and add `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `MAIL_FROM` to `.env.example`.
+Run `dex construct` to create `config/adapters/mail.ts` and add `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `MAIL_FROM` to `.env.example`.
 
-## 2. SMTP Transport
+## 2. Sending over SMTP
 
 Create a mailer with `createMailer`:
 
@@ -38,7 +38,7 @@ export const mailer = createMailer({
 })
 ```
 
-Send an email anywhere on the server:
+Send an email from any server route or service:
 
 ```ts
 await mailer.send({
@@ -49,11 +49,11 @@ await mailer.send({
 })
 ```
 
-Port `465` uses implicit TLS automatically; other ports upgrade via `STARTTLS` when advertised by the mail server.
+Port `465` uses implicit TLS automatically. Other ports upgrade via `STARTTLS` whenever the mail server advertises support.
 
-## 3. HTTP Mail Transport
+## 3. Sending over an HTTP API
 
-To send through an HTTP email API, switch `transport` to `'http'`:
+If your project uses an HTTP email provider instead of SMTP, switch `transport` to `'http'`:
 
 ```ts
 export const mailer = createMailer({
@@ -64,11 +64,11 @@ export const mailer = createMailer({
 })
 ```
 
-Use `formatPayload` if your provider expects custom JSON fields, or `authHeader` / `authPrefix` to customize authentication headers.
+When a provider expects a specific JSON shape or custom headers, pass `formatPayload`, `authHeader`, or `authPrefix` in the options object.
 
-## 4. Queueing Email Delivery
+## 4. Queueing email delivery
 
-Pass a `queue` adapter to `createMailer`, then pass `{ queue: true }` when sending so requests return immediately without waiting for SMTP or HTTP round-trips:
+Waiting on an external mail server inside a user-facing HTTP request slows down your response and couples availability to your email provider. You can pass a `queue` adapter into `createMailer` and enqueue messages instead:
 
 ```ts
 import { createMailer } from '@dex/adapter-mail'
@@ -82,15 +82,15 @@ export const mailer = createMailer({
   jobName: 'send',
 })
 
-// Enqueue instead of sending synchronously
+// Hand off delivery to the background queue
 await mailer.send(
   { to: 'ada@example.com', subject: 'Receipt', text: 'Paid in full.' },
   { queue: true }
 )
 ```
 
-In your background worker, register a processor on the `'mail'` queue to call `mailer.send(job.data)` without `{ queue: true }`.
+In your background worker, register a processor on the `'mail'` queue that calls `mailer.send(job.data)` without `{ queue: true }`.
 
 ## Next
 
-Set up Redis caching and BullMQ job processing in [Cache and Queues](./cache-and-queues).
+Set up caching and background job processing in [Cache and Queues](./cache-and-queues).

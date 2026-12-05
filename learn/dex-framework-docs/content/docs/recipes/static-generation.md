@@ -1,31 +1,38 @@
 ---
 title: "Static Generation"
+description: "Pre-render Dex pages into static HTML files at build time."
 ---
 
 # Static Site Generation
 
-Pre-render pages at build time for better performance.
+Not every page needs to be rendered on the fly for each visitor. Marketing pages, documentation, and blog posts often stay the same between deployments. With Static Site Generation (`ssg`), Dex renders those pages to HTML once during `dex build`, so your server can hand them straight to the browser.
 
-## What Is SSG?
+## Choosing Static Generation
 
-SSG (Static Site Generation) renders pages to static HTML during the build process (`dex build` / `dexPrerender`). The generated HTML is served directly without server-side runtime rendering.
+You can enable static generation for your entire app or for individual pages.
 
-## Configuration & Usage
+### Global Default
 
-Set rendering strategy globally in `dex.config.ts`:
+To pre-render all pages by default, set `renderStrategy: 'ssg'` in `config/core/build.ts`:
 
 ```ts
-// dex.config.ts
-export default {
+import { defineBuildConfig } from '@dex/core'
+
+export default defineBuildConfig({
   renderStrategy: 'ssg',
-}
+  outDir: 'build',
+})
 ```
 
-Or configure per-page via page metadata export:
+### Per-Page Override
+
+If your app defaults to another strategy, you can opt individual pages into `ssg` by exporting `metadata` from the page file. You can also include title, description, and Open Graph tags right alongside it:
 
 ```tsx
 // web/pages/blog/[slug].tsx
-export const metadata = {
+import type { Metadata } from '@dex/router'
+
+export const metadata: Metadata = {
   renderStrategy: 'ssg',
   title: 'Blog Post',
   description: 'A pre-rendered blog post',
@@ -37,15 +44,16 @@ export default function BlogPost() {
 }
 ```
 
-## How Prerendering Works
+## What Happens During `dex build`
 
-1. During `dex build`, `dexPrerender` evaluates routes where `renderStrategy === 'ssg'`.
-2. Each page is rendered wrapped in `<RouterContext.Provider>` with static route state.
-3. `<head>` metadata (`metadata`) and Google Fonts (`fonts`) are injected.
-4. Output HTML files are written to `build/__ssg/` and copied to `build/<route>/index.html`.
-5. `dexSpaFallback` automatically detects and serves pre-rendered SSG HTML files at runtime.
+When you run `dex build`, Dex finds every route configured with `renderStrategy: 'ssg'` and renders it ahead of time:
+
+1. Each page is rendered to HTML with its `<head>` metadata and any configured fonts from `config/core/server.ts`.
+2. The generated HTML files are written into `build/__ssg/` and copied to matching route paths such as `build/<route>/index.html`.
+3. When you run `dex start -p` in production, Dex automatically checks for and serves the pre-rendered HTML when a visitor requests that route.
 
 ## See Also
 
-- [Recipes Index](./index) — Other recipes
-- [Production Build](../deployment/production-build) — Build process
+- [Build Process](../core-concepts/build-process): Everything `dex build` produces in `build/`.
+- [Production Build](../deployment/production-build): Running and deploying the compiled output.
+- [Recipes Index](./index): Browse the rest of the recipes.

@@ -5,7 +5,7 @@ description: "Run the compiled production server with CSRF protection, Zstd/Gzip
 
 # Production Server
 
-Dex compiles your server configuration, API routes, and page rendering into a standalone `build/server` executable alongside pre-rendered HTML and content-hashed assets.
+When you build for production, Dex compiles your server configuration, API routes, and page rendering into a standalone `build/server` executable alongside pre-rendered HTML and content-hashed assets.
 
 ## Build and Run
 
@@ -14,7 +14,7 @@ dex build
 dex start -p
 ```
 
-Or run the compiled binary directly from `build/`:
+You can also run the compiled binary directly from `build/`:
 
 ```bash
 cd build
@@ -23,7 +23,7 @@ NODE_ENV=production PORT=7990 ./server
 
 ## Response Compression
 
-Production builds enable Zstd and Gzip response compression by default using Bun's native compression APIs. Configure or disable it in `config/core/server.ts`:
+Production builds enable Zstd and Gzip response compression by default. Adjust the threshold or turn compression off in `config/core/server.ts`:
 
 ```ts
 import { defineServerConfig } from '@dex/core'
@@ -35,11 +35,11 @@ export default defineServerConfig({
 })
 ```
 
-Set `compression: false` to disable automatic compression.
+Set `compression: false` if you prefer to handle compression at a reverse proxy or CDN instead.
 
 ## CSRF Protection
 
-Enable built-in double-submit CSRF protection backed by `Bun.CSRF` in `config/core/server.ts`:
+Enable built-in double-submit CSRF protection in `config/core/server.ts`:
 
 ```ts
 import { defineServerConfig } from '@dex/core'
@@ -53,16 +53,16 @@ export default defineServerConfig({
 })
 ```
 
-When enabled:
+When CSRF protection is enabled:
 
-- Safe requests (`GET`, `HEAD`, `OPTIONS`) automatically issue or refresh a `SameSite=Lax` CSRF cookie (adding `Secure` on HTTPS).
-- Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must send the matching token in the configured header (`x-csrf-token` by default) unless the path matches `ignorePaths`.
+- Safe requests (`GET`, `HEAD`, `OPTIONS`) issue or refresh a `SameSite=Lax` CSRF cookie automatically, adding `Secure` over HTTPS.
+- Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) must include the matching token in the configured header (`x-csrf-token` by default) unless the path matches `ignorePaths`.
 
-On the frontend, read the `dex_csrf` cookie and attach it as the `x-csrf-token` header on mutating API calls.
+From your frontend code, read the `dex_csrf` cookie and attach it as the `x-csrf-token` header on mutating API calls.
 
 ## Google Fonts and Variable Fonts
 
-Configure `fonts` in `config/core/server.ts` to inject Google Fonts `<link>` tags, `:root` CSS variables, and `.font-*` utility classes into rendered HTML:
+Configure `fonts` in `config/core/server.ts` so Dex injects Google Fonts `<link>` tags, `:root` CSS variables, and `.font-*` utility classes into rendered HTML:
 
 ```ts
 export default defineServerConfig({
@@ -77,20 +77,20 @@ export default defineServerConfig({
 })
 ```
 
-For self-hosted local fonts, set `provider: 'none'` on a font entry to generate CSS variables without requesting Google Fonts.
+For self-hosted local fonts, set `provider: 'none'` on a font entry to generate the CSS variables without making requests to Google Fonts.
 
 ## Runtime Environment Variables
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `7990` | Port to bind (falls back to the next open port if busy) |
+| `PORT` | `7990` | Port to listen on (falls back to the next open port if busy) |
 | `NODE_ENV` | `production` | Enables immutable asset cache headers, JSON logs, and sanitized error responses |
 | `DEX_API_ONLY` | `0` | Set to `1` or `true` to serve only API routes without frontend HTML or assets |
 | `DEX_LOG_LEVEL` | `info` | Override minimum log level at runtime |
 
 ## Graceful Shutdown and Proxy Headers
 
-The production server handles `SIGINT` and `SIGTERM` cleanly so active requests and log buffers flush before exit. If you run Dex behind a reverse proxy or load balancer, set `trustProxy: true` and restrict `allowedHosts` in `config/core/server.ts`.
+The production server handles `SIGINT` and `SIGTERM` so active requests finish and log buffers flush before exit. When running behind a reverse proxy or load balancer, set `trustProxy: true` and list valid hostnames under `allowedHosts` in `config/core/server.ts`.
 
 ## Next
 

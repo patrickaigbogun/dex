@@ -1,16 +1,19 @@
 ---
 title: "Dev Reload"
+description: "Automatic browser refresh during development using Server-Sent Events at /__dev/reload."
 ---
 
 # Dev Reload
 
-Hot reload in development with `dexDevReloadRouter()` from `@dex/server`.
+When you save a component or edit a stylesheet, you should not have to switch windows and hit refresh. In development, Dex watches your built client and CSS outputs and notifies open browser tabs to reload as soon as the new files land on disk.
 
-## How It Works
+## How it works
 
-When `client:watch` or `styles:watch` rebuilds assets into `web/public/assets`, `dexDevReloadRouter` detects the updated files or directory changes and pushes a `reload` event over Server-Sent Events (SSE) at `/__dev/reload`.
+When `client:watch` or `styles:watch` writes updated bundles into `web/public/assets`, `dexDevReloadRouter()` from `@dex/server` picks up the file or directory change and pushes a `reload` event over Server-Sent Events (SSE) at `/__dev/reload`.
 
 ## Configuration
+
+You can pass explicit watch paths and polling intervals when mounting `dexDevReloadRouter`:
 
 ```ts
 import { dexDevReloadRouter } from '@dex/server'
@@ -24,17 +27,17 @@ app.use(
 )
 ```
 
-## Configuration Resolution
+## Configuration resolution
 
-Resolution precedence for `dexDevReloadRouter`:
+`dexDevReloadRouter` resolves its settings in this order:
 
 1. Explicit options passed to `dexDevReloadRouter({ watchFiles, watchDirs, pollIntervalMs })`
 2. Values from `dex.config.*` (`watchFiles` / `devWatchFiles`, `watchDirs` / `devWatchDirs`)
 3. Built-in defaults (`web/public/assets`, `web/public/assets/client.js`, `web/public/assets/styles.css`)
 
-## EventSource Listener
+## Browser listener
 
-`web/public/index.html` connects to `/__dev/reload` and listens for the `reload` SSE event:
+`web/public/index.html` opens an `EventSource` connection to `/__dev/reload` and reloads the page once when a `reload` event arrives:
 
 ```html
 <script>
@@ -55,10 +58,10 @@ Resolution precedence for `dexDevReloadRouter`:
 </script>
 ```
 
-In production (`NODE_ENV === 'production'`), `/__dev/reload` returns `404` so the script closes cleanly without starting any file watchers.
+In production (`NODE_ENV === 'production'`), `/__dev/reload` returns `404` immediately and starts no file watchers, so the browser closes the `EventSource` quietly without affecting live visitors.
 
-## See Also
+## See also
 
-- [Watch Process](./watch-process) — File watching and build pipeline
-- [Server Dev Reload](../server/dev-reload) — Server plugin details
-- [Dev vs Production](../core-concepts/dev-vs-prod) — Environment differences
+- [Watch Process](./watch-process): File watching and the build pipeline
+- [Server Dev Reload](../server/dev-reload): Server plugin options and behavior
+- [Dev vs Production](../core-concepts/dev-vs-prod): Environment differences
