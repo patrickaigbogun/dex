@@ -22,16 +22,15 @@ These docs are written to be read like a book. Each chapter builds on the one be
 If you are new here, start at the top and move through in order:
 
 1. **[Getting Started](./getting-started/)**: Install Dex, create your first project, and get comfortable with the layout.
-2. **[Core Concepts](./core-concepts/)**: How pages, layouts, rendering, configuration, and builds fit together.
-3. **[Routing](./router/)**: Dynamic paths, nested layouts, page metadata, loading data, and navigation.
-4. **[Server](./server/)**: Writing APIs, request logging, security defaults, and how your app runs in production.
-5. **[Adapters](./adapters/)**: Adding a database, authentication, file storage, email, caching, and background jobs when you need them.
-6. **[CLI](./cli/)**: Creating projects, adding adapters, managing database changes, and updating Dex.
+2. **[Core Concepts](./core-concepts/)**: A mini course on how Dex thinks. Explore the philosophy and mental model behind Dex so you can work with it naturally and efficiently.
+3. **[CLI](./cli/)**: The CLI is at the heart of Dex. The goal is for you to interact with Dex purely through the CLI, from creating projects and adding features to shaping and managing your codebase, which is also why agents work so well with it.
+4. **[Routing](./router/)**: Dynamic paths, nested layouts, page metadata, loading data, and navigation.
+5. **[Server](./server/)**: Writing APIs, calling them safely with the [typed API client](./pie/), request logging, security defaults, and how your app runs in production.
+6. **[Adapters](./adapters/)**: Adding a database, authentication, file storage, email, caching, and background jobs when you need them.
 7. **[Deployment](./deployment/)**: Packaging your app and putting it live.
 
 ## When you need something specific
 
-- **[Typed API Client](./pie/)**: Calling your API or external services with full type safety.
 - **[Local Development](./dev/)**: How the dev server, live reload, and browser logs behave while you work.
 - **[Recipes](./recipes/)**: Practical setups for monorepos, custom folders, API-only projects, static sites, and environment variables.
 - **[Reference](./reference/)** and **[Troubleshooting](./troubleshooting/)**: Quick lookups when you know what you are looking for.

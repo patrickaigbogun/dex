@@ -3,7 +3,6 @@ import {
   ArrowRight,
   BookOpen,
   Blocks,
-  Code2,
   Globe,
   Layers,
   Rocket,
@@ -12,6 +11,13 @@ import {
 
 const capabilities = [
   {
+    name: 'The Dex CLI',
+    href: '/docs/cli',
+    icon: Terminal,
+    description:
+      'A core part of Dex. Built so you and your agents can interact with Dex purely from the terminal, from starting a project and adding features to shaping and building your codebase.',
+  },
+  {
     name: 'Pages and Routing',
     href: '/docs/router',
     icon: Layers,
@@ -19,11 +25,11 @@ const capabilities = [
       'Add a file and you have a page. Nested layouts, dynamic paths, page metadata, and data loading all follow the folder structure of your project.',
   },
   {
-    name: 'APIs and Server',
+    name: 'APIs, Server, and Typed Client',
     href: '/docs/server',
     icon: Globe,
     description:
-      'Write backend endpoints right next to your pages. Request logging, compression, security defaults, and static assets are already set up.',
+      'Write backend endpoints right next to your pages and call them with a typed API client that stays in sync with your routes, with logging and security defaults already wired.',
   },
   {
     name: 'Adapters',
@@ -33,18 +39,11 @@ const capabilities = [
       'Add a database, authentication, file storage, email, caching, or background jobs with a single command when your app needs them.',
   },
   {
-    name: 'Typed Client',
-    href: '/docs/pie',
-    icon: Code2,
+    name: 'Core Concepts',
+    href: '/docs/core-concepts',
+    icon: BookOpen,
     description:
-      'Talk to your own API or any external API with a typed client that stays in sync with your routes and handles retries cleanly.',
-  },
-  {
-    name: 'CLI and Workflow',
-    href: '/docs/cli',
-    icon: Terminal,
-    description:
-      'One tool to create projects, add features, run your local environment, manage database changes, and build for production.',
+      'A short course on the mentality behind Dex, so the structure and conventions make sense before you write much code.',
   },
   {
     name: 'Deployment',
