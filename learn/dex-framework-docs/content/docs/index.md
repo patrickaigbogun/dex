@@ -1,31 +1,45 @@
 ---
-title: "Dex Documentation"
-description: "Build full-stack React and Bun applications with file-based routing, typed APIs, adapters, and single-binary deployment."
+title: "Welcome to Dex"
+description: "Dex is a meta-framework for building software for the web, made for agents and their human."
 ---
 
-# Dex Documentation
+# Welcome to Dex
 
-Welcome to the official documentation for **Dex**, a Bun-first full-stack React framework built for clarity and speed. Create pages with React 19, write backend endpoints with Elysia, connect databases and auth through modular adapters, and ship everything as a standalone production server.
+Dex is a meta-framework, which means it gives you an easier way to do a thing. In the case of Dex, that thing happens to be building software.
 
-## Follow the Linear Path
+At the current stage of maturity Dex is at, software for the web is all you are able to build with Dex.
 
-If you are new to Dex, read the sections in order:
+Dex achieves this by tapping into well-supported ecosystems like Bun, React, and Elysia, so all your favorite libraries and tools are naturally supported. At the same time, it abstracts away the complexity of setting up and maintaining a codebase that is a joy to use, for humans and agents alike.
 
-1. **[Getting Started](./getting-started/)** — Install the `dex` CLI, scaffold a project, and understand the Dex workflow.
-2. **[Core Concepts](./core-concepts/)** — Learn file-based routing, layouts, rendering strategies, configuration, and builds.
-3. **[Router](./router/)** — Master dynamic routes, nested layouts, `<Head />`, `loader()` functions, and client navigation.
-4. **[Server](./server/)** — Configure security, compression, request logging, and production server behavior.
-5. **[Adapters](./adapters/)** — Wire up Drizzle ORM, Better Auth, object and local storage, email, Redis cache, and BullMQ queues.
-6. **[CLI](./cli/)** — Scaffold apps, construct adapters, manage database schemas, and switch CLI versions.
-7. **[Deployment](./deployment/)** — Compile your production build and deploy to Vercel, Docker, Cloudflare, Netlify, Railway, or Render.
+If you have experience in any of Nuxt 4, React, Next.js App Router, or Laravel 10-12, you will find many of the best parts of those frameworks in Dex. Understandably, this is shaped by the author's own experience picking the parts of those frameworks that felt good to work with. Even so, once you begin using Dex, you will likely miss very little from them.
 
-## Jump by Topic
+Welcome to Dex. The framework for agents and their human.
 
-- **Typed API Client**: [Pie](./pie/) — Generate a type-safe HTTP client from any OpenAPI 3.x spec or Elysia API.
-- **Development Workflow**: [Development](./dev/) — How live reload, browser console forwarding, and watchers work.
-- **Common Patterns**: [Recipes](./recipes/) — Monorepos, custom folder layouts, API-only mode, static sites, and environment variables.
-- **Quick Lookups**: [Reference](./reference/) and [Troubleshooting](./troubleshooting/).
+## How to read these docs
 
-## Read Docs in Your Terminal
+These docs are written to be read like a book. Each chapter builds on the one before it, guiding you through how to solve real problems with Dex without pulling you into internal details you do not need to worry about.
 
-Use `dex saviour` from your terminal to browse version-matched documentation offline and jump straight to pages on `https://framework.dexx.systems/docs`.
+If you are new here, start at the top and move through in order:
+
+1. **[Getting Started](./getting-started/)**: Install Dex, create your first project, and get comfortable with the layout.
+2. **[Core Concepts](./core-concepts/)**: How pages, layouts, rendering, configuration, and builds fit together.
+3. **[Routing](./router/)**: Dynamic paths, nested layouts, page metadata, loading data, and navigation.
+4. **[Server](./server/)**: Writing APIs, request logging, security defaults, and how your app runs in production.
+5. **[Adapters](./adapters/)**: Adding a database, authentication, file storage, email, caching, and background jobs when you need them.
+6. **[CLI](./cli/)**: Creating projects, adding adapters, managing database changes, and updating Dex.
+7. **[Deployment](./deployment/)**: Packaging your app and putting it live.
+
+## When you need something specific
+
+- **[Typed API Client](./pie/)**: Calling your API or external services with full type safety.
+- **[Local Development](./dev/)**: How the dev server, live reload, and browser logs behave while you work.
+- **[Recipes](./recipes/)**: Practical setups for monorepos, custom folders, API-only projects, static sites, and environment variables.
+- **[Reference](./reference/)** and **[Troubleshooting](./troubleshooting/)**: Quick lookups when you know what you are looking for.
+
+## Reading docs from your terminal
+
+You can browse version-matched documentation directly from your terminal without leaving your editor:
+
+```bash
+dex saviour
+```

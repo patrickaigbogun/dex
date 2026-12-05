@@ -2,90 +2,56 @@ import Link from 'next/link';
 import {
   ArrowRight,
   BookOpen,
+  Blocks,
   Code2,
-  Cpu,
   Globe,
   Layers,
-  ShieldCheck,
+  Rocket,
   Terminal,
-  Type,
-  Zap,
 } from 'lucide-react';
 
-const pillars = [
+const capabilities = [
   {
-    name: 'Native Go CLI',
-    href: '/docs/cli',
-    icon: Terminal,
-    description:
-      'Standalone Go binary for scaffolding, upstream template syncing, multi-version switching, builds, and OpenAPI codegen.',
-  },
-  {
-    name: 'Router',
+    name: 'Pages and Routing',
     href: '/docs/router',
     icon: Layers,
     description:
-      'File-based React routing with concurrent transitions, intent prefetching, nested layouts, subdomain mounting, and error boundaries.',
+      'Add a file and you have a page. Nested layouts, dynamic paths, page metadata, and data loading all follow the folder structure of your project.',
   },
   {
-    name: 'Server',
+    name: 'APIs and Server',
     href: '/docs/server',
     icon: Globe,
     description:
-      'Elysia helpers for path-safe static assets, SSG-aware SPA fallback, Google Fonts injection, head metadata, and SSE dev reload.',
+      'Write backend endpoints right next to your pages. Request logging, compression, security defaults, and static assets are already set up.',
   },
   {
-    name: 'Pie API Client',
+    name: 'Adapters',
+    href: '/docs/adapters',
+    icon: Blocks,
+    description:
+      'Add a database, authentication, file storage, email, caching, or background jobs with a single command when your app needs them.',
+  },
+  {
+    name: 'Typed Client',
     href: '/docs/pie',
     icon: Code2,
     description:
-      'Framework-agnostic typed route-tree HTTP client with JSON and YAML OpenAPI code generation, lifecycle hooks, and idempotent retries.',
+      'Talk to your own API or any external API with a typed client that stays in sync with your routes and handles retries cleanly.',
   },
   {
-    name: 'Dev & Build',
-    href: '/docs/dev',
-    icon: Zap,
+    name: 'CLI and Workflow',
+    href: '/docs/cli',
+    icon: Terminal,
     description:
-      'Parallel dev supervisor and production build pipeline with ESM code splitting, Tailwind CSS compilation, SSG prerendering, and compiled server binaries.',
-  },
-];
-
-const highlights = [
-  {
-    title: 'Native Go CLI',
-    icon: Cpu,
-    description:
-      'Zero-dependency Go binary with multi-version management, interactive template sync, and release diffing.',
+      'One tool to create projects, add features, run your local environment, manage database changes, and build for production.',
   },
   {
-    title: 'ESM Code Splitting & Cache Busting',
-    icon: Zap,
+    name: 'Deployment',
+    href: '/docs/deployment',
+    icon: Rocket,
     description:
-      'Production builds emit content-hashed JavaScript chunks with automatic asset cache busting in HTML.',
-  },
-  {
-    title: 'Subdomain Mounting & Canonical Redirects',
-    icon: Globe,
-    description:
-      'Map subdomains like docs or admin to route prefixes with clean client URLs and canonical 308 redirects.',
-  },
-  {
-    title: 'Google Variable Fonts & Tailwind v4',
-    icon: Type,
-    description:
-      'Configure fonts once to inject preconnect links, CSS variables, utility classes, and Tailwind v4 theme definitions.',
-  },
-  {
-    title: 'SSG Prerendering & Head Metadata',
-    icon: BookOpen,
-    description:
-      'Pre-render static routes with Open Graph tags, Twitter cards, and Google Fonts baked into HTML.',
-  },
-  {
-    title: 'YAML OpenAPI & Retry Safety',
-    icon: ShieldCheck,
-    description:
-      'Generate typed route trees from JSON or YAML OpenAPI specs and retry idempotent methods safely with exponential backoff and jitter.',
+      'Build your application once and deploy it wherever you prefer, from a container or VPS to hosted platforms.',
   },
 ];
 
@@ -96,12 +62,13 @@ export default function HomePage() {
         <div className="mx-auto max-w-6xl px-6 py-20 sm:py-24">
           <div className="mx-auto max-w-3xl text-center">
             <h1 className="text-4xl font-bold tracking-tight text-fd-foreground sm:text-6xl">
-              Composable, Bun-First Full-Stack Framework
+              The framework for agents and their human.
             </h1>
 
             <p className="mt-6 text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-              Build fast full-stack web apps with a native Go CLI, file-based React routing,
-              Elysia server primitives, SSG prerendering, and a typed OpenAPI route-tree client.
+              Dex is a meta-framework for building software for the web. It handles the wiring,
+              structure, and repetition so your codebase stays clear and calm to work in, for you
+              and for the agents working alongside you.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
@@ -109,7 +76,7 @@ export default function HomePage() {
                 href="/docs"
                 className="inline-flex items-center gap-2 rounded-lg bg-fd-primary px-5 py-2.5 text-sm font-semibold text-fd-primary-foreground transition-opacity hover:opacity-90"
               >
-                <span>Read Documentation</span>
+                <span>Read the docs</span>
                 <ArrowRight className="size-4" />
               </Link>
               <Link
@@ -117,7 +84,7 @@ export default function HomePage() {
                 className="inline-flex items-center gap-2 rounded-lg border border-fd-border bg-fd-card px-5 py-2.5 text-sm font-semibold text-fd-foreground transition-colors hover:bg-fd-accent"
               >
                 <BookOpen className="size-4" />
-                <span>Build Your First App</span>
+                <span>Start a project</span>
               </Link>
             </div>
           </div>
@@ -131,10 +98,10 @@ export default function HomePage() {
               <span className="text-xs text-fd-muted-foreground">macOS &amp; Linux</span>
             </div>
             <pre className="overflow-x-auto p-5 text-sm leading-relaxed text-fd-foreground">
-              <code>{`# Install the native Go CLI
+              <code>{`# Install the Dex CLI
 curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
 
-# Scaffold a new app and start the dev server
+# Create a project and start working
 dex scaffold my-app && cd my-app && dex start`}</code>
             </pre>
           </div>
@@ -144,35 +111,36 @@ dex scaffold my-app && cd my-app && dex start`}</code>
       <section className="mx-auto max-w-6xl px-6 py-16 sm:py-20">
         <div className="mb-10 max-w-2xl">
           <h2 className="text-2xl font-bold tracking-tight text-fd-foreground sm:text-3xl">
-            5-Pillar Architecture
+            What Dex handles for you
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground sm:text-base">
-            Every layer of Dex is a focused, composable package that works together out of the box
-            or standalone in your own stack.
+            You should not have to assemble five separate tools just to start building. Dex brings
+            the everyday parts of a web application together under one roof, with each piece
+            staying out of your way until you need it.
           </p>
         </div>
 
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {pillars.map((pillar) => {
-            const Icon = pillar.icon;
+          {capabilities.map((item) => {
+            const Icon = item.icon;
             return (
               <Link
-                key={pillar.href}
-                href={pillar.href}
+                key={item.href}
+                href={item.href}
                 className="group flex flex-col justify-between rounded-xl border border-fd-border bg-fd-card p-6 transition-colors hover:border-fd-primary/50 hover:bg-fd-accent/40"
               >
                 <div>
                   <div className="mb-4 inline-flex size-10 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary/60 text-fd-foreground">
                     <Icon className="size-5" />
                   </div>
-                  <h3 className="text-lg font-semibold text-fd-foreground">{pillar.name}</h3>
+                  <h3 className="text-lg font-semibold text-fd-foreground">{item.name}</h3>
                   <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground">
-                    {pillar.description}
+                    {item.description}
                   </p>
                 </div>
 
                 <div className="mt-5 inline-flex items-center gap-1.5 text-sm font-medium text-fd-primary">
-                  <span>Explore {pillar.name}</span>
+                  <span>Read about {item.name}</span>
                   <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
                 </div>
               </Link>
@@ -183,39 +151,25 @@ dex scaffold my-app && cd my-app && dex start`}</code>
 
       <section className="border-t border-fd-border bg-fd-secondary/20">
         <div className="mx-auto max-w-6xl px-6 py-16 sm:py-20">
-          <div className="mb-10 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            <div className="max-w-2xl">
-              <h2 className="text-2xl font-bold tracking-tight text-fd-foreground sm:text-3xl">
-                Key Capabilities
-              </h2>
+          <div className="max-w-2xl">
+            <h2 className="text-2xl font-bold tracking-tight text-fd-foreground sm:text-3xl">
+              Familiar from day one
+            </h2>
+            <p className="mt-4 text-sm leading-relaxed text-fd-muted-foreground sm:text-base">
+              If you have spent time with Nuxt 4, React, Next.js App Router, or Laravel 10-12, Dex
+              will feel familiar right away. It taps into well-supported ecosystems like Bun,
+              React, and Elysia so your existing libraries work naturally, while keeping the
+              complexity of setting them up out of your way.
+            </p>
+            <div className="mt-6">
+              <Link
+                href="/docs"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-fd-primary hover:underline"
+              >
+                <span>Read the introduction</span>
+                <ArrowRight className="size-4" />
+              </Link>
             </div>
-            <Link
-              href="/docs/getting-started"
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-fd-primary hover:underline"
-            >
-              <span>Get started</span>
-              <ArrowRight className="size-4" />
-            </Link>
-          </div>
-
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {highlights.map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.title}
-                  className="rounded-xl border border-fd-border bg-fd-card p-6"
-                >
-                  <div className="mb-3 inline-flex size-9 items-center justify-center rounded-lg bg-fd-secondary/70 text-fd-foreground">
-                    <Icon className="size-4.5" />
-                  </div>
-                  <h3 className="text-base font-semibold text-fd-foreground">{item.title}</h3>
-                  <p className="mt-2 text-sm leading-relaxed text-fd-muted-foreground">
-                    {item.description}
-                  </p>
-                </div>
-              );
-            })}
           </div>
         </div>
       </section>
