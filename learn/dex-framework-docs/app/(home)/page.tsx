@@ -129,6 +129,7 @@ dex scaffold my-app && cd my-app && dex start`;
 export default async function HomePage() {
   const quickStartHighlighted = await highlight(quickStartCode, {
     lang: 'bash',
+    defaultColor: false,
     themes: {
       light: 'github-light',
       dark: monokaiProTheme,
