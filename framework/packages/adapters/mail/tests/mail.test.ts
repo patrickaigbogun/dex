@@ -738,6 +738,297 @@ describe("@dex/adapter-mail", () => {
         server.stop(true);
       }
     });
+
+    test("requires STARTTLS by default when credentials are configured", async () => {
+      const commands: string[] = [];
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.write("220 localhost ESMTP Plaintext Mock\r\n");
+          },
+          data(socket, chunk) {
+            const text = Buffer.from(chunk).toString("utf8");
+            for (const line of text.split("\r\n").filter(Boolean)) {
+              commands.push(line);
+              if (line.startsWith("EHLO ")) {
+                socket.write("250-localhost\r\n250 AUTH PLAIN LOGIN\r\n");
+              }
+            }
+          },
+        },
+      });
+
+      try {
+        const mailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          user: "smtp-user",
+          pass: "smtp-secret",
+          from: "noreply@dex.test",
+        });
+
+        await expect(
+          mailer.send({
+            to: "alice@dex.test",
+            subject: "Requires STARTTLS",
+            text: "Must not send credentials in plaintext",
+          }),
+        ).rejects.toThrow(/does not advertise STARTTLS/i);
+
+        expect(commands.some((c) => c.startsWith("AUTH"))).toBe(false);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("redacts Base64 credentials in AUTH LOGIN error messages", async () => {
+      let step: "cmd" | "user" | "pass" = "cmd";
+      let rejectOnUser = false;
+
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.write("220 localhost ESMTP AuthLogin Mock\r\n");
+          },
+          data(socket, chunk) {
+            const text = Buffer.from(chunk).toString("utf8");
+            for (const line of text.split("\r\n").filter(Boolean)) {
+              if (step === "user") {
+                step = rejectOnUser ? "cmd" : "pass";
+                if (rejectOnUser) {
+                  socket.write("535 5.7.8 Unknown username\r\n");
+                } else {
+                  socket.write("334 UGFzc3dvcmQ6\r\n");
+                }
+                continue;
+              }
+              if (step === "pass") {
+                step = "cmd";
+                socket.write("535 5.7.8 Bad password\r\n");
+                continue;
+              }
+              if (line.startsWith("EHLO ")) {
+                socket.write("250-localhost\r\n250 AUTH LOGIN\r\n");
+              } else if (line === "AUTH LOGIN") {
+                step = "user";
+                socket.write("334 VXNlcm5hbWU6\r\n");
+              }
+            }
+          },
+        },
+      });
+
+      const user = "secret-login-user";
+      const pass = "super-secret-login-pass";
+      const userB64 = Buffer.from(user, "utf8").toString("base64");
+      const passB64 = Buffer.from(pass, "utf8").toString("base64");
+
+      try {
+        const mailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          user,
+          pass,
+          from: "noreply@dex.test",
+          authMethod: "login",
+          starttls: false,
+        });
+
+        let passErr: Error | undefined;
+        try {
+          await mailer.send({
+            to: "alice@dex.test",
+            subject: "Auth Login Pass Error",
+            text: "Hi",
+          });
+        } catch (err) {
+          passErr = err as Error;
+        }
+        expect(passErr).toBeDefined();
+        expect(passErr!.message).toContain("AUTH LOGIN <password>");
+        expect(passErr!.message).toContain("535");
+        expect(passErr!.message).not.toContain(passB64);
+        expect(passErr!.message).not.toContain(pass);
+        expect(passErr!.message).not.toContain(userB64);
+
+        rejectOnUser = true;
+        step = "cmd";
+        let userErr: Error | undefined;
+        try {
+          await mailer.send({
+            to: "alice@dex.test",
+            subject: "Auth Login User Error",
+            text: "Hi",
+          });
+        } catch (err) {
+          userErr = err as Error;
+        }
+        expect(userErr).toBeDefined();
+        expect(userErr!.message).toContain("AUTH LOGIN <username>");
+        expect(userErr!.message).toContain("535");
+        expect(userErr!.message).not.toContain(userB64);
+        expect(userErr!.message).not.toContain(user);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("rejects reserved header overrides in buildSmtpMessage", () => {
+      const reserved = [
+        "From",
+        "To",
+        "Cc",
+        "Bcc",
+        "Subject",
+        "Content-Type",
+        "MIME-Version",
+        "Date",
+        "Message-ID",
+      ];
+
+      for (const header of reserved) {
+        expect(() =>
+          buildSmtpMessage({
+            from: "noreply@dex.test",
+            to: "alice@dex.test",
+            subject: "Header guard",
+            text: "Hi",
+            headers: { [header]: "spoofed" },
+          }),
+        ).toThrow(/Cannot override reserved header/i);
+      }
+    });
+
+    test("builds Cc/Bcc headers and multipart/mixed attachments MIME message and delivers all envelope recipients", async () => {
+      const built = buildSmtpMessage({
+        from: "Dex <noreply@dex.test>",
+        to: "alice@dex.test",
+        cc: ["carol@dex.test", "dave@dex.test"],
+        bcc: "hidden@dex.test",
+        subject: "Report with attachments",
+        text: "See attached.",
+        html: "<p>See attached.</p>",
+        attachments: [
+          {
+            filename: 'report "Q1"\\final.txt',
+            content: new TextEncoder().encode("quarterly-data"),
+            contentType: "text/plain",
+          },
+          {
+            filename: "logo.png",
+            content: Buffer.from("pngdata").toString("base64"),
+            encoding: "base64",
+            contentType: "image/png",
+            cid: "<logo@dex.test>",
+          },
+        ],
+      });
+
+      expect(built.raw).toContain("To: alice@dex.test\r\n");
+      expect(built.raw).toContain("Cc: carol@dex.test, dave@dex.test\r\n");
+      expect(built.raw).not.toContain("\r\nBcc:");
+      expect(built.raw).not.toContain("hidden@dex.test");
+      expect(built.raw).toContain('Content-Type: multipart/mixed; boundary="dex_mix_');
+      expect(built.raw).toContain('Content-Type: multipart/alternative; boundary="dex_alt_');
+      expect(built.raw).toContain(
+        'Content-Disposition: attachment; filename="report _Q1__final.txt"',
+      );
+      expect(built.raw).toContain(
+        Buffer.from("quarterly-data", "utf8").toString("base64"),
+      );
+      expect(built.raw).toContain(
+        'Content-Disposition: inline; filename="logo.png"',
+      );
+      expect(built.raw).toContain("Content-ID: <logo@dex.test>");
+      expect(built.raw).toContain(
+        Buffer.from("pngdata", "utf8").toString("base64"),
+      );
+
+      // Verify SMTP envelope sends RCPT TO for to, cc, and bcc while DATA omits Bcc
+      const rcptTos: string[] = [];
+      let receivedData = "";
+      let inDataMode = false;
+      let dataBuf = "";
+
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          open(socket) {
+            socket.write("220 localhost ESMTP Mock\r\n");
+          },
+          data(socket, chunk) {
+            const text = Buffer.from(chunk).toString("utf8");
+            if (inDataMode) {
+              dataBuf += text;
+              const endMarker = dataBuf.indexOf("\r\n.\r\n");
+              if (endMarker !== -1) {
+                receivedData = dataBuf.slice(0, endMarker);
+                const rest = dataBuf.slice(endMarker + 5);
+                inDataMode = false;
+                dataBuf = "";
+                socket.write("250 2.0.0 Ok\r\n");
+                if (rest.startsWith("QUIT")) {
+                  socket.write("221 Bye\r\n");
+                  socket.end();
+                }
+              }
+              return;
+            }
+            for (const line of text.split("\r\n").filter(Boolean)) {
+              if (line.startsWith("EHLO ") || line.startsWith("MAIL FROM:")) {
+                socket.write("250 Ok\r\n");
+              } else if (line.startsWith("RCPT TO:")) {
+                rcptTos.push(line);
+                socket.write("250 Ok\r\n");
+              } else if (line === "DATA") {
+                inDataMode = true;
+                socket.write("354 End data\r\n");
+              } else if (line === "QUIT") {
+                socket.write("221 Bye\r\n");
+                socket.end();
+              }
+            }
+          },
+        },
+      });
+
+      try {
+        const mailer = createMailer({
+          transport: "smtp",
+          host: "127.0.0.1",
+          port: server.port,
+          from: "noreply@dex.test",
+          starttls: false,
+        });
+
+        await mailer.send({
+          to: "alice@dex.test",
+          cc: "carol@dex.test",
+          bcc: "hidden@dex.test",
+          subject: "Envelope Cc/Bcc",
+          text: "Body",
+          attachments: [{ filename: "note.txt", content: "hello" }],
+        });
+
+        expect(rcptTos).toEqual([
+          "RCPT TO:<alice@dex.test>",
+          "RCPT TO:<carol@dex.test>",
+          "RCPT TO:<hidden@dex.test>",
+        ]);
+        expect(receivedData).toContain("Cc: carol@dex.test");
+        expect(receivedData).not.toContain("hidden@dex.test");
+        expect(receivedData).toContain('filename="note.txt"');
+      } finally {
+        server.stop(true);
+      }
+    });
   });
 
   describe("Custom provider override", () => {

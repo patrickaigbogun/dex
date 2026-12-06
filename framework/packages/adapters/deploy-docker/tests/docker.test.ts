@@ -33,7 +33,11 @@ describe('@dex/deploy-docker', () => {
 		}
 
 		const dockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
-		expect(dockerfile).toContain('CMD ["dex", "start", "-p"]')
+		expect(dockerfile).toContain('bun run build')
+		expect(dockerfile).toContain('chown -R dex:dex /app')
+		expect(dockerfile).toContain('${PORT:-7990}')
+		expect(dockerfile).toContain('USER dex')
+		expect(dockerfile).toContain('CMD ["./build/server"]')
 
 		const compose = await readFile(path.join(dir, 'docker-compose.yml'), 'utf8')
 		expect(compose).toContain('dockerfile: Dockerfile')
@@ -55,6 +59,10 @@ describe('@dex/deploy-docker', () => {
 
 		const forced = await adapter.prepare({ rootDir: dir, force: true })
 		expect(forced.filesWritten).toEqual(['Dockerfile', 'docker-compose.yml', '.dockerignore', '.env.example'])
-		expect(await readFile(path.join(dir, 'Dockerfile'), 'utf8')).toContain('CMD ["dex", "start", "-p"]')
+		const forcedDockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
+		expect(forcedDockerfile).toContain('bun run build')
+		expect(forcedDockerfile).toContain('chown -R dex:dex /app')
+		expect(forcedDockerfile).toContain('${PORT:-7990}')
+		expect(forcedDockerfile).toContain('CMD ["./build/server"]')
 	})
 })

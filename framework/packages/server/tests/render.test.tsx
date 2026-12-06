@@ -1,10 +1,10 @@
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import React, { Suspense, use } from 'react'
 import { prerender } from 'react-dom/static'
 import { Elysia } from 'elysia'
 import path from 'node:path'
 import os from 'node:os'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import {
 	LoaderDataContext,
 	RouterContext,
@@ -17,6 +17,7 @@ import {
 	createDexRenderer,
 	dexSpaFallback,
 	escapeJsonForScript,
+	injectHeadMeta,
 } from '../src/index'
 
 describe('SSR / ISR / PPR server rendering', () => {
@@ -621,13 +622,17 @@ describe('SSR / ISR / PPR server rendering', () => {
 		expect(directBad.status).toBe(400)
 	})
 
-	it('ISR: separates cache entries by query string and cleans up versions on LRU eviction', async () => {
+	it('ISR: separates cache entries by allowlisted query string, strips unallowlisted params by default, and cleans up versions on LRU eviction', async () => {
 		const isrCache = new IsrCache({ maxEntries: 2 })
 		let calls = 0
 
 		function ItemsPage() {
-			const data = useLoaderData<{ page: string; seq: number }>()
-			return <div data-page={data.page} data-seq={data.seq}>Page {data.page}</div>
+			const data = useLoaderData<{ page: string; utm: string | null; seq: number }>()
+			return (
+				<div data-page={data.page} data-utm={data.utm ?? 'none'} data-seq={data.seq}>
+					Page {data.page}
+				</div>
+			)
 		}
 
 		const routes = [
@@ -640,33 +645,78 @@ describe('SSR / ISR / PPR server rendering', () => {
 					metadata: { renderStrategy: 'isr', revalidate: 60 },
 					loader: async ({ query }: any) => {
 						calls += 1
-						return { page: query.get('page') ?? 'none', seq: calls }
+						return {
+							page: query.get('page') ?? 'none',
+							utm: query.get('utm_source'),
+							seq: calls,
+						}
 					},
 				}),
 			},
 		]
 
-		const renderer = createDexRenderer({ routes, indexHtmlPath, isrCache })
+		// Default renderer (no isrCacheQueryParams) strips all query strings to prevent cache-eviction DoS
+		const defaultIsrCache = new IsrCache({ maxEntries: 2 })
+		const defaultRenderer = createDexRenderer({ routes, indexHtmlPath, isrCache: defaultIsrCache })
+		const defaultApp = new Elysia().use(
+			dexSpaFallback({ indexHtmlPath, renderRoute: defaultRenderer.renderRoute })
+		)
+
+		const dRes1 = await defaultApp.handle(
+			new Request('http://localhost/items?page=1&cb=alpha', { headers: { accept: 'text/html' } })
+		)
+		expect(dRes1.status).toBe(200)
+		expect(dRes1.headers.get('x-dex-cache')).toBe('MISS')
+		const dHtml1 = await dRes1.text()
+		expect(dHtml1).toContain('data-page="none"')
+		expect(dHtml1).toContain('data-utm="none"')
+
+		// Arbitrary cache-busting query string hits the same cached entry instead of evicting
+		const dRes2 = await defaultApp.handle(
+			new Request('http://localhost/items?page=99&cb=beta&utm_source=ads', {
+				headers: { accept: 'text/html' },
+			})
+		)
+		expect(dRes2.status).toBe(200)
+		expect(dRes2.headers.get('x-dex-cache')).toBe('HIT')
+		expect(calls).toBe(1)
+
+		// Explicit allowlist separates cache entries only for allowlisted params
+		calls = 0
+		const renderer = createDexRenderer({
+			routes,
+			indexHtmlPath,
+			isrCache,
+			isrCacheQueryParams: ['page'],
+		})
 		const app = new Elysia().use(
 			dexSpaFallback({ indexHtmlPath, renderRoute: renderer.renderRoute })
 		)
 
 		const res1 = await app.handle(
-			new Request('http://localhost/items?page=1', { headers: { accept: 'text/html' } })
+			new Request('http://localhost/items?page=1&utm_source=evil1', {
+				headers: { accept: 'text/html' },
+			})
 		)
 		expect(res1.status).toBe(200)
 		expect(res1.headers.get('x-dex-cache')).toBe('MISS')
-		expect(await res1.text()).toContain('data-page="1"')
+		const html1 = await res1.text()
+		expect(html1).toContain('data-page="1"')
+		expect(html1).toContain('data-utm="none"')
 
 		const res2 = await app.handle(
-			new Request('http://localhost/items?page=2', { headers: { accept: 'text/html' } })
+			new Request('http://localhost/items?page=2&utm_source=evil2', {
+				headers: { accept: 'text/html' },
+			})
 		)
 		expect(res2.status).toBe(200)
 		expect(res2.headers.get('x-dex-cache')).toBe('MISS')
 		expect(await res2.text()).toContain('data-page="2"')
 
 		const res1Hit = await app.handle(
-			new Request('http://localhost/items?page=1', { headers: { accept: 'text/html' } })
+			new Request('http://localhost/items?page=1&utm_source=different', {
+				headers: { accept: 'text/html' },
+			})
 		)
 		expect(res1Hit.headers.get('x-dex-cache')).toBe('HIT')
 		expect(await res1Hit.text()).toContain('data-page="1"')
@@ -676,15 +726,16 @@ describe('SSR / ISR / PPR server rendering', () => {
 		)
 		expect(res2Hit.headers.get('x-dex-cache')).toBe('HIT')
 		expect(await res2Hit.text()).toContain('data-page="2"')
+		expect(calls).toBe(2)
 
 		// Revalidate and evict via LRU to ensure versions map does not grow unbounded
 		isrCache.revalidatePath('/items?page=2')
-		expect((isrCache as any).versions.has('/items?page=2')).toBe(true)
-		isrCache.set('/items?page=2', '<html>p2</html>', 60)
-		// Refresh /items?page=1 so /items?page=2 is oldest
-		isrCache.get('/items?page=1')
-		isrCache.set('/items?page=3', '<html>p3</html>', 60)
-		expect((isrCache as any).versions.has('/items?page=2')).toBe(false)
+		expect((isrCache as any).versions.has('localhost/items?page=2')).toBe(true)
+		isrCache.set('localhost/items?page=2', '<html>p2</html>', 60)
+		// Refresh localhost/items?page=1 so localhost/items?page=2 is oldest
+		isrCache.get('localhost/items?page=1')
+		isrCache.set('localhost/items?page=3', '<html>p3</html>', 60)
+		expect((isrCache as any).versions.has('localhost/items?page=2')).toBe(false)
 	})
 
 	it('throws explicit errors on unknown renderStrategy, missing default export, dynamic layout error, and loader failure', async () => {
@@ -801,5 +852,278 @@ describe('SSR / ISR / PPR server rendering', () => {
 				request: new Request('http://localhost/boom-isr'),
 			})
 		).rejects.toThrow('ISR loader failed')
+	})
+
+	it('SSR: returns HTTP 500 (not 200) when a page component throws during render', async () => {
+		const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+		const prevEnv = process.env.NODE_ENV
+		try {
+			function BrokenSsrPage() {
+				throw new Error('SSR component render crash')
+			}
+
+			const routes = [
+				{
+					file: 'broken-ssr.tsx',
+					path: '/broken-ssr',
+					segments: [{ kind: 'static', value: 'broken-ssr' }],
+					importPage: async () => ({
+						default: BrokenSsrPage,
+						metadata: { renderStrategy: 'ssr' },
+					}),
+				},
+			]
+
+			const renderer = createDexRenderer({ routes, indexHtmlPath })
+			await expect(
+				renderer.renderRoute({
+					pathname: '/broken-ssr',
+					url: new URL('http://localhost/broken-ssr'),
+					request: new Request('http://localhost/broken-ssr'),
+				})
+			).rejects.toThrow('SSR component render crash')
+
+			const app = new Elysia().use(
+				dexSpaFallback({
+					indexHtmlPath,
+					renderRoute: renderer.renderRoute,
+				})
+			)
+
+			process.env.NODE_ENV = 'production'
+			const prodRes = await app.handle(
+				new Request('http://localhost/broken-ssr', { headers: { accept: 'text/html' } })
+			)
+			expect(prodRes.status).toBe(500)
+			expect(prodRes.status).not.toBe(200)
+
+			process.env.NODE_ENV = 'development'
+			const devRes = await app.handle(
+				new Request('http://localhost/broken-ssr', { headers: { accept: 'text/html' } })
+			)
+			expect(devRes.status).toBe(500)
+		} finally {
+			process.env.NODE_ENV = prevEnv
+			errorSpy.mockRestore()
+		}
+	})
+
+	it('PPR: resolvePprArtifacts rejects symlinked route directories and symlinked artifact files escaping pprDir', async () => {
+		const outsideDir = path.join(tmpDir, 'ppr-outside')
+		const pprDir = path.join(tmpDir, 'ppr-safe-root')
+		mkdirSync(outsideDir, { recursive: true })
+		mkdirSync(path.join(pprDir, 'file-sym'), { recursive: true })
+
+		writeFileSync(path.join(outsideDir, 'prelude.html'), '<div>OUTSIDE_SECRET_PRELUDE</div>')
+		writeFileSync(path.join(outsideDir, 'postponed.json'), 'null')
+
+		// Case 1: symlinked route directory inside pprDir
+		symlinkSync(outsideDir, path.join(pprDir, 'dir-sym'))
+		// Case 2: real route directory with symlinked prelude.html and postponed.json
+		symlinkSync(path.join(outsideDir, 'prelude.html'), path.join(pprDir, 'file-sym', 'prelude.html'))
+		symlinkSync(path.join(outsideDir, 'postponed.json'), path.join(pprDir, 'file-sym', 'postponed.json'))
+
+		function SafePprPage() {
+			return <div>SAFE_FALLBACK_RENDER</div>
+		}
+
+		const routes = [
+			{
+				file: 'dir-sym.tsx',
+				path: '/dir-sym',
+				segments: [{ kind: 'static', value: 'dir-sym' }],
+				importPage: async () => ({
+					default: SafePprPage,
+					metadata: { renderStrategy: 'ppr' },
+				}),
+			},
+			{
+				file: 'file-sym.tsx',
+				path: '/file-sym',
+				segments: [{ kind: 'static', value: 'file-sym' }],
+				importPage: async () => ({
+					default: SafePprPage,
+					metadata: { renderStrategy: 'ppr' },
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath, pprDir })
+
+		for (const routePath of ['/dir-sym', '/file-sym']) {
+			const res = await renderer.renderRoute({
+				pathname: routePath,
+				url: new URL(`http://localhost${routePath}`),
+				request: new Request(`http://localhost${routePath}`),
+			})
+			expect(res).not.toBeNull()
+			expect(res!.status).toBe(200)
+			expect(res!.headers.get('x-dex-ppr')).toBeNull()
+			const html = await res!.text()
+			expect(html).not.toContain('OUTSIDE_SECRET_PRELUDE')
+			expect(html).toContain('SAFE_FALLBACK_RENDER')
+		}
+	})
+
+	it('ISR: strips Cookie/Authorization/Proxy-Authorization headers and deduplicates concurrent MISS requests', async () => {
+		const isrCache = new IsrCache()
+		let loaderRuns = 0
+		const seenHeaders: Array<{ cookie: string | null; auth: string | null; proxyAuth: string | null; accept: string | null }> = []
+
+		function DedupPage() {
+			const data = useLoaderData<{ runs: number }>()
+			return <div data-runs={data.runs}>Runs: {data.runs}</div>
+		}
+
+		const routes = [
+			{
+				file: 'dedup.tsx',
+				path: '/dedup-miss',
+				segments: [{ kind: 'static', value: 'dedup-miss' }],
+				importPage: async () => ({
+					default: DedupPage,
+					metadata: { renderStrategy: 'isr', revalidate: 60 },
+					loader: async ({ request, cookies }: any) => {
+						loaderRuns += 1
+						seenHeaders.push({
+							cookie: request.headers.get('cookie'),
+							auth: request.headers.get('authorization'),
+							proxyAuth: request.headers.get('proxy-authorization'),
+							accept: request.headers.get('accept'),
+						})
+						expect(cookies.get('session')).toBeNull()
+						await Bun.sleep(25)
+						return { runs: loaderRuns }
+					},
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath, isrCache })
+		const app = new Elysia().use(
+			dexSpaFallback({ indexHtmlPath, renderRoute: renderer.renderRoute })
+		)
+
+		const responses = await Promise.all(
+			Array.from({ length: 4 }, (_, i) =>
+				app.handle(
+					new Request('http://localhost/dedup-miss', {
+						headers: {
+							accept: 'text/html',
+							cookie: `session=secret-cookie-${i}`,
+							authorization: `Bearer secret-jwt-${i}`,
+							'proxy-authorization': `Basic secret-proxy-${i}`,
+						},
+					})
+				)
+			)
+		)
+
+		expect(loaderRuns).toBe(1)
+		expect(seenHeaders).toHaveLength(1)
+		expect(seenHeaders[0]).toEqual({
+			cookie: null,
+			auth: null,
+			proxyAuth: null,
+			accept: 'text/html',
+		})
+
+		for (const res of responses) {
+			expect(res.status).toBe(200)
+			expect(res.headers.get('x-dex-cache')).toBe('MISS')
+			const html = await res.text()
+			expect(html).toContain('data-runs="1"')
+			expect(html).not.toContain('secret-cookie')
+			expect(html).not.toContain('secret-jwt')
+			expect(html).not.toContain('secret-proxy')
+		}
+	})
+
+	it('escapeJsonForScript safely handles BigInt, circular references, non-finite numbers, and __proto__', () => {
+		const circular: Record<string, unknown> = {
+			id: 9007199254740993n,
+			badNum: Number.NaN,
+			inf: Number.POSITIVE_INFINITY,
+		}
+		circular.self = circular
+		const withProto = JSON.parse('{"__proto__":{"polluted":true},"ok":"yes"}')
+		circular.nested = withProto
+
+		const serialized = escapeJsonForScript(circular)
+		const parsed = JSON.parse(serialized)
+		expect(parsed.id).toBe('9007199254740993')
+		expect(parsed.self).toBe('[Circular]')
+		expect(parsed.badNum).toBeNull()
+		expect(parsed.inf).toBeNull()
+		expect(parsed.nested).toEqual({ ok: 'yes' })
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+	})
+
+	it('splitIndexHtml handles nested <div> elements inside #root without misplacing closing tags', async () => {
+		const nestedIndexPath = path.join(tmpDir, 'nested-root.html')
+		writeFileSync(
+			nestedIndexPath,
+			'<!DOCTYPE html><html><head><title>Nested</title></head><body><div id="root"><div class="spinner"><div>Loading</div></div></div><script type="module" src="/assets/client.js"></script></body></html>'
+		)
+
+		const routes = [
+			{
+				file: 'nested-root.tsx',
+				path: '/nested-root',
+				segments: [{ kind: 'static', value: 'nested-root' }],
+				importPage: async () => ({
+					default: () => <main>Rendered App</main>,
+					metadata: { renderStrategy: 'ssr' },
+					loader: async () => ({ ready: true }),
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath: nestedIndexPath })
+		const res = await renderer.renderRoute({
+			pathname: '/nested-root',
+			url: new URL('http://localhost/nested-root'),
+			request: new Request('http://localhost/nested-root'),
+		})
+		expect(res).not.toBeNull()
+		const html = await res!.text()
+		expect(html).toContain('<div id="root"><!--$--><main>Rendered App</main><!--/$--></div><script type="module" src="/assets/client.js"></script>')
+		expect(html).toContain('__dex-loader-data')
+		expect(html).not.toContain('Loading</div></div><main>')
+	})
+
+	it('injectHeadMeta enforces strict http:/https: allowlist via isSafeMetaUrl', () => {
+		const baseHtml = '<!DOCTYPE html><html><head><title>App</title></head><body></body></html>'
+
+		const safeOut = injectHeadMeta(baseHtml, {
+			url: 'https://example.com/posts/1',
+			ogImage: 'http://cdn.example.com/cover.png',
+			ogVideo: 'https://cdn.example.com/clip.mp4',
+		})
+		expect(safeOut).toContain('property="og:url" content="https://example.com/posts/1"')
+		expect(safeOut).toContain('property="og:image" content="http://cdn.example.com/cover.png"')
+		expect(safeOut).toContain('property="og:video" content="https://cdn.example.com/clip.mp4"')
+
+		const unsafeOut = injectHeadMeta(baseHtml, {
+			url: 'javascript:alert(1)',
+			ogImage: 'data:text/html,<script>alert(1)</script>',
+			ogVideo: 'vbscript:msgbox(1)',
+		})
+		expect(unsafeOut).not.toContain('og:url')
+		expect(unsafeOut).not.toContain('og:image')
+		expect(unsafeOut).not.toContain('twitter:image')
+		expect(unsafeOut).not.toContain('og:video')
+		expect(unsafeOut).not.toContain('javascript:')
+		expect(unsafeOut).not.toContain('data:text/html')
+		expect(unsafeOut).not.toContain('vbscript:')
+
+		const controlAndRelativeOut = injectHeadMeta(baseHtml, {
+			url: 'file:///etc/passwd',
+			ogImage: '//evil.com/img.png',
+			ogVideo: 'https://example.com/\nclip.mp4',
+		})
+		expect(controlAndRelativeOut).not.toContain('og:url')
+		expect(controlAndRelativeOut).not.toContain('og:image')
+		expect(controlAndRelativeOut).not.toContain('og:video')
 	})
 })

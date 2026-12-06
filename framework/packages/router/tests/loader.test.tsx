@@ -232,6 +232,35 @@ describe('loadDexConfig error handling', () => {
 		expect(validRes.config.port).toBe(4123)
 		expect(validRes.root).toBe(path.resolve(validDir))
 	})
+
+	it('reloads updated config monotonically when bypassCache: true is passed', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-bypass-'))
+		tempDirs.push(dir)
+		const jsonPath = path.join(dir, 'dex.config.json')
+
+		await writeFile(jsonPath, JSON.stringify({ port: 5001 }))
+		const first = await loadDexConfig(dir)
+		expect(first.config.port).toBe(5001)
+
+		await writeFile(jsonPath, JSON.stringify({ port: 5002 }))
+		// Default cached read still returns 5001
+		const cached = await loadDexConfig(dir)
+		expect(cached.config.port).toBe(5001)
+
+		// bypassCache: true bypasses cachedConfigs and reloads monotonically even within the same ms
+		const second = await loadDexConfig(dir, { bypassCache: true })
+		expect(second.config.port).toBe(5002)
+
+		await writeFile(jsonPath, JSON.stringify({ port: 5003 }))
+		const third = await loadDexConfig(dir, { bypassCache: true })
+		expect(third.config.port).toBe(5003)
+
+		// Newly added higher-priority TS config is also discovered when bypassCache: true
+		await writeFile(path.join(dir, 'dex.config.ts'), 'export default { port: 5004 }\n')
+		const fourth = await loadDexConfig(dir, { bypassCache: true })
+		expect(fourth.config.port).toBe(5004)
+		expect((await loadDexConfig(dir)).config.port).toBe(5004)
+	})
 })
 
 describe('RenderStrategy & loader types', () => {

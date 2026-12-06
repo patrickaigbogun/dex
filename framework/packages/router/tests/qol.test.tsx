@@ -10,12 +10,14 @@ import {
 	FileRouter,
 	Head,
 	Link,
+	Outlet,
 	Redirect,
 	RouterContext,
 	RouterErrorBoundary,
 	applyMetadata,
 	createStaticRouterState,
 	useHead,
+	useOutletContext,
 	type RedirectProps,
 	type RouterState,
 } from '../src/client/router'
@@ -24,9 +26,11 @@ import type { Metadata, Route } from '../src/types'
 const originalWindow = (globalThis as any).window
 const originalDocument = (globalThis as any).document
 const originalNodeEnv = process.env.NODE_ENV
+const originalConsoleWarn = console.warn
 const tempDirs: string[] = []
 
 afterEach(async () => {
+	console.warn = originalConsoleWarn
 	if (originalWindow === undefined) {
 		delete (globalThis as any).window
 	} else {
@@ -498,6 +502,11 @@ function createMockDocument() {
 				getAttribute(k: string) {
 					return attrs[k]
 				},
+				removeAttribute(k: string) {
+					delete attrs[k]
+					if (k === 'content') el.content = ''
+					if (k === 'name') delete el.name
+				},
 				remove() {
 					doc.head.removeChild(el)
 				},
@@ -686,6 +695,135 @@ describe('<Redirect /> component', () => {
 		])
 		mounted.unmount()
 	})
+
+	it('navigate() and <Redirect /> reject cross-origin URLs unless external: true', async () => {
+		const win = createMockWindow('/start')
+		const assignCalls: string[] = []
+		win.location.assign = (url: string) => {
+			assignCalls.push(url)
+		}
+		const warnings: string[] = []
+		console.warn = (...args: any[]) => {
+			warnings.push(args.map(String).join(' '))
+		}
+
+		function StartPage() {
+			return <div>Start Page</div>
+		}
+
+		const routes: Route[] = [
+			{
+				file: 'start.tsx',
+				path: '/start',
+				segments: [{ kind: 'static', value: 'start' }],
+				importPage: async () => ({ default: StartPage }),
+			},
+			{
+				file: 'redirect-blocked.tsx',
+				path: '/redirect-blocked',
+				segments: [{ kind: 'static', value: 'redirect-blocked' }],
+				importPage: async () => ({
+					default: () => <Redirect to="https://evil.example.com/phish" />,
+				}),
+			},
+			{
+				file: 'redirect-allowed.tsx',
+				path: '/redirect-allowed',
+				segments: [{ kind: 'static', value: 'redirect-allowed' }],
+				importPage: async () => ({
+					default: () => <Redirect to="https://trusted.example.com/sso" external />,
+				}),
+			},
+		]
+
+		const mounted = mountReactTree(FileRouter, { routes, loadingDelayMs: 0 })
+		await new Promise((r) => setTimeout(r, 20))
+		const routerState = mounted.getContextValue(RouterContext)!
+
+		// Imperative navigate() blocks cross-origin without external: true
+		routerState.navigate('https://evil.example.com/steal')
+		await new Promise((r) => setTimeout(r, 15))
+		expect(assignCalls).toEqual([])
+		expect(win.location.pathname).toBe('/start')
+		expect(warnings.some((w) => w.includes('Blocked cross-origin navigation'))).toBe(true)
+
+		// Declarative <Redirect /> without external also blocks cross-origin
+		routerState.navigate('/redirect-blocked')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(assignCalls).toEqual([])
+		expect(win.location.pathname).toBe('/redirect-blocked')
+
+		// Imperative navigate() with external: true allows cross-origin redirect
+		routerState.navigate('https://trusted.example.com/out', { external: true })
+		expect(assignCalls).toEqual(['https://trusted.example.com/out'])
+
+		// Declarative <Redirect external /> allows cross-origin redirect
+		routerState.navigate('/redirect-allowed')
+		await new Promise((r) => setTimeout(r, 20))
+		expect(assignCalls).toEqual([
+			'https://trusted.example.com/out',
+			'https://trusted.example.com/sso',
+		])
+
+		mounted.unmount()
+	})
+})
+
+describe('<Outlet /> and useOutletContext()', () => {
+	it('renders child route inside layout and passes outlet context through <Outlet context={...} />', async () => {
+		createMockWindow('/dashboard')
+
+		function DashboardLayout() {
+			return (
+				<section data-layout="dashboard">
+					<header>Dashboard Shell</header>
+					<Outlet context={{ user: 'ada', role: 'admin' }} />
+				</section>
+			)
+		}
+
+		function DashboardPage() {
+			const ctx = useOutletContext<{ user: string; role: string }>()
+			return (
+				<main data-page="dashboard">
+					{`${ctx.user}:${ctx.role}`}
+				</main>
+			)
+		}
+
+		const routes: Route[] = [
+			{
+				file: 'dashboard.tsx',
+				path: '/dashboard',
+				segments: [{ kind: 'static', value: 'dashboard' }],
+				importPage: async () => ({
+					layout: 'dashboard',
+					default: DashboardPage,
+				}),
+			},
+		]
+
+		const layouts = {
+			dashboard: async () => ({ default: DashboardLayout }),
+		}
+
+		const mounted = mountReactTree(FileRouter, {
+			routes,
+			layouts,
+			loadingDelayMs: 0,
+		})
+		await new Promise((r) => setTimeout(r, 25))
+
+		const markup = mounted.getMarkup()
+		expect(markup).toContain('<section data-layout="dashboard">')
+		expect(markup).toContain('<header>Dashboard Shell</header>')
+		expect(markup).toContain('<main data-page="dashboard">ada:admin</main>')
+
+		// <Outlet /> with no child returns empty markup
+		expect(renderToStaticMarkup(<Outlet context={{ ignored: true }} />)).toBe('')
+
+		mounted.unmount()
+	})
 })
 
 describe('applyMetadata & <Head />', () => {
@@ -829,6 +967,52 @@ describe('applyMetadata & <Head />', () => {
 		expect(doc.querySelector('meta[property="og:title"]')).toBeNull()
 		expect(doc.querySelector('meta[property="og:url"]')).toBeNull()
 		expect(doc.querySelector('meta[name="twitter:card"]')?.content).toBe('summary')
+	})
+
+	it('useHead() restores pre-existing <meta> tag content values (and removes added content attrs) on unmount', () => {
+		const doc = createMockDocument()
+		doc.title = 'Base Site'
+
+		const preExistingDesc = doc.createElement('meta')
+		preExistingDesc.setAttribute('name', 'description')
+		preExistingDesc.setAttribute('content', 'Original site description')
+		doc.head.appendChild(preExistingDesc)
+
+		const preExistingOgTitle = doc.createElement('meta')
+		preExistingOgTitle.setAttribute('property', 'og:title')
+		preExistingOgTitle.setAttribute('content', 'Original OG Title')
+		doc.head.appendChild(preExistingOgTitle)
+
+		const preExistingTwitterNoContent = doc.createElement('meta')
+		preExistingTwitterNoContent.setAttribute('name', 'twitter:card')
+		doc.head.appendChild(preExistingTwitterNoContent)
+
+		function PageWithHead(props: Metadata) {
+			useHead(props)
+			return null
+		}
+
+		const mounted = mountHookComponent<Metadata>(PageWithHead, {
+			title: 'Page Title',
+			description: 'Page specific description',
+			ogTitle: 'Page OG Title',
+			twitterCard: 'summary_large_image',
+		})
+
+		expect(doc.title).toBe('Page Title')
+		expect(preExistingDesc.getAttribute('content')).toBe('Page specific description')
+		expect(preExistingOgTitle.getAttribute('content')).toBe('Page OG Title')
+		expect(preExistingTwitterNoContent.getAttribute('content')).toBe('summary_large_image')
+
+		mounted.unmount()
+
+		expect(doc.title).toBe('Base Site')
+		expect(preExistingDesc.getAttribute('content')).toBe('Original site description')
+		expect(preExistingDesc.content).toBe('Original site description')
+		expect(preExistingOgTitle.getAttribute('content')).toBe('Original OG Title')
+		expect(preExistingOgTitle.content).toBe('Original OG Title')
+		expect(preExistingTwitterNoContent.getAttribute('content')).toBeUndefined()
+		expect(preExistingTwitterNoContent.content).toBe('')
 	})
 })
 
@@ -1047,10 +1231,10 @@ describe('ensureGeneratedClientEntry UI conventions', () => {
 		await ensureGeneratedClientEntry(dir)
 		const generated = await readFile(path.join(dir, '.dex', 'generated', 'client-entry.tsx'), 'utf8')
 
-		expect(generated).toContain(`import GlobalLayout from '../../web/layouts/global'`)
-		expect(generated).toContain(`import Loading from '../../web/loading'`)
-		expect(generated).toContain(`import ErrorComponent from '../../web/error'`)
-		expect(generated).toContain(`import NotFound from '../../web/not-found'`)
+		expect(generated).toContain(`import GlobalLayout from "../../web/layouts/global"`)
+		expect(generated).toContain(`import Loading from "../../web/loading"`)
+		expect(generated).toContain(`import ErrorComponent from "../../web/error"`)
+		expect(generated).toContain(`import NotFound from "../../web/not-found"`)
 		expect(generated).toContain(`mountApp({ routes, layouts, GlobalLayout, Loading, ErrorComponent, NotFound })`)
 	})
 
@@ -1065,7 +1249,7 @@ describe('ensureGeneratedClientEntry UI conventions', () => {
 		const generated = await readFile(path.join(dir, '.dex', 'generated', 'client-entry.tsx'), 'utf8')
 
 		expect(generated).toContain(`const GlobalLayout = undefined`)
-		expect(generated).toContain(`import Loading from '../../web/loading'`)
+		expect(generated).toContain(`import Loading from "../../web/loading"`)
 		expect(generated).toContain(`const ErrorComponent = undefined`)
 		expect(generated).toContain(`const NotFound = undefined`)
 		expect(generated).toContain(`mountApp({ routes, layouts, GlobalLayout, Loading, ErrorComponent, NotFound })`)

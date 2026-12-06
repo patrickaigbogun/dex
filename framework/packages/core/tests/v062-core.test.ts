@@ -154,6 +154,37 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 		expect(nanRes.headers.get('cache-control')).toBeNull()
 	})
 
+	it('dexMacros preserves existing cache-control headers on set.headers and returned Response', async () => {
+		const app = new Elysia()
+			.use(dexMacros())
+			.get('/set-lower', ({ set }) => {
+				set.headers['cache-control'] = 'private, no-store'
+				return { ok: true }
+			}, { cache: 60 })
+			.get('/set-mixed', ({ set }) => {
+				set.headers['Cache-Control'] = 'private, max-age=15'
+				return 'ok'
+			}, { cache: { maxAge: 120, swr: 300 } })
+			.get('/resp-header', () =>
+				new Response('ok', {
+					headers: { 'cache-control': 'private, no-cache' },
+				}),
+				{ cache: { maxAge: 60, swr: 300 } }
+			)
+
+		const lowerRes = await app.handle(new Request('http://localhost/set-lower'))
+		expect(lowerRes.status).toBe(200)
+		expect(lowerRes.headers.get('cache-control')).toBe('private, no-store')
+
+		const mixedRes = await app.handle(new Request('http://localhost/set-mixed'))
+		expect(mixedRes.status).toBe(200)
+		expect(mixedRes.headers.get('cache-control')).toBe('private, max-age=15')
+
+		const respRes = await app.handle(new Request('http://localhost/resp-header'))
+		expect(respRes.status).toBe(200)
+		expect(respRes.headers.get('cache-control')).toBe('private, no-cache')
+	})
+
 	it('resolves export const api in createProdServer', async () => {
 		const app = await createProdServer({
 			config: defineConfig({ server: defineServerConfig({ compression: false }) }),
@@ -292,6 +323,7 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 			const res = await fetch(`http://127.0.0.1:${port}/api/user-action`)
 			expect(res.status).toBe(200)
 			expect(await res.json()).toEqual({ ok: true })
+			await Bun.sleep(20)
 		} finally {
 			await app.stop()
 			stdoutSpy.mockRestore()

@@ -108,7 +108,7 @@ export declare function safeValidate<S extends Schema<any>>(schema: S, input: un
 /**
  * Validate `input` against `schema` asynchronously without throwing validation failures.
  */
-export declare function safeValidateAsync<S extends Schema<any>>(schema: S, input: unknown): Promise<ValidationResult<Infer<S>>>;
+export declare function safeValidateAsync<S extends Schema<any>>(schema: S, input: unknown): Promise<ValidationResult<Awaited<Infer<S>>>>;
 /**
  * Validate `input` against `schema`, throwing `ValidationError` (status 422) on failure.
  */

@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { Database } from 'bun:sqlite'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { createDbAdapter, createDrizzleConfig, resolveDbUrl } from '../src/index.ts'
 
 describe('@dex/adapter-db', () => {
@@ -115,7 +119,7 @@ describe('@dex/adapter-db', () => {
 		Bun.env.DATABASE_URL = 'mysql://localhost:3306/app'
 		const mysqlConfig = createDrizzleConfig()
 		expect(mysqlConfig).toEqual({
-			schema: './src/db/schema.ts',
+			schema: './db/schema.ts',
 			out: './drizzle',
 			dialect: 'mysql',
 			dbCredentials: { url: 'mysql://localhost:3306/app' },
@@ -196,5 +200,110 @@ describe('@dex/adapter-db', () => {
 		} finally {
 			probeServer.stop(true)
 		}
+	})
+
+	it('normalizes file:./dex.db SQLite paths in createDrizzleConfig and createDbAdapter', async () => {
+		const drizzleCfg = createDrizzleConfig({ url: 'file:./dex.db' })
+		expect(drizzleCfg).toEqual({
+			schema: './db/schema.ts',
+			out: './drizzle',
+			dialect: 'sqlite',
+			dbCredentials: { url: './dex.db' },
+		})
+
+		expect(createDrizzleConfig({ url: 'file:' }).dbCredentials.url).toBe(':memory:')
+
+		const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dex-db-norm-'))
+		try {
+			const dbPath = path.join(tmpDir, 'dex.db')
+			const adapter = createDbAdapter({ url: `file:${dbPath}` })
+			expect(adapter.driver).toBe('sqlite')
+			const db = adapter.getClient() as Database
+			db.run('CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)')
+			db.run('INSERT INTO t (val) VALUES (?)', ['ok'])
+			expect(db.query('SELECT val FROM t').get()).toEqual({ val: 'ok' })
+			expect(existsSync(dbPath)).toBe(true)
+			await adapter.close()
+		} finally {
+			await rm(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('applies default SQLite WAL, busy_timeout, and foreign_keys PRAGMAs', async () => {
+		const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dex-db-pragma-'))
+		try {
+			const dbPath = path.join(tmpDir, 'pragmas.db')
+			const adapter = createDbAdapter({ url: `file:${dbPath}` })
+			const db = adapter.getClient() as Database
+
+			expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' })
+			expect(db.query('PRAGMA busy_timeout').get()).toEqual({ timeout: 5000 })
+			expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 })
+			await adapter.close()
+
+			const customAdapter = createDbAdapter({
+				url: `file:${dbPath}`,
+				sqlitePragmas: { busy_timeout: 2500, foreign_keys: false },
+			})
+			const customDb = customAdapter.getClient() as Database
+			expect(customDb.query('PRAGMA busy_timeout').get()).toEqual({ timeout: 2500 })
+			expect(customDb.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 0 })
+			await customAdapter.close()
+		} finally {
+			await rm(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('supports SQLite transaction() commit, rollback, and nested savepoints', async () => {
+		const adapter = createDbAdapter({ url: 'sqlite://:memory:' })
+		const db = adapter.getClient() as Database
+		db.run('CREATE TABLE ledger (id INTEGER PRIMARY KEY, label TEXT NOT NULL)')
+
+		// 1. Commit persists changes
+		const committed = await adapter.transaction(async (tx) => {
+			tx.run('INSERT INTO ledger (label) VALUES (?)', ['committed'])
+			return 'done'
+		})
+		expect(committed).toBe('done')
+
+		// 2. Rollback discards changes on error
+		await expect(
+			adapter.transaction(async (tx) => {
+				tx.run('INSERT INTO ledger (label) VALUES (?)', ['rolled-back'])
+				throw new Error('tx abort')
+			})
+		).rejects.toThrow('tx abort')
+
+		// 3. Nested savepoints: rolled-back inner savepoint does not abort outer transaction,
+		//    committed inner savepoint is released into outer transaction
+		await adapter.transaction(async (tx) => {
+			tx.run('INSERT INTO ledger (label) VALUES (?)', ['outer-kept'])
+
+			await expect(
+				adapter.transaction(async (innerTx) => {
+					innerTx.run('INSERT INTO ledger (label) VALUES (?)', ['inner-rolled-back'])
+					throw new Error('inner savepoint fail')
+				})
+			).rejects.toThrow('inner savepoint fail')
+
+			await adapter.transaction(async (innerTx) => {
+				innerTx.run('INSERT INTO ledger (label) VALUES (?)', ['inner-kept'])
+			})
+		})
+
+		// 4. Outer rollback also discards a released inner savepoint
+		await expect(
+			adapter.transaction(async (tx) => {
+				tx.run('INSERT INTO ledger (label) VALUES (?)', ['outer-aborted'])
+				await adapter.transaction(async (innerTx) => {
+					innerTx.run('INSERT INTO ledger (label) VALUES (?)', ['inner-under-aborted-outer'])
+				})
+				throw new Error('outer fail after inner release')
+			})
+		).rejects.toThrow('outer fail after inner release')
+
+		const rows = db.query('SELECT label FROM ledger ORDER BY id').all() as Array<{ label: string }>
+		expect(rows.map((r) => r.label)).toEqual(['committed', 'outer-kept', 'inner-kept'])
+		await adapter.close()
 	})
 })

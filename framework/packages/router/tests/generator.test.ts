@@ -59,6 +59,11 @@ describe('fileToRoute', () => {
 			{ kind: 'catchAll', name: 'slug' },
 		])
 	})
+
+	it('rejects non-terminal catch-all route segments', () => {
+		expect(() => fileToRoute('users/[...slug]/edit')).toThrow(/catch-all segment must be the final segment/i)
+		expect(() => fileToRoute('[...all]/settings/profile')).toThrow(/catch-all segment must be the final segment/i)
+	})
 })
 
 describe('fileToLayoutName', () => {

@@ -9,6 +9,7 @@ import {
 	dexValidationErrorHandler,
 	normalizeQueryInput,
 	safeValidate,
+	safeValidateAsync,
 	v,
 	validate,
 	validateBody,
@@ -117,6 +118,24 @@ describe('built-in schema builder (v)', () => {
 		const second = tagsSchema.parse(undefined)
 		expect(second).toEqual([])
 		expect(second).not.toBe(first)
+	})
+
+	it('applies default() when chained with .optional() and rejects non-cloneable defaults', () => {
+		const optionalWithDefault = v.string().default('guest').optional()
+		expect(validate(optionalWithDefault, undefined)).toBe('guest')
+		expect(validate(optionalWithDefault, 'admin')).toBe('admin')
+
+		const objSchema = v.object({
+			role: v.enum(['guest', 'member']).default('guest').optional(),
+			tags: v.array(v.string()).default(['init']).optional(),
+		})
+		const parsed = validate(objSchema, {})
+		expect(parsed).toEqual({ role: 'guest', tags: ['init'] })
+		parsed.tags!.push('mutated')
+		expect(validate(objSchema, {})).toEqual({ role: 'guest', tags: ['init'] })
+
+		expect(() => v.object({ fn: v.string() }).default({ fn: (() => {}) as any })).toThrow(TypeError)
+		expect(() => v.object({}).default({ sym: Symbol('x') } as any)).toThrow(TypeError)
 	})
 })
 
@@ -276,6 +295,83 @@ describe('Standard Schema v1 & Zod-like compatibility', () => {
 		expect(safeValidate(payload, { id: '5', email: 'nope' })).toEqual({
 			ok: false,
 			issues: [{ path: ['email'], message: 'Bad email' }],
+		})
+	})
+
+	it('rejects async parse/safeParse schemas in sync safeValidate() without unhandled rejections', async () => {
+		const unhandled: unknown[] = []
+		const onUnhandled = (reason: unknown) => {
+			unhandled.push(reason)
+		}
+		process.on('unhandledRejection', onUnhandled)
+
+		try {
+			const asyncSafeParseSchema = {
+				safeParse: () => Promise.reject(new Error('async safeParse boom')),
+			} as any
+			const asyncParseSchema = {
+				parse: () => Promise.reject(new Error('async parse boom')),
+			} as any
+			const asyncStandardSchema: StandardSchemaV1<unknown, string> = {
+				'~standard': {
+					version: 1,
+					vendor: 'async-std',
+					validate: async () => Promise.reject(new Error('async std boom')),
+				},
+			}
+
+			expect(() => safeValidate(asyncSafeParseSchema, 'x')).toThrow(
+				/Async schema validation is not supported in synchronous safeValidate\(\)/
+			)
+			expect(() => safeValidate(asyncParseSchema, 'x')).toThrow(
+				/Async schema validation is not supported in synchronous safeValidate\(\)/
+			)
+			expect(() => safeValidate(asyncStandardSchema, 'x')).toThrow(
+				/Async schema validation is not supported in synchronous safeValidate\(\)/
+			)
+
+			// Give the event loop a turn to surface any unattached rejections
+			await new Promise((r) => setTimeout(r, 15))
+			expect(unhandled).toEqual([])
+		} finally {
+			process.off('unhandledRejection', onUnhandled)
+		}
+	})
+
+	it('awaits async parse/safeParse and Standard Schema validators in safeValidateAsync()', async () => {
+		const asyncSafeParse = {
+			async safeParse(input: unknown) {
+				await Promise.resolve()
+				if (typeof input === 'string' && input.length >= 2) {
+					return { success: true as const, data: input.toUpperCase() }
+				}
+				return {
+					success: false as const,
+					error: { issues: [{ path: ['value'], message: 'Too short' }] },
+				}
+			},
+		} as any
+
+		const asyncParse = {
+			async parse(input: unknown) {
+				await Promise.resolve()
+				if (typeof input === 'number' && input > 0) {
+					return input * 2
+				}
+				throw { issues: [{ path: ['count'], message: 'Must be positive' }] }
+			},
+		}
+
+		expect(await safeValidateAsync(asyncSafeParse, 'dex')).toEqual({ ok: true, data: 'DEX' })
+		expect(await safeValidateAsync(asyncSafeParse, 'x')).toEqual({
+			ok: false,
+			issues: [{ path: ['value'], message: 'Too short' }],
+		})
+
+		expect(await safeValidateAsync(asyncParse, 5)).toEqual({ ok: true, data: 10 })
+		expect(await safeValidateAsync(asyncParse, -1)).toEqual({
+			ok: false,
+			issues: [{ path: ['count'], message: 'Must be positive' }],
 		})
 	})
 })
@@ -613,6 +709,20 @@ describe('Elysia 1.4 native Standard Schema validation + dexValidationErrorHandl
 			}
 		}
 	})
+
+	it('returns HTTP 500 without leaking issues when response validation fails', async () => {
+		const app = new Elysia()
+			.use(dexValidationErrorHandler())
+			.get('/bad-response', () => ({ count: 'not-a-number' }) as any, {
+				response: v.object({
+					count: v.number(),
+				}),
+			})
+
+		const res = await app.handle(new Request('http://localhost/bad-response'))
+		expect(res.status).toBe(500)
+		expect(await res.json()).toEqual({ error: 'Internal Server Error' })
+	})
 })
 
 describe('client hooks (useValidatedParams & useValidatedQuery)', () => {
@@ -652,13 +762,14 @@ describe('prototype pollution and Object.prototype leak protection', () => {
 	it('does not leak Object.prototype properties in v.object', () => {
 		const schema = v.object({
 			toString: v.string().optional(),
-			constructor: v.string().optional(),
+			valueOf: v.string().optional(),
 			name: v.string().default('anon'),
 		})
 
 		const result = validate(schema, {})
 		expect<unknown>(result).toEqual({ name: 'anon' })
 		expect(Object.prototype.hasOwnProperty.call(result, 'toString')).toBe(false)
+		expect(Object.prototype.hasOwnProperty.call(result, 'valueOf')).toBe(false)
 		expect(Object.prototype.hasOwnProperty.call(result, 'constructor')).toBe(false)
 
 		const withOwnToString = validate(schema, { toString: 'custom' })
@@ -669,18 +780,17 @@ describe('prototype pollution and Object.prototype leak protection', () => {
 		expect(safeValidate(strictToString, {}).ok).toBe(false)
 	})
 
-	it('skips dangerous keys (__proto__, constructor, prototype) in v.object, searchParams, and normalizeQueryInput', () => {
-		const dangerousShape = Object.defineProperty(
+	it('throws TypeError at v.object construction on dangerous keys and skips them in searchParams/normalizeQueryInput', () => {
+		const protoShape = Object.defineProperty(
 			{ name: v.string() },
 			'__proto__',
 			{ value: v.object({ polluted: v.boolean().optional() }).optional(), enumerable: true }
 		)
-		// Build a shape with constructor and prototype as well
-		const objSchema = v.object({
-			...dangerousShape,
-			constructor: v.string().optional(),
-			prototype: v.string().optional(),
-		})
+		expect(() => v.object(protoShape)).toThrow(TypeError)
+		expect(() => v.object({ constructor: v.string().optional() })).toThrow(TypeError)
+		expect(() => v.object({ prototype: v.string().optional() })).toThrow(TypeError)
+
+		const objSchema = v.object({ name: v.string() })
 		const parsedInput = JSON.parse('{"__proto__":{"polluted":true},"constructor":"evil","prototype":"bad","name":"ok"}')
 		const validated = validate(objSchema, parsedInput)
 		expect<unknown>(validated).toEqual({ name: 'ok' })

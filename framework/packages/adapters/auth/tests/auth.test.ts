@@ -10,10 +10,12 @@ import {
 describe('@dex/adapter-auth', () => {
 	let prevSecret: string | undefined
 	let prevUrl: string | undefined
+	let prevNodeEnv: string | undefined
 
 	beforeEach(() => {
 		prevSecret = Bun.env.BETTER_AUTH_SECRET
 		prevUrl = Bun.env.BETTER_AUTH_URL
+		prevNodeEnv = Bun.env.NODE_ENV
 		delete Bun.env.BETTER_AUTH_SECRET
 		delete Bun.env.BETTER_AUTH_URL
 	})
@@ -28,6 +30,11 @@ describe('@dex/adapter-auth', () => {
 			delete Bun.env.BETTER_AUTH_URL
 		} else {
 			Bun.env.BETTER_AUTH_URL = prevUrl
+		}
+		if (prevNodeEnv === undefined) {
+			delete Bun.env.NODE_ENV
+		} else {
+			Bun.env.NODE_ENV = prevNodeEnv
 		}
 	})
 
@@ -171,6 +178,64 @@ describe('@dex/adapter-auth', () => {
 			const privRes = await app.handle(new Request('http://localhost/private'))
 			expect(privRes.status).toBe(401)
 			expect(loggedErrors.length).toBeGreaterThanOrEqual(2)
+		} finally {
+			console.error = originalConsoleError
+		}
+	})
+
+	it('fails in production when auth secret is missing or shorter than 32 characters', async () => {
+		Bun.env.NODE_ENV = 'production'
+
+		const missingAuth = createAuthAdapter()
+		await expect(missingAuth.getAuth()).rejects.toThrow(/Missing auth secret in production/i)
+
+		const whitespaceAuth = createAuthAdapter({ secret: '   ' })
+		await expect(whitespaceAuth.getAuth()).rejects.toThrow(/Missing auth secret in production/i)
+
+		const shortAuth = createAuthAdapter({ secret: 'too-short-secret-31-characters!' })
+		await expect(shortAuth.getAuth()).rejects.toThrow(/at least 32 characters in production/i)
+
+		const strongAuth = createAuthAdapter({ secret: 'a-very-strong-production-secret-32chars' })
+		await expect(strongAuth.getAuth()).rejects.toThrow("Run 'dex construct'")
+	})
+
+	it('rejects unknown string provider values', () => {
+		expect(() => createAuthAdapter({ provider: 'clerk' })).toThrow(
+			/Unsupported auth provider 'clerk'/i
+		)
+	})
+
+	it('redacts Bearer tokens and credentials from session resolution error logs', async () => {
+		const originalConsoleError = console.error
+		const loggedMessages: string[] = []
+		console.error = (...args: unknown[]) => {
+			loggedMessages.push(args.map(String).join(' '))
+		}
+
+		try {
+			const provider: DexAuthProvider = {
+				handler: () => Response.json({ ok: true }),
+				getSession: async () => {
+					throw new Error(
+						'Upstream 401 for Bearer super-secret-jwt-token-12345 authorization: Bearer another-secret-67890'
+					)
+				},
+			}
+
+			const auth = createAuthAdapter({ provider })
+			const app = new Elysia()
+				.use(auth.elysiaPlugin())
+				.get('/public', ({ session }) => ({ session }))
+
+			const res = await app.handle(new Request('http://localhost/public'))
+			expect(res.status).toBe(200)
+			expect(await res.json()).toEqual({ session: null })
+
+			expect(loggedMessages).toHaveLength(1)
+			expect(loggedMessages[0]).toContain('Bearer [REDACTED]')
+			expect(loggedMessages[0]).toContain('authorization=[REDACTED]')
+			expect(loggedMessages[0]).not.toContain('super-secret-jwt-token-12345')
+			expect(loggedMessages[0]).not.toContain('another-secret-67890')
 		} finally {
 			console.error = originalConsoleError
 		}

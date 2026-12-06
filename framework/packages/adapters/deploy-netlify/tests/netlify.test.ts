@@ -33,7 +33,8 @@ describe('@dex/deploy-netlify', () => {
 		}
 
 		const netlifyToml = await readFile(path.join(dir, 'netlify.toml'), 'utf8')
-		expect(netlifyToml).toContain('command = "dex build"')
+		expect(netlifyToml).toContain('command = "bun run build && rm -rf build/server')
+		expect(netlifyToml).toContain('rm -rf build/server')
 		expect(netlifyToml).toContain('publish = "build"')
 	})
 

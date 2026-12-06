@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createVercelAdapter, vercelAdapter } from '../src/index'
@@ -68,5 +68,26 @@ describe('@dex/deploy-vercel', () => {
 
 		expect(res.outputDir).toBe(path.join(dir, '.custom-vercel', 'output'))
 		expect(existsSync(path.join(dir, '.custom-vercel', 'output', 'config.json'))).toBe(true)
+	})
+
+	it('preserves existing non-empty .vercel/output when force is false', async () => {
+		const dir = await makeTempDir()
+		const outputDir = path.join(dir, '.vercel', 'output')
+		await mkdir(outputDir, { recursive: true })
+
+		const existingConfig = { version: 3 as const, routes: [{ src: '/custom', dest: '/custom' }] }
+		const configPath = path.join(outputDir, 'config.json')
+		const markerPath = path.join(outputDir, 'marker.txt')
+		await writeFile(configPath, JSON.stringify(existingConfig), 'utf8')
+		await writeFile(markerPath, 'keep-existing-output', 'utf8')
+
+		const adapter = createVercelAdapter()
+		const res = await adapter.prepare({ rootDir: dir, force: false })
+
+		expect(res.filesWritten).toEqual([])
+		expect(res.outputDir).toBe(outputDir)
+		expect(res.config).toEqual(existingConfig)
+		expect(await readFile(markerPath, 'utf8')).toBe('keep-existing-output')
+		expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual(existingConfig)
 	})
 })

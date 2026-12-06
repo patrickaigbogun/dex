@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('dexPrepareProvider (non-Vercel providers)', () => {
-	test('docker generates Dockerfile without dex.config.*, pins ARG DEX_VERSION=, and copies config', async () => {
+	test('docker generates Dockerfile without dex.config.*, runs bun run build, chowns /app, and copies config', async () => {
 		const tmpDir = await makeTempDir()
 		const res = await dexPrepareProvider({ rootDir: tmpDir, provider: 'docker' })
 
@@ -29,13 +29,16 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 
 		const dockerfile = await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')
 		expect(dockerfile).not.toContain('dex.config.*')
-		expect(dockerfile).toContain('ARG DEX_VERSION=')
-		expect(dockerfile).toContain('DEX_VERSION=${DEX_VERSION}')
+		expect(dockerfile).not.toContain('ARG DEX_VERSION=')
 		expect(dockerfile).not.toContain('/dex/master/install.sh')
 		expect(dockerfile).toContain('/app/config')
+		expect(dockerfile).toContain('COPY --from=builder --chown=dex:dex /app/build /app/build')
 		expect(dockerfile).toContain('COPY --from=builder --chown=dex:dex /app/config /app/config')
-		expect(dockerfile).toContain('RUN mkdir -p /app/config && dex build')
-		expect(dockerfile).toContain('CMD ["dex", "start", "-p"]')
+		expect(dockerfile).toContain('COPY --from=builder --chown=dex:dex /app/package.json /app/package.json')
+		expect(dockerfile).toContain('RUN bun install --no-progress && mkdir -p /app/config && bun run build')
+		expect(dockerfile).toContain('RUN chown -R dex:dex /app')
+		expect(dockerfile).toContain('http://127.0.0.1:${PORT:-7990}/api/v1/health')
+		expect(dockerfile).toContain('CMD ["./build/server"]')
 
 		const compose = await readFile(path.join(tmpDir, 'docker-compose.yml'), 'utf8')
 		expect(compose).toContain('dockerfile: Dockerfile')
@@ -61,8 +64,11 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 
 		const dockerfile = await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')
 		expect(dockerfile).not.toContain('dex.config.*')
-		expect(dockerfile).toContain('ARG DEX_VERSION=')
+		expect(dockerfile).toContain('bun run build')
+		expect(dockerfile).toContain('RUN chown -R dex:dex /app')
+		expect(dockerfile).toContain('http://127.0.0.1:${PORT:-7990}/api/v1/health')
 		expect(dockerfile).toContain('COPY --from=builder --chown=dex:dex /app/config /app/config')
+		expect(dockerfile).toContain('CMD ["./build/server"]')
 	})
 
 	test('render generates render.yaml AND Dockerfile + .dockerignore', async () => {
@@ -83,10 +89,13 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 
 		const dockerfile = await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')
 		expect(dockerfile).not.toContain('dex.config.*')
-		expect(dockerfile).toContain('ARG DEX_VERSION=')
+		expect(dockerfile).toContain('bun run build')
+		expect(dockerfile).toContain('RUN chown -R dex:dex /app')
+		expect(dockerfile).toContain('http://127.0.0.1:${PORT:-7990}/api/v1/health')
+		expect(dockerfile).toContain('CMD ["./build/server"]')
 	})
 
-	test('netlify generates clean static SPA netlify.toml without /.netlify/functions/api', async () => {
+	test('netlify generates clean static SPA netlify.toml without /.netlify/functions/api and strips server/PPR artifacts', async () => {
 		const tmpDir = await makeTempDir()
 		const res = await dexPrepareProvider({ rootDir: tmpDir, provider: 'netlify' })
 
@@ -94,7 +103,11 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 
 		const netlifyToml = await readFile(path.join(tmpDir, 'netlify.toml'), 'utf8')
 		expect(netlifyToml).not.toContain('/.netlify/functions/api')
-		expect(netlifyToml).toContain('command = "dex build"')
+		expect(netlifyToml).toContain(
+			'command = "bun run build && rm -rf build/server build/server.exe build/__ppr build/__ssg build/*.map"'
+		)
+		expect(netlifyToml).toContain('build/server')
+		expect(netlifyToml).toContain('build/__ppr')
 		expect(netlifyToml).toContain('publish = "build"')
 		expect(netlifyToml).toContain('to = "/index.html"')
 		expect(netlifyToml).toContain('Docker')

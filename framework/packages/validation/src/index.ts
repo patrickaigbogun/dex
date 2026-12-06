@@ -244,20 +244,20 @@ export function safeValidate<S extends Schema<any>>(schema: S, input: unknown): 
 export async function safeValidateAsync<S extends Schema<any>>(
 	schema: S,
 	input: unknown
-): Promise<ValidationResult<Infer<S>>> {
+): Promise<ValidationResult<Awaited<Infer<S>>>> {
 	if (!schema || typeof schema !== 'object') {
 		throw new TypeError('Invalid schema passed to safeValidateAsync')
 	}
 
 	if ('~standard' in schema && schema['~standard']?.version === 1) {
 		const res = await schema['~standard'].validate(input)
-		return normalizeStandardResult(res) as ValidationResult<Infer<S>>
+		return normalizeStandardResult(res) as ValidationResult<Awaited<Infer<S>>>
 	}
 
 	if ('safeParse' in schema && typeof schema.safeParse === 'function') {
 		const res = await schema.safeParse(input)
 		if (res.success) {
-			return { ok: true, data: res.data as Infer<S> }
+			return { ok: true, data: res.data as Awaited<Infer<S>> }
 		}
 		return { ok: false, issues: normalizeZodError(res.error) }
 	}
@@ -265,7 +265,7 @@ export async function safeValidateAsync<S extends Schema<any>>(
 	if ('parse' in schema && typeof schema.parse === 'function') {
 		try {
 			const data = await schema.parse(input)
-			return { ok: true, data: data as Infer<S> }
+			return { ok: true, data: data as Awaited<Infer<S>> }
 		} catch (err) {
 			return { ok: false, issues: normalizeZodError(err) }
 		}

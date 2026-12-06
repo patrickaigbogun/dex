@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import {
   parseRedisUrl,
   resolveBullMQConnection,
@@ -409,6 +409,107 @@ describe("@dex/adapter-queue", () => {
           Bun.env.REDIS_URL = savedRedisUrl;
         }
       }
+    });
+
+    test("parseRedisUrl rejects non-redis and non-rediss schemes", () => {
+      for (const badUrl of [
+        "http://localhost:6379",
+        "https://localhost:6379",
+        "postgres://user:pass@localhost:5432/db",
+        "tcp://127.0.0.1:6379",
+      ]) {
+        expect(() => parseRedisUrl(badUrl)).toThrow(/Invalid Redis URL scheme/i);
+      }
+    });
+
+    test("close() rejects post-close operations on BullMQ driver", async () => {
+      const driver = createBullMQDriver({
+        connection: { host: "127.0.0.1", port: 6379 },
+      });
+      await driver.close();
+
+      await expect(
+        driver.enqueue("default", "send", { ok: true }),
+      ).rejects.toThrow(/Queue driver is closed/i);
+      await expect(
+        driver.registerProcessor("default", "send", async () => {}),
+      ).rejects.toThrow(/Queue driver is closed/i);
+      expect(() => driver.start?.()).toThrow(/Queue driver is closed/i);
+    });
+
+    test("defaults maxRetriesPerRequest to null on BullMQ worker connections and closes active resources cleanly", async () => {
+      const queueCalls: Array<{ name: string; opts: any }> = [];
+      const workerCalls: Array<{ name: string; opts: any }> = [];
+      let queueClosed = 0;
+      let workerClosed = 0;
+      let workerRunCalls = 0;
+
+      mock.module("bullmq", () => ({
+        Queue: class MockQueue {
+          constructor(name: string, opts: any) {
+            queueCalls.push({ name, opts });
+          }
+          async add(name: string) {
+            return { id: "m_1", name };
+          }
+          on() {
+            return this;
+          }
+          async close() {
+            queueClosed++;
+          }
+        },
+        Worker: class MockWorker {
+          constructor(name: string, _proc: any, opts: any) {
+            workerCalls.push({ name, opts });
+          }
+          async run() {
+            workerRunCalls++;
+          }
+          on() {
+            return this;
+          }
+          async close() {
+            workerClosed++;
+          }
+        },
+      }));
+
+      // Default connection from URL leaves maxRetriesPerRequest unset -> worker gets null
+      const defaultDriver = createBullMQDriver({
+        url: "redis://127.0.0.1:6379",
+        autorun: false,
+      });
+      await defaultDriver.enqueue("jobs", "ping", { n: 1 });
+      await defaultDriver.registerProcessor("jobs", "ping", async () => {});
+
+      expect(queueCalls).toHaveLength(1);
+      expect(queueCalls[0]!.opts.connection.maxRetriesPerRequest).toBeUndefined();
+      expect(workerCalls).toHaveLength(1);
+      expect(workerCalls[0]!.opts.connection.maxRetriesPerRequest).toBeNull();
+
+      await defaultDriver.close();
+      expect(queueClosed).toBe(1);
+      expect(workerClosed).toBe(1);
+      expect(workerRunCalls).toBe(0);
+
+      // Post-close operations remain rejected after closing an active driver
+      await expect(defaultDriver.enqueue("jobs", "ping", { n: 2 })).rejects.toThrow(
+        /Queue driver is closed/i,
+      );
+      await expect(
+        defaultDriver.registerProcessor("jobs", "ping", async () => {}),
+      ).rejects.toThrow(/Queue driver is closed/i);
+      expect(() => defaultDriver.start?.()).toThrow(/Queue driver is closed/i);
+
+      // Explicit maxRetriesPerRequest on connection is preserved
+      const customDriver = createBullMQDriver({
+        connection: { host: "127.0.0.1", port: 6379, maxRetriesPerRequest: 3 },
+        autorun: false,
+      });
+      await customDriver.registerProcessor("custom", "task", async () => {});
+      expect(workerCalls[1]!.opts.connection.maxRetriesPerRequest).toBe(3);
+      await customDriver.close();
     });
   });
 });

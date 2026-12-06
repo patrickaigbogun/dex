@@ -230,11 +230,28 @@ describe('dexCsrf', () => {
 			)
 			expect(stagingDevPost.status).toBe(403)
 
-			// Non-standard non-safe method (PROPFIND) must require CSRF
-			const propfindRes = await strictApp.handle(
-				new Request('http://localhost/submit', { method: 'PROPFIND' })
-			)
-			expect(propfindRes.status).toBe(403)
+			// Non-standard / unlisted non-safe methods (PROPFIND, MKCOL, TRACE) must require CSRF
+			for (const method of ['PROPFIND', 'MKCOL', 'TRACE']) {
+				const denied = await strictApp.handle(
+					new Request('http://localhost/submit', { method })
+				)
+				expect(denied.status).toBe(403)
+			}
+
+			const getTokenRes = await strictApp.handle(new Request('http://localhost/submit'))
+			const csrfToken = extractCookiePair(getTokenRes.headers.get('set-cookie'), 'dex_csrf')!
+			for (const method of ['MKCOL', 'TRACE']) {
+				const allowed = await strictApp.handle(
+					new Request('http://localhost/submit', {
+						method,
+						headers: {
+							cookie: `dex_csrf=${csrfToken}`,
+							'x-csrf-token': csrfToken,
+						},
+					})
+				)
+				expect(allowed.status).toBe(200)
+			}
 
 			// Encoded / traversal path must NOT bypass ignorePaths
 			const traversalBypass = await strictApp.handle(
@@ -416,6 +433,95 @@ describe('dexCompression', () => {
 		const setCookies = res.headers.getSetCookie()
 		expect(setCookies.length).toBe(1)
 		expect(setCookies[0]).toContain('dex_csrf=')
+	})
+
+	it('streams ReadableStream Response bodies via CompressionStream without buffering', async () => {
+		const chunk1 = 'stream-chunk-one-'.repeat(40)
+		const chunk2 = 'stream-chunk-two-'.repeat(40)
+		const app = new Elysia()
+			.use(dexCompression({ threshold: 100 }))
+			.get('/streamed-response', () => {
+				const encoder = new TextEncoder()
+				const body = new ReadableStream<Uint8Array>({
+					async start(controller) {
+						controller.enqueue(encoder.encode(chunk1))
+						await Bun.sleep(5)
+						controller.enqueue(encoder.encode(chunk2))
+						controller.close()
+					},
+				})
+				return new Response(body, {
+					headers: { 'content-type': 'text/plain; charset=utf-8' },
+				})
+			})
+
+		const res = await app.handle(
+			new Request('http://localhost/streamed-response', {
+				headers: { 'accept-encoding': 'gzip' },
+			})
+		)
+		expect(res.status).toBe(200)
+		expect(res.headers.get('content-encoding')).toBe('gzip')
+		expect(res.headers.get('vary')).toContain('Accept-Encoding')
+		expect(res.headers.get('content-length')).toBeNull()
+
+		const compressed = new Uint8Array(await res.arrayBuffer())
+		const decompressed = Buffer.from(Bun.gunzipSync(compressed)).toString('utf8')
+		expect(decompressed).toBe(chunk1 + chunk2)
+	})
+
+	it('honors Accept-Encoding q-values, explicit q=0 exclusions, and wildcard *', async () => {
+		const app = makeApp()
+
+		// Higher q-value selects gzip over zstd
+		const preferGzip = await app.handle(
+			new Request('http://localhost/large-text', {
+				headers: { 'accept-encoding': 'zstd;q=0.4, gzip;q=0.9' },
+			})
+		)
+		expect(preferGzip.status).toBe(200)
+		expect(preferGzip.headers.get('content-encoding')).toBe('gzip')
+		expect(
+			Buffer.from(Bun.gunzipSync(new Uint8Array(await preferGzip.arrayBuffer()))).toString('utf8')
+		).toBe(largeText)
+
+		// zstd;q=0 forbids zstd even when listed first
+		const forbidZstd = await app.handle(
+			new Request('http://localhost/large-text', {
+				headers: { 'accept-encoding': 'zstd;q=0, gzip;q=0.5' },
+			})
+		)
+		expect(forbidZstd.status).toBe(200)
+		expect(forbidZstd.headers.get('content-encoding')).toBe('gzip')
+
+		// Both q=0 -> no compression
+		const forbidAll = await app.handle(
+			new Request('http://localhost/large-text', {
+				headers: { 'accept-encoding': 'zstd;q=0, gzip;q=0' },
+			})
+		)
+		expect(forbidAll.status).toBe(200)
+		expect(forbidAll.headers.get('content-encoding')).toBeNull()
+		expect(await forbidAll.text()).toBe(largeText)
+
+		// Wildcard * allows compression, while explicit zstd;q=0 falls back to gzip
+		const wildcardWithZstdDisabled = await app.handle(
+			new Request('http://localhost/large-text', {
+				headers: { 'accept-encoding': 'zstd;q=0, *;q=0.5' },
+			})
+		)
+		expect(wildcardWithZstdDisabled.status).toBe(200)
+		expect(wildcardWithZstdDisabled.headers.get('content-encoding')).toBe('gzip')
+
+		// Invalid q-value (> 1.0) is ignored rather than treated as accepted
+		const invalidQ = await app.handle(
+			new Request('http://localhost/large-text', {
+				headers: { 'accept-encoding': 'zstd;q=1.5' },
+			})
+		)
+		expect(invalidQ.status).toBe(200)
+		expect(invalidQ.headers.get('content-encoding')).toBeNull()
+		expect(await invalidQ.text()).toBe(largeText)
 	})
 })
 

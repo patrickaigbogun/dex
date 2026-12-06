@@ -333,6 +333,86 @@ describe('logger', () => {
 		expect(entries).toHaveLength(1)
 		expect(entries[0]?.msg).toBe('nan-config-still-writes')
 	})
+
+	it('redacts secrets on Error own properties and cause chains, guards __proto__, and allows app..log filename', async () => {
+		// 1. Filename with consecutive dots (app..log) is allowed while traversal segments are rejected
+		const dotDir = path.join(tmpDir, 'dot-filename-logs')
+		const dotLog = createLogger({
+			dir: dotDir,
+			filename: 'app..log',
+			stdout: false,
+			bindings: JSON.parse('{"__proto__":{"polluted":"bind"},"service":"api"}') as Record<
+				string,
+				unknown
+			>,
+		})
+
+		// 2. Secret redaction across Error own properties & nested cause chains
+		const rootCause = Object.assign(new Error('db auth failed'), {
+			password: 'db-secret-password',
+			apiKey: 'sk_live_cause_key',
+			host: 'db.internal',
+		})
+		const outerErr = Object.assign(new Error('request failed', { cause: rootCause }), {
+			token: 'bearer-outer-token',
+			authorization: 'Bearer outer-auth',
+			cookie: 'sid=outer-cookie',
+			statusCode: 502,
+		})
+		Object.defineProperty(outerErr, '__proto__', {
+			value: Error.prototype,
+			enumerable: true,
+			configurable: true,
+		})
+
+		const protoMeta = JSON.parse(
+			'{"__proto__":{"polluted":"meta"},"constructor":{"bad":1},"prototype":{"bad":2},"safe":"ok"}'
+		) as Record<string, unknown>
+
+		const child = dotLog.child(
+			JSON.parse('{"__proto__":{"polluted":"child"},"reqId":"r-1"}') as Record<string, unknown>
+		)
+		child.error('outer failure', outerErr)
+		child.info('proto check', protoMeta)
+		await dotLog.flush()
+		await dotLog.close()
+
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+		expect(existsSync(path.join(dotDir, 'app..log'))).toBe(true)
+
+		const raw = readFileSync(path.join(dotDir, 'app..log'), 'utf8')
+		expect(raw).not.toContain('db-secret-password')
+		expect(raw).not.toContain('sk_live_cause_key')
+		expect(raw).not.toContain('bearer-outer-token')
+		expect(raw).not.toContain('outer-auth')
+		expect(raw).not.toContain('outer-cookie')
+		expect(raw).not.toContain('"polluted"')
+		expect(raw).not.toContain('"__proto__"')
+
+		const entries = readNdjson(path.join(dotDir, 'app..log'))
+		expect(entries).toHaveLength(2)
+
+		const errEntry = entries[0]!
+		const errObj = errEntry.error as Record<string, unknown>
+		expect(errObj.message).toBe('request failed')
+		expect(errObj.statusCode).toBe(502)
+		expect(errObj.token).toBe('[REDACTED]')
+		expect(errObj.authorization).toBe('[REDACTED]')
+		expect(errObj.cookie).toBe('[REDACTED]')
+
+		const causeObj = errObj.cause as Record<string, unknown>
+		expect(causeObj.message).toBe('db auth failed')
+		expect(causeObj.host).toBe('db.internal')
+		expect(causeObj.password).toBe('[REDACTED]')
+		expect(causeObj.apiKey).toBe('[REDACTED]')
+
+		const protoEntry = entries[1]!
+		expect(protoEntry.service).toBe('api')
+		expect(protoEntry.reqId).toBe('r-1')
+		expect(protoEntry.safe).toBe('ok')
+		expect(Object.prototype.hasOwnProperty.call(protoEntry, 'constructor')).toBe(false)
+		expect(Object.prototype.hasOwnProperty.call(protoEntry, 'prototype')).toBe(false)
+	})
 })
 
 describe('dexLoggerPlugin', () => {
@@ -375,15 +455,17 @@ describe('dexLoggerPlugin', () => {
 		const body1 = (await res1.json()) as { requestId: string }
 		expect(body1.requestId).toBe(genId!)
 
-		// 2. Valid incoming x-request-id -> preserved
+		// 2. Incoming x-request-id is ignored by default (trustProxy !== true) -> replaced with UUID
 		const res2 = await app.handle(
 			new Request('http://localhost/hello', {
 				headers: { 'x-request-id': 'trace_abc-123.xyz' },
 			})
 		)
 		expect(res2.status).toBe(200)
-		expect(res2.headers.get('x-request-id')).toBe('trace_abc-123.xyz')
-		expect(((await res2.json()) as { requestId: string }).requestId).toBe('trace_abc-123.xyz')
+		const untrustedId = res2.headers.get('x-request-id')
+		expect(untrustedId).toMatch(UUID_RE)
+		expect(untrustedId).not.toBe('trace_abc-123.xyz')
+		expect(((await res2.json()) as { requestId: string }).requestId).toBe(untrustedId!)
 
 		// 3. Invalid incoming x-request-id -> replaced with UUID
 		const res3 = await app.handle(
@@ -396,6 +478,31 @@ describe('dexLoggerPlugin', () => {
 		expect(replacedId).toMatch(UUID_RE)
 		expect(replacedId).not.toBe('invalid/id with spaces!')
 
+		// 3b. With trustProxy: true, valid incoming x-request-id is preserved, invalid is still replaced
+		const trustedApp = new Elysia()
+			.use(dexLoggerPlugin({ logger: log, trustProxy: true }))
+			.get('/hello', ({ requestId }) => ({ requestId }))
+
+		const resTrustedValid = await trustedApp.handle(
+			new Request('http://localhost/hello', {
+				headers: { 'x-request-id': 'trace_abc-123.xyz' },
+			})
+		)
+		expect(resTrustedValid.status).toBe(200)
+		expect(resTrustedValid.headers.get('x-request-id')).toBe('trace_abc-123.xyz')
+		expect(((await resTrustedValid.json()) as { requestId: string }).requestId).toBe(
+			'trace_abc-123.xyz'
+		)
+
+		const resTrustedInvalid = await trustedApp.handle(
+			new Request('http://localhost/hello', {
+				headers: { 'x-request-id': 'invalid/id with spaces!' },
+			})
+		)
+		expect(resTrustedInvalid.status).toBe(200)
+		expect(resTrustedInvalid.headers.get('x-request-id')).toMatch(UUID_RE)
+		expect(resTrustedInvalid.headers.get('x-request-id')).not.toBe('invalid/id with spaces!')
+
 		// 4. Custom Response status (201) + ignored path
 		const resCreated = await app.handle(new Request('http://localhost/created'))
 		expect(resCreated.status).toBe(201)
@@ -407,6 +514,7 @@ describe('dexLoggerPlugin', () => {
 		expect(resBoom.status).toBe(500)
 		expect(resBoom.headers.get('x-request-id')).toMatch(UUID_RE)
 
+		await Bun.sleep(20)
 		log.close()
 		const entries = readNdjson(path.join(logDir, 'dex.log'))
 
@@ -503,16 +611,18 @@ describe('installConsoleCapture', () => {
 		rmSync(tmpDir, { recursive: true, force: true })
 	})
 
-	it('captures console.* calls without infinite recursion and restores originals', () => {
+	it('captures console.* calls including console.debug without infinite recursion and restores originals', () => {
+		const origDebug = console.debug
 		const origLog = console.log
 		const origWarn = console.warn
 		const origError = console.error
 
 		const logDir = path.join(tmpDir, 'logs')
-		const log = createLogger({ dir: logDir, stdout: false })
+		const log = createLogger({ dir: logDir, stdout: false, level: 'debug' })
 
 		const restore = installConsoleCapture(log)
 		try {
+			console.debug('console debug trace', { step: 1 })
 			console.log('console hello', { count: 3 })
 			console.warn('console warning')
 			console.error('console failure', new Error('bad state'))
@@ -520,22 +630,26 @@ describe('installConsoleCapture', () => {
 			restore()
 		}
 
+		expect(console.debug).toBe(origDebug)
 		expect(console.log).toBe(origLog)
 		expect(console.warn).toBe(origWarn)
 		expect(console.error).toBe(origError)
 
 		// Calls after restore are NOT recorded
+		console.debug('after restore debug should not be in dex.log')
 		console.log('after restore should not be in dex.log')
 		log.close()
 
 		const entries = readNdjson(path.join(logDir, 'dex.log'))
-		expect(entries).toHaveLength(3)
-		expect(entries[0]?.level).toBe('info')
-		expect(entries[0]?.msg).toContain('console hello')
-		expect(entries[1]?.level).toBe('warn')
-		expect(entries[1]?.msg).toBe('console warning')
-		expect(entries[2]?.level).toBe('error')
-		expect((entries[2]?.error as { message?: string })?.message).toBe('bad state')
+		expect(entries).toHaveLength(4)
+		expect(entries[0]?.level).toBe('debug')
+		expect(entries[0]?.msg).toContain('console debug trace')
+		expect(entries[1]?.level).toBe('info')
+		expect(entries[1]?.msg).toContain('console hello')
+		expect(entries[2]?.level).toBe('warn')
+		expect(entries[2]?.msg).toBe('console warning')
+		expect(entries[3]?.level).toBe('error')
+		expect((entries[3]?.error as { message?: string })?.message).toBe('bad state')
 	})
 
 	it('guards against re-entrancy if logger itself invokes console.*', () => {

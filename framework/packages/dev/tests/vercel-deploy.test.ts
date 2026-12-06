@@ -163,14 +163,55 @@ describe('Vercel Build Output API v3 adapter', () => {
 			const dockerRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'docker' })
 			expect(dockerRes.filesWritten).toEqual(['docker-compose.yml'])
 			const dockerfile = await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')
-			expect(dockerfile).toContain('dex build')
-			expect(dockerfile).toContain('CMD ["dex", "start", "-p"]')
-			expect(dockerfile).toContain('http://127.0.0.1:7990/api/v1/health')
+			expect(dockerfile).toContain('bun run build')
+			expect(dockerfile).toContain('RUN chown -R dex:dex /app')
+			expect(dockerfile).toContain('CMD ["./build/server"]')
+			expect(dockerfile).toContain('http://127.0.0.1:${PORT:-7990}/api/v1/health')
 			const dockerignore = await readFile(path.join(tmpDir, '.dockerignore'), 'utf8')
 			expect(dockerignore).toContain('*.sqlite*')
 			expect(dockerignore).toContain('.dex/')
 		} finally {
 			await rm(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	test('dexPrepareProvider reports actual generated Vercel files in filesWritten', async () => {
+		const appDir = await mkdtemp(path.join(os.tmpdir(), 'dex-prepare-vercel-'))
+		try {
+			const { symlink } = await import('node:fs/promises')
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(appDir, 'node_modules'))
+			await mkdir(path.join(appDir, 'web', 'public'), { recursive: true })
+			await mkdir(path.join(appDir, 'web', 'pages'), { recursive: true })
+			await mkdir(path.join(appDir, 'routes', 'api'), { recursive: true })
+			await writeFile(
+				path.join(appDir, 'web', 'public', 'index.html'),
+				`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(appDir, 'web', 'pages', 'index.tsx'),
+				`export default function Home() { return <main>Vercel Home</main> }\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(appDir, 'routes', 'api', 'index.ts'),
+				`import { Elysia } from 'elysia'\nexport const api = new Elysia().get('/health', () => ({ ok: true }))\n`,
+				'utf8'
+			)
+
+			const res = await dexPrepareProvider({ rootDir: appDir, provider: 'vercel' })
+			expect(res.filesWritten).toContain('.vercel/output/config.json')
+			expect(res.filesWritten).toContain('.vercel/output/functions/api.func/.vc-config.json')
+			expect(res.filesWritten).toContain('.vercel/output/functions/api.func/index.mjs')
+			expect(res.filesWritten).toContain('.vercel/output/functions/api.func/package.json')
+			expect(res.filesWritten).toContain('.vercel/output/static/index.html')
+			expect(res.filesWritten).toContain('.vercel/output/static/assets/client.js')
+			expect(res.filesWritten).toContain('.env.example')
+			for (const rel of res.filesWritten) {
+				expect(existsSync(path.join(appDir, rel))).toBe(true)
+			}
+		} finally {
+			await rm(appDir, { recursive: true, force: true })
 		}
 	})
 

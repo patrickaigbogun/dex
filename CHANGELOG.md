@@ -2,6 +2,25 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.10] - 2026-12-06
+
+### Security
+- Enforced canonical symlink containment across static asset serving, prerendered HTML, local file storage listing, build output directories, and CLI template sync cleanup.
+- Required explicit allowed hosts in production when subdomain routing or proxy headers are enabled, and gated development-only endpoints strictly to development mode.
+- Hardened client bundle loader stripping against Unicode escapes, destructured exports, CommonJS patterns, and symlinked page files.
+- Enforced asynchronous validation handling across all supported schema styles and rejected prototype-polluting keys at object schema creation.
+- Required strong secrets in production for authentication, enforced TLS by default when mail credentials are configured, redacted credentials from mail and server error logs, and blocked untrusted cross-origin redirects and API client base URL overrides by default.
+- Enforced HTTPS and verified digest sidecars for cached CLI templates and release assets.
+
+### Fixed
+- Propagated server-side rendering shell errors as HTTP 500 responses instead of blank success responses, streamed compressed responses asynchronously without buffering full streams in memory, and drained active connections before forced shutdown.
+- Fixed nested layout outlet rendering, catch-all route precedence, head metadata restoration across client navigations, and dynamic API client segment and retry handling.
+- Fixed SQLite `file:` URL handling, enabled WAL and foreign key defaults, added database transactions, fixed Redis cache reconnect races, and added resilient BullMQ worker connection defaults and error handling.
+- Fixed Docker, Vercel, Netlify, and Cloudflare deployment outputs so server binaries and internal prerender artifacts are never exposed publicly, and wired the CLI deploy command to invoke provider CLIs consistently.
+
+### Changed
+- Reorganized the documentation around user concepts with a dedicated Packages reference chapter, Monokai Pro syntax highlighting, and Fira Code for code blocks.
+
 ## [v0.6.9] - 2026-12-04
 
 ### Added

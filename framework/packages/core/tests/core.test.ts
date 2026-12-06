@@ -11,6 +11,8 @@ import {
 	defineRouterConfig,
 	defineServerConfig,
 	loadProjectConfig,
+	runBuild,
+	startProdServer,
 	type DexPlugin,
 } from '../src/index'
 
@@ -441,5 +443,116 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 				config: defineConfig({ renderStrategy: 'ssr' }),
 			})
 		).rejects.toThrow(/Corrupt prod routes/)
+	})
+
+	it('startProdServer fails fast on EADDRINUSE instead of silently incrementing ports', async () => {
+		const dir = await makeTempDir('dex-prod-eaddrinuse-')
+		const blocker = Bun.serve({
+			port: 0,
+			reusePort: false,
+			fetch: () => new Response('busy'),
+		})
+		const blockedPort = blocker.port!
+		const prevPort = process.env.PORT
+		delete process.env.PORT
+
+		try {
+			const elysiaPath = require.resolve('elysia')
+			const { Elysia } = await import(elysiaPath)
+			let err: unknown
+			try {
+				await startProdServer({
+					rootDir: dir,
+					config: defineConfig({
+						port: blockedPort,
+						server: defineServerConfig({ compression: false }),
+					}),
+					apiModule: {
+						api: () => new Elysia().get('/health', () => ({ ok: true })),
+					},
+				})
+			} catch (caught) {
+				err = caught
+			}
+
+			expect(err).toBeDefined()
+			// Verify no server silently bound to blockedPort + 1
+			await expect(fetch(`http://127.0.0.1:${blockedPort + 1}/api/health`)).rejects.toThrow()
+		} finally {
+			if (prevPort === undefined) delete process.env.PORT
+			else process.env.PORT = prevPort
+			blocker.stop(true)
+		}
+	})
+
+	it('createDevServer mounts dexCsrf when server.csrf is enabled', async () => {
+		const dir = await makeTempDir('dex-dev-csrf-')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`export default {
+				server: {
+					csrf: { secret: 'dev-csrf-secret-key' },
+				},
+			}\n`,
+			'utf8'
+		)
+
+		const elysiaPath = require.resolve('elysia')
+		await writeFile(
+			path.join(dir, 'routes', 'api', 'index.ts'),
+			`import { Elysia } from ${JSON.stringify(elysiaPath)}
+export const apiRoutes = () =>
+	new Elysia()
+		.get('/hello', () => ({ ok: true }))
+		.post('/submit', () => ({ saved: true }))
+`,
+			'utf8'
+		)
+
+		const app = await createDevServer(dir)
+
+		// Unauthenticated mutating request without CSRF token must be rejected with 403
+		const forbiddenRes = await app.handle(
+			new Request('http://localhost/api/submit', { method: 'POST' })
+		)
+		expect(forbiddenRes.status).toBe(403)
+		expect(await forbiddenRes.text()).toBe('Invalid CSRF token')
+
+		// GET issues dex_csrf cookie
+		const getRes = await app.handle(new Request('http://localhost/api/hello'))
+		expect(getRes.status).toBe(200)
+		const setCookie = getRes.headers.get('set-cookie')
+		expect(setCookie).toContain('dex_csrf=')
+		const token = setCookie!.split(';')[0]!.slice('dex_csrf='.length)
+
+		// Matching cookie + header allows POST
+		const okRes = await app.handle(
+			new Request('http://localhost/api/submit', {
+				method: 'POST',
+				headers: {
+					cookie: `dex_csrf=${token}`,
+					'x-csrf-token': token,
+				},
+			})
+		)
+		expect(okRes.status).toBe(200)
+		expect(await okRes.json()).toEqual({ saved: true })
+	})
+
+	it('runBuild rejects outDir escaping project root (../escape)', async () => {
+		const dir = await makeTempDir('dex-build-escape-')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`export default {
+				build: { outDir: '../escape' },
+			}\n`,
+			'utf8'
+		)
+
+		await expect(runBuild(dir)).rejects.toThrow(/escapes root|path/i)
 	})
 })

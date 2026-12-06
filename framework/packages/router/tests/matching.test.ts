@@ -5,6 +5,7 @@ import {
 	normalizePathname,
 	splitPathname,
 } from '../src/client/router'
+import { sortRoutesByPrecedence } from '../src/generate'
 import type { Route, RouteSegment } from '../src/types'
 
 describe('Path normalization and splitting', () => {
@@ -147,5 +148,37 @@ describe('findMatchingRoute', () => {
 	it('returns null for non-matching paths', () => {
 		const match = findMatchingRoute(mockRoutes, '/non-existent')
 		expect(match).toBeNull()
+	})
+
+	it('prefers /users/[id] over /users/[id]/[...rest] for /users/42 after precedence sorting', () => {
+		const userRoutes: Route[] = sortRoutesByPrecedence([
+			{
+				file: 'users/[id]/[...rest].tsx',
+				path: '/users/[id]/[...rest]',
+				segments: [
+					{ kind: 'static', value: 'users' },
+					{ kind: 'param', name: 'id' },
+					{ kind: 'catchAll', name: 'rest' },
+				],
+				importPage: () => Promise.resolve({ default: () => null }),
+			},
+			{
+				file: 'users/[id].tsx',
+				path: '/users/[id]',
+				segments: [
+					{ kind: 'static', value: 'users' },
+					{ kind: 'param', name: 'id' },
+				],
+				importPage: () => Promise.resolve({ default: () => null }),
+			},
+		])
+
+		const exactUser = findMatchingRoute(userRoutes, '/users/42')
+		expect(exactUser?.route.path).toBe('/users/[id]')
+		expect(exactUser?.params).toEqual({ id: '42' })
+
+		const nestedUser = findMatchingRoute(userRoutes, '/users/42/settings/profile')
+		expect(nestedUser?.route.path).toBe('/users/[id]/[...rest]')
+		expect(nestedUser?.params).toEqual({ id: '42', rest: ['settings', 'profile'] })
 	})
 })

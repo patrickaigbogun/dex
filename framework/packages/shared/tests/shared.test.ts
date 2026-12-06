@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -167,12 +167,16 @@ describe('@dex/shared loadConfigFile', () => {
 
 		const dir2 = makeTempDir();
 		writeFileSync(path.join(dir2, 'dex.config.ts'), `export const dexConfig = { port: 3002 };\n`, 'utf8');
-		const res2 = await loadConfigFile<{ port: number }>(dir2, ['dex.config.ts']);
+		const res2 = await loadConfigFile<{ port: number }>(dir2, ['dex.config.ts'], {
+			exportKeys: ['default', 'dexConfig', 'config', 'adaptersConfig'],
+		});
 		expect(res2?.config).toEqual({ port: 3002 });
 
 		const dir3 = makeTempDir();
 		writeFileSync(path.join(dir3, 'dex.config.mjs'), `export const config = { port: 3003 };\n`, 'utf8');
-		const res3 = await loadConfigFile<{ port: number }>(dir3, ['dex.config.mjs']);
+		const res3 = await loadConfigFile<{ port: number }>(dir3, ['dex.config.mjs'], {
+			exportKeys: ['default', 'dexConfig', 'config', 'adaptersConfig'],
+		});
 		expect(res3?.config).toEqual({ port: 3003 });
 
 		const dir4 = makeTempDir();
@@ -186,8 +190,35 @@ describe('@dex/shared loadConfigFile', () => {
 			`export const adaptersConfig = { db: { driver: 'sqlite' } };\n`,
 			'utf8'
 		);
-		const res5 = await loadConfigFile<{ db: { driver: string } }>(dir5, ['adapters.config.ts']);
+		const res5 = await loadConfigFile<{ db: { driver: string } }>(dir5, ['adapters.config.ts'], {
+			exportKeys: ['default', 'dexConfig', 'config', 'adaptersConfig'],
+		});
 		expect(res5?.config).toEqual({ db: { driver: 'sqlite' } });
+	});
+
+	it('rejects ModuleNamespaceObject and missing expected exports', async () => {
+		const dir1 = makeTempDir();
+		writeFileSync(path.join(dir1, 'dex.config.ts'), `export const unrelated = { port: 4000 };\n`, 'utf8');
+		await expect(loadConfigFile(dir1, ['dex.config.ts'])).rejects.toThrow(
+			/Configuration module must export 'default'/
+		);
+
+		const dir2 = makeTempDir();
+		writeFileSync(path.join(dir2, 'dex.config.ts'), `export const unrelated = { port: 4000 };\n`, 'utf8');
+		await expect(
+			loadConfigFile(dir2, ['dex.config.ts'], { exportKeys: ['dexConfig', 'config'] })
+		).rejects.toThrow(/Configuration module must export 'dexConfig', 'config'/);
+
+		const dir3 = makeTempDir();
+		writeFileSync(path.join(dir3, 'target.ts'), `export const port = 4001;\n`, 'utf8');
+		writeFileSync(
+			path.join(dir3, 'dex.config.ts'),
+			`import * as ns from './target.ts';\nexport default ns;\n`,
+			'utf8'
+		);
+		await expect(loadConfigFile(dir3, ['dex.config.ts'])).rejects.toThrow(
+			/Configuration must export a plain JSON object/
+		);
 	});
 
 	it('rejects non-object config exports and JSON primitives/arrays', async () => {
@@ -328,6 +359,37 @@ describe('@dex/shared safety helpers', () => {
 		expect(() => assertSafeRelativePath(baseDir, 'src/../../outside.txt')).toThrow(/traversal/i);
 		expect(() => assertSafeRelativePath(baseDir, 'src/../file.ts')).toThrow(/traversal/i);
 		expect(() => assertSafeRelativePath(baseDir, '.')).toThrow(/escapes base directory/i);
+		expect(() => assertSafeRelativePath(baseDir, '.', { allowRoot: false })).toThrow(/root path is not allowed/i);
+		expect(assertSafeRelativePath(baseDir, '.', { allowRoot: true })).toBe(baseDir);
 		expect(() => assertSafeRelativePath(baseDir, 'a/..')).toThrow(/traversal/i);
+	});
+
+	it('assertSafeRelativePath rejects symlink escapes and dangling symlinks', () => {
+		const outer = makeTempDir();
+		const rootDir = path.join(outer, 'workspace');
+		const outsideDir = path.join(outer, 'outside');
+		mkdirSync(rootDir, { recursive: true });
+		mkdirSync(outsideDir, { recursive: true });
+		writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret', 'utf8');
+		writeFileSync(path.join(rootDir, 'inside.txt'), 'ok', 'utf8');
+
+		symlinkSync(outsideDir, path.join(rootDir, 'escape-dir'));
+		symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(rootDir, 'escape-file.txt'));
+		symlinkSync(path.join(outsideDir, 'missing.txt'), path.join(rootDir, 'dangling-outside'));
+		symlinkSync(path.join(rootDir, 'nonexistent'), path.join(rootDir, 'dangling-inside'));
+
+		const canonicalRoot = realpathSync(rootDir);
+		expect(assertSafeRelativePath(rootDir, 'inside.txt')).toBe(path.join(canonicalRoot, 'inside.txt'));
+		expect(assertSafeRelativePath(rootDir, '.', { allowRoot: true })).toBe(canonicalRoot);
+		expect(() => assertSafeRelativePath(rootDir, '.', { allowRoot: false })).toThrow(/root path is not allowed/i);
+
+		expect(() => assertSafeRelativePath(rootDir, 'escape-dir/secret.txt')).toThrow(/escapes base directory/i);
+		expect(() => assertSafeRelativePath(rootDir, 'escape-dir/new-file.txt')).toThrow(/escapes base directory/i);
+		expect(() => assertSafeRelativePath(rootDir, 'escape-file.txt')).toThrow(/escapes base directory/i);
+		expect(() => assertSafeRelativePath(rootDir, 'dangling-outside')).toThrow(/unresolvable symbolic link/i);
+		expect(() => assertSafeRelativePath(rootDir, 'dangling-inside')).toThrow(/unresolvable symbolic link/i);
+		expect(() => assertSafeRelativePath(rootDir, 'dangling-inside/nested.txt')).toThrow(
+			/unresolvable symbolic link/i
+		);
 	});
 });

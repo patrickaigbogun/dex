@@ -130,6 +130,134 @@ describe("@dex/adapter-storage", () => {
       await storage.put("hello.txt", "world");
       expect(await storage.getText("hello.txt")).toBe("world");
     });
+
+    test("list() skips symlink files and symlinked directories", async () => {
+      const storage = createFsStorage({ rootDir });
+      await storage.put("real/visible.txt", "keep");
+      await Bun.write(path.join(outsideDir, "outside.txt"), "secret");
+
+      await symlink(
+        path.join(rootDir, "real", "visible.txt"),
+        path.join(rootDir, "real", "sym-internal.txt"),
+      );
+      await symlink(
+        path.join(outsideDir, "outside.txt"),
+        path.join(rootDir, "real", "sym-outside.txt"),
+      );
+      await symlink(outsideDir, path.join(rootDir, "sym-dir"));
+
+      expect(await storage.list()).toEqual(["real/visible.txt"]);
+      expect(await storage.list("real/")).toEqual(["real/visible.txt"]);
+      expect(await storage.list("sym-dir/")).toEqual([]);
+      expect(await storage.list("sym-dir/", { limit: 10 })).toEqual({ keys: [] });
+    });
+
+    test("rejects empty path segments such as a//b and a/", async () => {
+      const storage = createFsStorage({ rootDir });
+
+      for (const badKey of ["a//b", "a/"]) {
+        await expect(storage.put(badKey, "x")).rejects.toThrow(/empty path segment/i);
+        await expect(
+          storage.putStream(badKey, new ReadableStream()),
+        ).rejects.toThrow(/empty path segment/i);
+        await expect(storage.get(badKey)).rejects.toThrow(/empty path segment/i);
+        await expect(storage.getStream(badKey)).rejects.toThrow(/empty path segment/i);
+        await expect(storage.getText(badKey)).rejects.toThrow(/empty path segment/i);
+        await expect(storage.delete(badKey)).rejects.toThrow(/empty path segment/i);
+        await expect(storage.exists(badKey)).rejects.toThrow(/empty path segment/i);
+      }
+
+      await expect(storage.list("a//b")).rejects.toThrow(/empty path segment/i);
+      await expect(storage.list("a//")).rejects.toThrow(/empty path segment/i);
+    });
+
+    test("supports putStream() and getStream() round-trip and cleans up failed streams", async () => {
+      const storage = createFsStorage({ rootDir });
+      expect(await storage.getStream("streams/missing.bin")).toBeNull();
+
+      const chunks = [
+        new TextEncoder().encode("hello "),
+        new Uint8Array(0),
+        new TextEncoder().encode("streaming "),
+        new TextEncoder().encode("world"),
+      ];
+      const inputStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) {
+            controller.enqueue(chunk);
+          }
+          controller.close();
+        },
+      });
+
+      await storage.putStream("streams/greeting.txt", inputStream);
+      expect(await storage.getText("streams/greeting.txt")).toBe(
+        "hello streaming world",
+      );
+
+      const outputStream = await storage.getStream("streams/greeting.txt");
+      expect(outputStream).not.toBeNull();
+      const reader = outputStream!.getReader();
+      const collected: Uint8Array[] = [];
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) collected.push(value);
+      }
+      expect(Buffer.concat(collected).toString("utf8")).toBe(
+        "hello streaming world",
+      );
+
+      const failingStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("partial"));
+          controller.error(new Error("stream interrupted"));
+        },
+      });
+      await expect(
+        storage.putStream("streams/broken.txt", failingStream),
+      ).rejects.toThrow("stream interrupted");
+      expect(await storage.exists("streams/broken.txt")).toBe(false);
+    });
+
+    test("supports paginated list() with limit and cursor", async () => {
+      const storage = createFsStorage({ rootDir });
+      await storage.put("page/01.txt", "1");
+      await storage.put("page/02.txt", "2");
+      await storage.put("page/03.txt", "3");
+      await storage.put("page/04.txt", "4");
+      await storage.put("page/05.txt", "5");
+      await storage.put("other/99.txt", "99");
+
+      const page1 = await storage.list("page/", { limit: 2 });
+      expect(page1).toEqual({
+        keys: ["page/01.txt", "page/02.txt"],
+        cursor: "page/02.txt",
+      });
+
+      const page2 = await storage.list("page/", {
+        limit: 2,
+        cursor: page1.cursor,
+      });
+      expect(page2).toEqual({
+        keys: ["page/03.txt", "page/04.txt"],
+        cursor: "page/04.txt",
+      });
+
+      const page3 = await storage.list("page/", {
+        limit: 2,
+        cursor: page2.cursor,
+      });
+      expect(page3).toEqual({ keys: ["page/05.txt"] });
+      expect(page3.cursor).toBeUndefined();
+
+      await expect(storage.list("page/", { limit: 0 })).rejects.toThrow(
+        /Invalid list limit/i,
+      );
+      await expect(storage.list("page/", { limit: -2 })).rejects.toThrow(
+        /Invalid list limit/i,
+      );
+    });
   });
 
   describe("Browser storage", () => {
@@ -222,6 +350,40 @@ describe("@dex/adapter-storage", () => {
 
       const sessionOnly = createBrowserStorage({ area: "session" });
       expect(() => sessionOnly.has("x")).toThrow(/sessionStorage is not available/i);
+    });
+
+    test("deletes entry when ttlMs <= 0 and guards unprefixed clear()", () => {
+      const backing = new MemoryStorage();
+      const prefixed = createBrowserStorage({ prefix: "ttl:", storage: backing });
+
+      prefixed.set("zero", "initial");
+      expect(prefixed.has("zero")).toBe(true);
+      prefixed.set("zero", "updated", { ttlMs: 0 });
+      expect(prefixed.has("zero")).toBe(false);
+      expect(prefixed.get("zero")).toBeNull();
+
+      prefixed.set("negative", "initial");
+      prefixed.set("negative", "updated", { ttlMs: -50 });
+      expect(prefixed.has("negative")).toBe(false);
+      expect(prefixed.get("negative")).toBeNull();
+
+      backing.setItem("unrelated:key", JSON.stringify({ v: "keep" }));
+      const unprefixed = createBrowserStorage({ storage: backing });
+      expect(() => unprefixed.clear()).toThrow(
+        /Refusing to clear unprefixed browser storage/i,
+      );
+      expect(backing.getItem("unrelated:key")).not.toBeNull();
+
+      unprefixed.clear({ force: true });
+      expect(backing.length).toBe(0);
+
+      backing.setItem("another:key", JSON.stringify({ v: "gone" }));
+      const allowed = createBrowserStorage({
+        storage: backing,
+        allowUnprefixedClear: true,
+      });
+      allowed.clear();
+      expect(backing.length).toBe(0);
     });
   });
 

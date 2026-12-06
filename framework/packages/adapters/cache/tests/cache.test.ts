@@ -22,7 +22,9 @@ function parseRespCommand(buf: string): { args: string[]; rest: string } | null 
   return { args, rest: buf.slice(pos) };
 }
 
-function startMockRespServer() {
+function startMockRespServer(opts?: {
+  onHello?: (respond: () => void) => void;
+}) {
   const store = new Map<string, string>();
   const recordedCommands: string[][] = [];
   let connections = 0;
@@ -46,7 +48,13 @@ function startMockRespServer() {
           const cmd = (args[0] ?? "").toUpperCase();
 
           if (cmd === "HELLO") {
-            socket.write("%0\r\n");
+            if (opts?.onHello) {
+              opts.onHello(() => {
+                socket.write("%0\r\n");
+              });
+            } else {
+              socket.write("%0\r\n");
+            }
           } else if (cmd === "PING") {
             socket.write("+PONG\r\n");
           } else if (cmd === "CLIENT" || cmd === "QUIT") {
@@ -332,6 +340,119 @@ describe("@dex/adapter-cache", () => {
       await cache.close?.();
       expect(await cache.get<string>("err")).toBe("ok");
       expect(server.getConnections()).toBe(2);
+    } finally {
+      await cache.close?.();
+      server.stop();
+    }
+  });
+
+  test("distinguishes undefined sentinel from cached null in round-trip", async () => {
+    const server = startMockRespServer();
+    const cache = createCache({
+      url: `redis://127.0.0.1:${server.port}`,
+      prefix: "sentinel:",
+    });
+
+    try {
+      await cache.set("undef-val", undefined, 60);
+      await cache.set("null-val", null, 60);
+
+      expect(await cache.has("undef-val")).toBe(true);
+      expect(await cache.has("null-val")).toBe(true);
+      expect(await cache.get("undef-val")).toBeNull();
+      expect(await cache.get("null-val")).toBeNull();
+      expect(server.store.get("sentinel:undef-val")).toBe("\x00__dex_undefined__");
+      expect(server.store.get("sentinel:null-val")).toBe("null");
+
+      let undefFallbackRuns = 0;
+      const remUndef = await cache.remember<string | undefined>(
+        "undef-val",
+        60,
+        () => {
+          undefFallbackRuns++;
+          return "should-not-compute";
+        },
+      );
+      expect(remUndef).toBeUndefined();
+      expect(undefFallbackRuns).toBe(0);
+
+      let nullFallbackRuns = 0;
+      const remNull = await cache.remember<string | null>(
+        "null-val",
+        60,
+        () => {
+          nullFallbackRuns++;
+          return "should-not-compute";
+        },
+      );
+      expect(remNull).toBeNull();
+      expect(nullFallbackRuns).toBe(0);
+
+      // remember() computing undefined caches sentinel and returns undefined on hit
+      let remUndefRuns = 0;
+      const firstUndef = await cache.remember<string | undefined>(
+        "computed-undef",
+        60,
+        () => {
+          remUndefRuns++;
+          return undefined;
+        },
+      );
+      const secondUndef = await cache.remember<string | undefined>(
+        "computed-undef",
+        60,
+        () => {
+          remUndefRuns++;
+          return "later";
+        },
+      );
+      expect(firstUndef).toBeUndefined();
+      expect(secondUndef).toBeUndefined();
+      expect(remUndefRuns).toBe(1);
+    } finally {
+      await cache.close?.();
+      server.stop();
+    }
+  });
+
+  test("handles close() racing with in-flight getClient() connection safely", async () => {
+    let holdFirstHello = true;
+    let releaseFirstHello: (() => void) | null = null;
+    let resolveHelloSeen: (() => void) | null = null;
+    const helloSeen = new Promise<void>((resolve) => {
+      resolveHelloSeen = resolve;
+    });
+
+    const server = startMockRespServer({
+      onHello(respond) {
+        if (holdFirstHello) {
+          holdFirstHello = false;
+          releaseFirstHello = respond;
+          resolveHelloSeen?.();
+          return;
+        }
+        respond();
+      },
+    });
+
+    const cache = createCache({
+      url: `redis://127.0.0.1:${server.port}`,
+      prefix: "race:",
+    });
+
+    try {
+      const pendingGet = cache.get("race-key");
+      await helloSeen;
+
+      const pendingClose = cache.close?.();
+      releaseFirstHello!();
+
+      await pendingClose;
+      await expect(pendingGet).rejects.toThrow(/Redis cache connection was closed/i);
+
+      // Subsequent operations reconnect cleanly on a fresh client
+      await cache.set("after-race", "recovered", 60);
+      expect(await cache.get<string>("after-race")).toBe("recovered");
     } finally {
       await cache.close?.();
       server.stop();

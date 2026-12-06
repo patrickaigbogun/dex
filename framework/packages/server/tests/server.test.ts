@@ -808,21 +808,33 @@ describe('security and routing hardening regressions', () => {
 		const tmpDir = path.join(os.tmpdir(), `dex-symlink-sec-${Date.now()}`)
 		const assetsDir = path.join(tmpDir, 'assets')
 		const ssgDir = path.join(tmpDir, 'ssg')
+		const outsideDir = path.join(tmpDir, 'outside-dir')
 		const outsideFile = path.join(tmpDir, 'secret.txt')
 		const outsideHtml = path.join(tmpDir, 'secret.html')
 		mkdirSync(assetsDir, { recursive: true })
 		mkdirSync(path.join(ssgDir, 'about'), { recursive: true })
+		mkdirSync(outsideDir, { recursive: true })
 		writeFileSync(outsideFile, 'TOP_SECRET_FILE')
 		writeFileSync(outsideHtml, '<html><body>SECRET_HTML</body></html>')
+		writeFileSync(path.join(outsideDir, 'nested.js'), 'SECRET_DIR_FILE')
+		writeFileSync(path.join(outsideDir, 'index.html'), '<html><body>SECRET_DIR_HTML</body></html>')
 		writeFileSync(path.join(tmpDir, 'index.html'), '<html><body>SPA</body></html>')
 		symlinkSync(outsideFile, path.join(assetsDir, 'leak.txt'))
+		symlinkSync(outsideDir, path.join(assetsDir, 'dir-escape'))
 		symlinkSync(outsideHtml, path.join(ssgDir, 'about', 'index.html'))
+		symlinkSync(outsideDir, path.join(ssgDir, 'dir-escape'))
 
 		try {
 			const assetsApp = new Elysia().use(dexAssetsRoute({ assetsDir }))
 			const assetRes = await assetsApp.handle(new Request('http://localhost/assets/leak.txt'))
 			expect(assetRes.status).toBe(403)
 			expect(await assetRes.text()).not.toContain('TOP_SECRET_FILE')
+
+			const assetDirRes = await assetsApp.handle(
+				new Request('http://localhost/assets/dir-escape/nested.js')
+			)
+			expect(assetDirRes.status).toBe(403)
+			expect(await assetDirRes.text()).not.toContain('SECRET_DIR_FILE')
 
 			const spaApp = new Elysia().use(
 				dexSpaFallback({
@@ -835,6 +847,12 @@ describe('security and routing hardening regressions', () => {
 			)
 			expect(ssgRes.status).toBe(400)
 			expect(await ssgRes.text()).not.toContain('SECRET_HTML')
+
+			const ssgDirRes = await spaApp.handle(
+				new Request('http://localhost/dir-escape', { headers: { accept: 'text/html' } })
+			)
+			expect(ssgDirRes.status).toBe(400)
+			expect(await ssgDirRes.text()).not.toContain('SECRET_DIR_HTML')
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}

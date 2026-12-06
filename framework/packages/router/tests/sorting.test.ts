@@ -94,4 +94,27 @@ describe('Route precedence comparison and sorting', () => {
 		expect(paths.indexOf('/posts/[slug]')).toBeLessThan(paths.indexOf('/posts/[...all]'))
 		expect(paths.indexOf('/posts/[...all]')).toBeLessThan(paths.indexOf('/[...catchAll]'))
 	})
+
+	it('places fixed-length /users/[id] before catch-all sibling /users/[id]/[...rest]', () => {
+		const routes = [
+			{
+				path: '/users/[id]/[...rest]',
+				segments: [
+					{ kind: 'static' as const, value: 'users' },
+					{ kind: 'param' as const, name: 'id' },
+					{ kind: 'catchAll' as const, name: 'rest' },
+				],
+			},
+			{
+				path: '/users/[id]',
+				segments: [
+					{ kind: 'static' as const, value: 'users' },
+					{ kind: 'param' as const, name: 'id' },
+				],
+			},
+		]
+
+		const sorted = sortRoutesByPrecedence([...routes])
+		expect(sorted.map((r) => r.path)).toEqual(['/users/[id]', '/users/[id]/[...rest]'])
+	})
 })

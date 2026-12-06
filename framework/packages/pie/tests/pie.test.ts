@@ -146,6 +146,7 @@ describe('Pie Route Tree Proxy & Client', () => {
 
 		const api = createPie<MockApi>({
 			baseUrl: 'https://api.concord.chat',
+			allowedOrigins: ['https://voice.concord.chat'],
 			fetch: mockFetch,
 		})
 
@@ -277,6 +278,7 @@ describe('Pie Route Tree Proxy & Client', () => {
 
 		const api = createPie<MockApi>({
 			baseUrl: 'https://api.concord.chat',
+			allowCrossOriginBaseUrl: true,
 			headers: { Authorization: 'Bearer secret-token' },
 			fetch: mockFetch,
 		})
@@ -291,13 +293,13 @@ describe('Pie Route Tree Proxy & Client', () => {
 
 		for (const evilBaseUrl of ['\\\\evil.com', '/\\evil.com', '\\/evil.com', '\x00//evil.com']) {
 			capturedHeaders = undefined
-			await api.voice.session.get({
-				baseUrl: evilBaseUrl,
-				headers: { 'X-One-Off': '1' },
-			})
-			const seen = capturedHeaders as Headers | undefined
-			expect(seen?.get('authorization')).toBeNull()
-			expect(seen?.get('x-one-off')).toBe('1')
+			await expect(
+				api.voice.session.get({
+					baseUrl: evilBaseUrl,
+					headers: { 'X-One-Off': '1' },
+				})
+			).rejects.toThrow(/Invalid baseUrl/)
+			expect(capturedHeaders).toBeUndefined()
 		}
 	})
 
@@ -475,6 +477,7 @@ describe('Pie Route Tree Proxy & Client', () => {
 			const api = createPie<RealApi>({
 				baseUrl,
 				prefix: '/api',
+				allowCrossOriginBaseUrl: true,
 				retry: { retries: 0 },
 				onRequest: ({ url, init }) => {
 					requestHooks.push({ url, method: init.method })
@@ -531,6 +534,182 @@ describe('Pie Route Tree Proxy & Client', () => {
 		} finally {
 			server.stop(true)
 		}
+	})
+
+	it('rejects unauthorized cross-origin baseUrl overrides by default and enforces allowedOrigins', async () => {
+		let fetchedUrls: string[] = []
+		const mockFetch = async (input: RequestInfo | URL) => {
+			fetchedUrls.push(input.toString())
+			return new Response(JSON.stringify({ ok: true }), {
+				headers: { 'content-type': 'application/json' },
+			})
+		}
+
+		type MockApi = {
+			ping: {
+				get: (opts?: any) => Promise<any>
+			}
+		}
+
+		const defaultApi = createPie<MockApi>({
+			baseUrl: 'https://api.concord.chat',
+			fetch: mockFetch,
+		})
+
+		await expect(defaultApi.ping.get({ baseUrl: 'https://attacker.example.com' })).rejects.toThrow(
+			/Cross-origin baseUrl override is not allowed/
+		)
+		expect(fetchedUrls).toEqual([])
+
+		// Same-origin override is allowed without extra options
+		await defaultApi.ping.get({ baseUrl: 'https://api.concord.chat/v2' })
+		expect(fetchedUrls).toEqual(['https://api.concord.chat/v2/ping'])
+
+		const allowListedApi = createPie<MockApi>({
+			baseUrl: 'https://api.concord.chat',
+			allowedOrigins: ['https://voice.concord.chat'],
+			fetch: mockFetch,
+		})
+
+		await expect(allowListedApi.ping.get({ baseUrl: 'https://other.concord.chat' })).rejects.toThrow(
+			/Cross-origin baseUrl override is not allowed/
+		)
+		await allowListedApi.ping.get({ baseUrl: 'https://voice.concord.chat' })
+		expect(fetchedUrls).toEqual([
+			'https://api.concord.chat/v2/ping',
+			'https://voice.concord.chat/ping',
+		])
+	})
+
+	it('supports relative baseUrl: "/" override cleanly without cross-origin error', async () => {
+		const capturedUrls: string[] = []
+		const mockFetch = async (input: RequestInfo | URL) => {
+			capturedUrls.push(input.toString())
+			return new Response(JSON.stringify({ ok: true }), {
+				headers: { 'content-type': 'application/json' },
+			})
+		}
+
+		type MockApi = {
+			users: {
+				get: (opts?: any) => Promise<any>
+			}
+		}
+
+		const relativeClient = createPie<MockApi>({
+			baseUrl: '/v1',
+			headers: { Authorization: 'Bearer same-origin-token' },
+			fetch: mockFetch,
+		})
+		const res1 = await relativeClient.users.get({ baseUrl: '/' })
+		expect(res1.ok).toBe(true)
+
+		const implicitRelativeClient = createPie<MockApi>({
+			fetch: mockFetch,
+		})
+		const res2 = await implicitRelativeClient.users.get({ baseUrl: '/' })
+		expect(res2.ok).toBe(true)
+
+		expect(capturedUrls).toEqual(['/users', '/users'])
+	})
+
+	it('throws on empty or whitespace dynamic path segments and never sends DELETE /users', async () => {
+		let fetchCalled = false
+		const mockFetch = async () => {
+			fetchCalled = true
+			return new Response('should not happen', { status: 200 })
+		}
+
+		type MockApi = {
+			users: (id?: any) => {
+				delete: (opts?: any) => Promise<any>
+			}
+		}
+
+		const api = createPie<MockApi>({
+			baseUrl: 'https://api.concord.chat',
+			fetch: mockFetch,
+		})
+
+		for (const badId of ['', '   ', '\t\n', undefined, null, { id: '' }, { id: '   ' }]) {
+			await expect(api.users(badId).delete()).rejects.toThrow(/dynamic path segment cannot be empty/)
+		}
+		await expect((api.users as any)().delete()).rejects.toThrow(/dynamic path segment cannot be empty/)
+		expect(fetchCalled).toBe(false)
+	})
+
+	it('supports verb+child route collisions such as api.users.get.get() and api.users.get.profile.get()', async () => {
+		const requests: Array<{ method?: string; url: string }> = []
+		const mockFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+			requests.push({ method: init?.method, url: input.toString() })
+			return new Response(JSON.stringify({ url: input.toString() }), {
+				headers: { 'content-type': 'application/json' },
+			})
+		}
+
+		type CollidingApi = {
+			users: {
+				get: ((opts?: any) => Promise<any>) & {
+					get: (opts?: any) => Promise<any>
+					profile: {
+						get: (opts?: any) => Promise<any>
+					}
+				}
+			}
+		}
+
+		const api = createPie<CollidingApi>({
+			baseUrl: 'https://api.concord.chat',
+			fetch: mockFetch,
+		})
+
+		await api.users.get()
+		await api.users.get.get()
+		await api.users.get.profile.get()
+
+		expect(requests).toEqual([
+			{ method: 'GET', url: 'https://api.concord.chat/users' },
+			{ method: 'GET', url: 'https://api.concord.chat/users/get' },
+			{ method: 'GET', url: 'https://api.concord.chat/users/get/profile' },
+		])
+	})
+
+	it('aborts retry backoff sleep immediately when AbortSignal fires', async () => {
+		let attempts = 0
+		const controller = new AbortController()
+		const mockFetch = async () => {
+			attempts++
+			setTimeout(() => controller.abort('user cancelled'), 20)
+			return new Response('Server Error', { status: 500 })
+		}
+
+		type MockApi = {
+			slowRetry: {
+				get: (opts?: any) => Promise<any>
+			}
+		}
+
+		const api = createPie<MockApi>({
+			baseUrl: 'https://api.concord.chat',
+			fetch: mockFetch,
+			retry: {
+				retries: 3,
+				minDelayMs: 5000,
+				maxDelayMs: 5000,
+				jitter: 0,
+			},
+		})
+
+		const started = Date.now()
+		const res = await api.slowRetry.get({ signal: controller.signal })
+		const elapsed = Date.now() - started
+
+		expect(attempts).toBe(1)
+		expect(elapsed).toBeLessThan(1000)
+		expect(res.ok).toBe(false)
+		expect(res.status).toBe(0)
+		expect(res.data).toBeNull()
+		expect((res.error as Error).name).toBe('AbortError')
 	})
 })
 
@@ -801,6 +980,130 @@ paths:
 			expect(generatedCode).toContain('(_item_id: string | number | { "item-id": string | number }):')
 			expect(generatedCode).toContain('"filter-by"?: string')
 			expect(generatedCode).toContain('Promise<PieResponse<_Bad_Schema__alert_1_, unknown>>')
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('handles allOf, nullable, verb+child collisions, and __proto__ safety in OpenAPI codegen', async () => {
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'dex-pie-allof-proto-'))
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(tmpDir, 'node_modules'))
+		const outPath = path.join(tmpDir, 'generated.ts')
+
+		const specWithProto = JSON.parse(`{
+			"openapi": "3.0.3",
+			"info": { "title": "Composition & Safety API", "version": "1.0.0" },
+			"components": {
+				"schemas": {
+					"BaseEntity": {
+						"type": "object",
+						"required": ["id"],
+						"properties": {
+							"id": { "type": "string" }
+						}
+					},
+					"ExtendedUser": {
+						"allOf": [
+							{ "$ref": "#/components/schemas/BaseEntity" },
+							{
+								"type": "object",
+								"properties": {
+									"nickname": { "type": "string", "nullable": true },
+									"__proto__": { "type": "string" }
+								}
+							}
+						],
+						"nullable": true
+					},
+					"NullableList": {
+						"type": "array",
+						"items": { "$ref": "#/components/schemas/BaseEntity", "nullable": true },
+						"nullable": true
+					}
+				}
+			},
+			"paths": {
+				"/api/users": {
+					"get": {
+						"parameters": [
+							{ "name": "__proto__", "in": "query", "schema": { "type": "string" } },
+							{ "name": "toString", "in": "query", "schema": { "type": "string" } }
+						],
+						"responses": {
+							"200": {
+								"content": {
+									"application/json": {
+										"schema": { "$ref": "#/components/schemas/NullableList" }
+									}
+								}
+							}
+						}
+					}
+				},
+				"/api/users/get": {
+					"get": {
+						"responses": {
+							"200": {
+								"content": {
+									"application/json": {
+										"schema": { "$ref": "#/components/schemas/ExtendedUser" }
+									}
+								}
+							}
+						}
+					}
+				},
+				"/api/users/get/profile": {
+					"get": {
+						"responses": {
+							"200": {
+								"content": {
+									"application/json": {
+										"schema": { "$ref": "#/components/schemas/BaseEntity" }
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}`)
+
+		try {
+			await generateApi({
+				spec: specWithProto,
+				outTs: outPath,
+				prefix: '/api',
+			})
+
+			expect((Object.prototype as any).polluted).toBeUndefined()
+			const code = readFileSync(outPath, 'utf8')
+
+			expect(code).toContain('export type ExtendedUser = BaseEntity & ({')
+			expect(code).toContain('nickname?: string | null')
+			expect(code).toContain('}) | null')
+			expect(code).toContain('export type NullableList = (BaseEntity | null)[] | null')
+			expect(code).toContain('__proto__?: string')
+			expect(code).toContain('toString?: string')
+			expect(code).toContain('get: ((options?:')
+			expect(code).toContain('profile: {')
+
+			const program = ts.createProgram([outPath], {
+				noEmit: true,
+				skipLibCheck: true,
+				moduleResolution: ts.ModuleResolutionKind.Bundler,
+				target: ts.ScriptTarget.ESNext,
+				module: ts.ModuleKind.ESNext,
+			})
+			const sourceFile = program.getSourceFile(outPath)
+			expect(sourceFile).toBeDefined()
+			const diagnostics = [
+				...program.getSyntacticDiagnostics(sourceFile),
+				...program.getSemanticDiagnostics(sourceFile),
+			]
+			expect(
+				diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
+			).toEqual([])
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}

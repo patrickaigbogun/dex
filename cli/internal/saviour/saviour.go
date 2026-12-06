@@ -212,7 +212,7 @@ func stripFlagPrefix(arg string) string {
 func normalizeVersion(cliVersion string) string {
 	v := strings.TrimPrefix(strings.TrimSpace(cliVersion), "v")
 	if v == "" {
-		return "0.6.9"
+		return "0.6.10"
 	}
 	return v
 }
