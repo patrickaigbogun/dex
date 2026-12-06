@@ -55,8 +55,8 @@ app.use(
 
 ### 1. Method Check and Bypasses
 
-1. **Method check**: Only `GET` requests are served. Any other HTTP method receives `405 Method Not Allowed`.
-2. **Reserved path bypasses**: Requests starting with `/api/`, `/assets/`, or `/__dev/` return `404 Not Found` so unhandled API or asset paths never accidentally serve HTML.
+1. **Method check**: Only `GET` and `HEAD` requests are served. Any other HTTP method receives `405 Method Not Allowed`.
+2. **Reserved path bypasses**: Requests starting with `/api/`, `/assets/`, `/__dev/`, or `/__dex/` return `404 Not Found` so unhandled API, asset, or internal paths never accidentally serve HTML.
 3. **Path traversal check**: Null bytes (`\0`), backslashes (`\`), `.` or `..` segments, and invalid percent-encodings return `400 Bad Path`.
 4. **Last-segment file extension check**: If the final path segment ends with a file extension matching `/\.[a-zA-Z0-9]{1,10}$/` (such as `/favicon.ico`, `/robots.txt`, `/logo.png`, or `/chunk.js`), the server returns `404 Not Found`. Dots in earlier segments or non-extension route names like `/users/jane.doe` are allowed.
 5. **Accept header negotiation**: If an `Accept` header is present and includes neither `text/html` nor `*/*`, `dexSpaFallback` returns `404 Not Found`.
@@ -114,6 +114,7 @@ export interface DexHeadMeta {
 | `GET /api/health` | `404` (bypassed if not matched by earlier API routes) |
 | `GET /assets/client.js` | `404` (bypassed; handled by `dexAssetsRoute`) |
 | `GET /__dev/reload` | `404` (bypassed; handled by `dexDevReloadRouter`) |
+| `GET /__dex/unknown` | `404` (bypassed; unhandled `/__dex/` paths never serve HTML) |
 | `GET /favicon.ico` | `404` (last segment matches a file extension) |
 | `GET /../etc/passwd` or `/%2e%2e%5c` | `400 Bad Path` |
 | `POST /submit` | `405 Method Not Allowed` |

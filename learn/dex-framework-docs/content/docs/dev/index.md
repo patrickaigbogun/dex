@@ -15,7 +15,7 @@ When you are working on a Dex application, several things need to happen at once
 ## Everyday commands
 
 ```bash
-# Start all 4 development watchers
+# Start the development watchers and dev server
 bun run dev
 # or
 dex start
@@ -32,9 +32,10 @@ If you are building custom tooling around Dex, `@dex/dev` exports the underlying
 
 | Export | Purpose |
 |---|---|
-| `dexDev(opts)` | Generates initial routes, resolves public environment defines, and starts 4 concurrent watchers via `spawnGroup`. |
-| `dexBuild(opts)` | Runs the 6-stage production build pipeline (routes, prepare, prerender, CSS, client with hash busting, compiled server). |
+| `dexDev(opts)` | Runs route/layout generation (`watchFsRoutes`) and client building/watching (`dexBuildClient` + `startDevClientWatcher` on `.dex/generated/client-entry.tsx`) in-process, and spawns `styles:watch` and `server:dev` (`@dex/core/server-dev`) via `spawnGroup`. |
+| `dexBuild(opts)` | Runs the 6-stage production build pipeline: in-process route/layout generation to `.dex/generated/*`, directory prep, `ssg` (`build/__ssg/`) and `ppr` (`build/__ppr/`) prerendering, CSS, in-process client bundling on `.dex/generated/client-entry.tsx` with hash busting, and standalone server compilation on `.dex/generated/prod-server-entry.ts`. |
 | `dexPrepareBuild(opts)` | Cleans and creates `build/`, `build/assets/`, and copies `web/public/index.html` to `build/index.html`. |
-| `dexPrerender(opts)` | Prerenders static `ssg` routes with `<RouterContext.Provider>`, `<head>` metadata, and Google Fonts into `build/__ssg/`. |
-| `dexBuildClient(opts)` | Runs `bun build core/bootstrap/web.tsx --splitting --format esm --minify` into `build/assets/`. |
+| `dexPrerender(opts)` | Prerenders static `ssg` routes into `build/__ssg/` and `ppr` shells into `build/__ppr/` with `<RouterContext.Provider>`, `<head>` metadata, and Google Fonts. |
+| `dexBuildClient(opts)` | Bundles `.dex/generated/client-entry.tsx` in-process via `Bun.build` (`splitting: true`, `format: 'esm'`, `minify: true`) into `build/assets/`. |
+| `dexBuildServer(opts)` | Compiles `.dex/generated/prod-server-entry.ts` in-process via `Bun.build({ compile })` into the standalone `build/server` binary. |
 | `spawnGroup(tasks)` | Runs concurrent child processes with color-coded log prefixes and coordinated shutdown on error or signal. |

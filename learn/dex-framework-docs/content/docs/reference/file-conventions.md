@@ -45,13 +45,13 @@ Every `.tsx` file inside `web/pages/` maps to a URL route:
 
 ## Layouts (`web/layouts/`)
 
-Layouts wrap matching pages and preserve state across client navigations:
+Layouts wrap matching pages and preserve state across client navigations. Only `web/layouts/global.tsx` wraps all routes automatically; named layouts in `web/layouts/` are opt-in and apply only when a page exports `layout`:
 
 | File | Scope |
 |------|-------|
-| `web/layouts/global.tsx` | Wraps every page in the application |
-| `web/layouts/blog.tsx` | Wraps routes under `/blog` and `/blog/*` |
-| Page `layout` export | Wraps only that specific page component |
+| `web/layouts/global.tsx` | Automatically wraps every page in the application |
+| `web/layouts/blog.tsx` | Named layout applied when a page exports `layout = 'blog'` (or `() => 'blog'`) |
+| Page `layout` export | Layout name string matching a file in `web/layouts/` |
 
 ## Ignored Files and Folders
 
@@ -69,19 +69,19 @@ web/pages/
 
 ## Reserved UI Files
 
-Place these special files in `web/pages/` to customize fallback states across your app:
+Place these special files in `web/` to customize fallback states across your app:
 
 | File | Purpose |
 |------|---------|
-| `web/pages/_loading.tsx` | Shown while a lazy route or data loader is pending |
-| `web/pages/_error.tsx` | Error boundary fallback when a route fails to load or render |
-| `web/pages/_not-found.tsx` or `web/pages/404.tsx` | Fallback rendered when no route matches the URL |
+| `web/loading.tsx` | Shown while a lazy route or data loader is pending |
+| `web/error.tsx` | Error boundary fallback when a route fails to load or render |
+| `web/not-found.tsx` | Fallback rendered when no route matches the URL |
 
 ## Export Rules
 
 ### Page Exports
 
-A page module requires a `default` React component and may optionally export `metadata`, `loader`, and `layout`:
+A page module requires a `default` React component and may optionally export `metadata`, `loader`, and `layout` (a layout name string matching `web/layouts/<name>.tsx`, or a function returning that string):
 
 ```tsx
 import type { LoaderContext, Metadata } from '@dex/router'
@@ -98,9 +98,7 @@ export async function loader({ params, query }: LoaderContext) {
   return { id: params.id ?? 'default', filter: query.get('filter') }
 }
 
-export function layout({ children }: { children: React.ReactNode }) {
-  return <section className="page-shell">{children}</section>
-}
+export const layout = 'blog' // or () => 'blog', matching web/layouts/blog.tsx
 
 export default function Page() {
   const data = useLoaderData<{ id: string; filter: string | null }>()
@@ -120,5 +118,5 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
 ## See Also
 
-- [File-Based Routing](../core-concepts/file-based-routing): Route patterns and co-location
-- [Pages and Layouts](../core-concepts/pages-and-layouts): Loaders, metadata, and layout composition
+- [Routing Rules](../router/routing-rules): Route patterns and co-location
+- [Layouts](../router/layouts): Layout composition and wrapping

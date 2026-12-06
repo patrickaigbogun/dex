@@ -10,7 +10,7 @@ description: "Automatically refresh the browser during development when built cl
 ## How It Works
 
 1. The browser opens an `EventSource('/__dev/reload')` connection included in `web/public/index.html`.
-2. `dexDevReloadRouter` monitors `watchDirs` for `.js` and `.css` changes and checks `watchFiles` using file watchers alongside an mtime polling interval.
+2. `dexDevReloadRouter` monitors `watchDirs` for `.js` and `.css` changes and watches `watchFiles` directly using native file watching (`fs.watch`).
 3. When an asset changes (debounced by `100ms`), the server sends an SSE `reload` event (`event: reload\ndata: now\n\n`).
 4. The browser receives the `reload` event and calls `location.reload()`.
 
@@ -25,7 +25,6 @@ app.use(
   dexDevReloadRouter({
     watchDirs: ['web/public/assets'],
     watchFiles: ['web/public/assets/client.js', 'web/public/assets/styles.css'],
-    pollIntervalMs: 250,
   })
 )
 ```
@@ -34,20 +33,20 @@ app.use(
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `watchFiles` | `string[]` | `['web/public/assets/client.js', 'web/public/assets/styles.css']` | Files monitored for mtime changes. |
-| `watchDirs` | `string[]` | `['web/public/assets']` | Directories watched for `.js` and `.css` updates. |
-| `pollIntervalMs` | `number` | `250` | Interval in milliseconds for stat-based mtime polling on `watchFiles`. |
+| `watchFiles` | `string[]` | `['web/public/assets/client.js', 'web/public/assets/styles.css']` | Files watched with `fs.watch` for changes. |
+| `watchDirs` | `string[]` | `['web/public/assets']` | Directories watched with `fs.watch` for `.js` and `.css` updates. |
 
-## Resolution Precedence
+## Configuration Resolution
 
-`dexDevReloadRouter` resolves its watch targets in this order:
+`dexDevReloadRouter` itself does not read project configuration files directly:
 
-1. Explicit options passed to `dexDevReloadRouter({ watchFiles, watchDirs, pollIntervalMs })`.
-2. `watchFiles` / `devWatchFiles` and `watchDirs` / `devWatchDirs` in `dex.config.*`.
-3. Built-in defaults (`web/public/assets`, `web/public/assets/client.js`, and `web/public/assets/styles.css`).
+1. If you pass `watchFiles` or `watchDirs` to `dexDevReloadRouter({ watchFiles, watchDirs })`, those resolved paths are watched.
+2. Otherwise, it falls back to the built-in defaults (`web/public/assets`, `web/public/assets/client.js`, and `web/public/assets/styles.css`).
+
+When running `dex start`, `createDevServer` (`@dex/core/server-dev`) loads your project configuration from `config/core/` (`server.watchFiles` / `watchFiles` and `server.watchDirs` / `watchDirs`) and passes those resolved paths into `dexDevReloadRouter({ watchFiles, watchDirs })`.
 
 ## See Also
 
 - [Watch Process](../dev/watch-process): File watching and the development pipeline.
 - [Dev Reload (`@dex/dev`)](../dev/dev-reload): Client `EventSource` snippet.
-- [Dev vs Production](../core-concepts/dev-vs-prod): How development and production modes differ.
+- [Production Build](../deployment/production-build): Compiling and running the production build.

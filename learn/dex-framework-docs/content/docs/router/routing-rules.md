@@ -105,7 +105,7 @@ This guarantees that a static page like `/posts/new` always wins before a dynami
 
 ## Generated Output
 
-When you run `dex-router generate` or `bun run build`, Dex writes the route table to `core/router/.generated/routes.ts` and `core/router/.generated/manifest.json`:
+When you run `dex-router generate` or `bun run build`, Dex writes the route table to `.dex/generated/routes.ts` and `.dex/generated/manifest.json` (along with `.dex/generated/layouts.ts` for layouts):
 
 ```ts
 import type { Route } from '@dex/router'
@@ -136,7 +136,7 @@ Leave generated files unedited, as `dex-router generate` and `dex-router watch` 
 
 ## Subdomain Prefix Mapping
 
-When you configure `subdomains` in `dex.config.ts` and pass them to `<FileRouter subdomains={...} />`, a subtree such as `web/pages/blog/` can be served directly on `blog.example.com/*` while keeping standard file-based routing intact. See [Client Navigation](./client-navigation#subdomain-routing) for how links and paths behave on a subdomain.
+When you configure `subdomains` in `config/core/router.ts` (or `config/core/index.ts`) and pass them to `<FileRouter subdomains={...} />`, a subtree such as `web/pages/blog/` can be served directly on `blog.example.com/*` while keeping standard file-based routing intact. See [Client Navigation](./client-navigation#subdomain-routing) for how links and paths behave on a subdomain.
 
 ## See Also
 

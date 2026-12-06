@@ -169,7 +169,7 @@ dex build
 
 ### `dex deploy <target>`
 
-Prepare deployment artifacts for `vercel`, `netlify`, `cloudflare`, `railway`, `render`, or `docker`.
+Deploy or prepare deployment artifacts for `vercel`, `netlify`, `cloudflare`, `railway`, `render`, or `docker`. For `vercel`, `dex deploy` builds the `.vercel/output` bundle and executes the Vercel CLI directly (unless `--dry-run` is set). For `netlify`, `cloudflare`, `railway`, `render`, and `docker`, it generates the required deployment configuration files and prints the provider deploy command (`--prod` passes production flags to `vercel` and switches the `netlify` command hint to production).
 
 ```bash
 dex deploy <target> [options]
@@ -178,7 +178,7 @@ dex deploy <target> [options]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--dry-run` | `false` | Prepare deployment artifacts without invoking the provider CLI |
-| `--prod` | `false` | Deploy to production (passed through to the provider CLI) |
+| `--prod` | `false` | Use production mode (passed to `vercel`, and switches the `netlify` command hint to production) |
 
 ### `dex saviour`
 
@@ -216,9 +216,9 @@ bunx dex-router watch [options]
 |------|---------|-------------|
 | `--pagesDir <path>` | `web/pages` | Directory containing route page components |
 | `--layoutsDir <path>` | `web/layouts` | Directory containing layout modules |
-| `--outRoutesTs <path>` | `core/router/.generated/routes.ts` | Output path for the generated TypeScript routes file |
-| `--outRoutesJson <path>` | `core/router/.generated/manifest.json` | Output path for the generated JSON route manifest |
-| `--outLayoutsTs <path>` | `core/router/.generated/layouts.ts` | Output path for the generated TypeScript layouts map |
+| `--outRoutesTs <path>` | `.dex/generated/routes.ts` | Output path for the generated TypeScript routes file |
+| `--outRoutesJson <path>` | `.dex/generated/manifest.json` | Output path for the generated JSON route manifest |
+| `--outLayoutsTs <path>` | `.dex/generated/layouts.ts` | Output path for the generated TypeScript layouts map |
 
 ## Environment Variables
 

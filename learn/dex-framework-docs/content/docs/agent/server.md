@@ -22,7 +22,7 @@ description: "Agent reference for @dex/server helpers, rendering fallback, secur
 - `dexSpaFallback`: Serves pre-rendered SSG HTML, handles SSR, ISR, and PPR routes, answers `/__dex/data` loader calls, applies subdomain prefixes, enforces `allowedHosts` and `trustProxy`, and injects Google Fonts and `<head>` metadata.
 - `dexDevReloadRouter`: Streams file change reload events to the browser during development.
 - `dexPrettyLogger` and `dexLoggerPlugin`: Log HTTP requests with request IDs, durations, and optional rotation to `logs/dex.log`.
-- `dexCsrf` and `dexCompression`: Default CSRF validation and Zstd or Gzip response compression.
+- `dexCsrf` and `dexCompression`: Opt-in double-submit cookie and header CSRF validation (enabled via `server.csrf`) and Zstd or Gzip response compression.
 
 ## Notes for Agents
 

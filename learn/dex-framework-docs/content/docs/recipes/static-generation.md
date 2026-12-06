@@ -26,20 +26,20 @@ export default defineBuildConfig({
 
 ### Per-Page Override
 
-If your app defaults to another strategy, you can opt individual pages into `ssg` by exporting `metadata` from the page file. You can also include title, description, and Open Graph tags right alongside it:
+If your app defaults to another strategy, you can opt individual static pages into `ssg` by exporting `metadata` from the page file. Note that `ssg` prerendering applies to static routes; dynamic routes should use `ssr` or `isr`. You can also include title, description, and Open Graph tags right alongside it:
 
 ```tsx
-// web/pages/blog/[slug].tsx
+// web/pages/about.tsx
 import type { Metadata } from '@dex/router'
 
 export const metadata: Metadata = {
   renderStrategy: 'ssg',
-  title: 'Blog Post',
-  description: 'A pre-rendered blog post',
+  title: 'About',
+  description: 'A pre-rendered static page',
   ogImage: 'https://example.com/og.png',
 }
 
-export default function BlogPost() {
+export default function AboutPage() {
   return <article>Pre-rendered content</article>
 }
 ```
@@ -54,6 +54,6 @@ When you run `dex build`, Dex finds every route configured with `renderStrategy:
 
 ## See Also
 
-- [Build Process](../core-concepts/build-process): Everything `dex build` produces in `build/`.
+- [Production Build](../deployment/production-build): Everything `dex build` produces in `build/`.
 - [Production Build](../deployment/production-build): Running and deploying the compiled output.
 - [Recipes Index](./index): Browse the rest of the recipes.

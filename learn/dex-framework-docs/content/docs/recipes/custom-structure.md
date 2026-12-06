@@ -73,6 +73,6 @@ await generateFsRoutes({
 
 ## See Also
 
-- [Configuration](../core-concepts/configuration): How `config/core/` organizes project settings.
+- [Config Schema](../reference/config-schema): How `config/core/` organizes project settings.
 - [CLI Flags](../reference/cli-flags): All `dex-router` flags and precedence rules.
 - [Recipes Index](./index): Browse the rest of the recipes.

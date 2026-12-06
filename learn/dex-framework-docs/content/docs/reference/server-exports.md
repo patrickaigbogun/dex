@@ -52,7 +52,7 @@ app.use(
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `indexHtmlPath` | `string` | Required | Path to the base `index.html` file |
-| `ssgDir` | `string` | `'build/__ssg'` | Directory containing pre-rendered SSG HTML files |
+| `ssgDir` | `string` | `undefined` | Optional directory containing pre-rendered SSG HTML files |
 | `subdomains` | `Record<string, string>` | `{}` | Map of subdomain names to internal route prefixes |
 | `trustProxy` | `boolean` | `false` | Trust `X-Forwarded-*` headers when resolving hostnames |
 | `allowedHosts` | `string[]` | `[]` | Allowed incoming host headers |
@@ -97,7 +97,7 @@ app.use(
 
 ### `dexCsrf(opts?: DexCsrfOptions)`
 
-Enables origin and token CSRF protection with optional `secret`, `cookieName`, `headerName`, and `ignorePaths` overrides.
+Enables double-submit cookie and header CSRF token verification backed by `Bun.CSRF`, with optional `secret`, `cookieName`, `headerName`, and `ignorePaths` overrides. Safe HTTP methods issue or refresh the CSRF cookie, and mutating methods require a matching token in the request header.
 
 ### `dexCompression(opts?: DexCompressionOptions)`
 

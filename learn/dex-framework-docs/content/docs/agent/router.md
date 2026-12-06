@@ -17,10 +17,10 @@ description: "Agent reference for Dex file-based routing, generated manifests, l
 ## What the Router Expects
 
 - Page components live in `web/pages/` and export `default`.
-- Optional page exports: `metadata` (including `renderStrategy`, `title`, `description`, `ogImage`), `loader` (server-only data function), and `layout` (per-page wrapper).
-- Layouts live in `web/layouts/` (`global.tsx` wraps all pages; named files like `blog.tsx` wrap matching subtrees).
+- Optional page exports: `metadata` (including `renderStrategy`, `title`, `description`, `ogImage`), `loader` (server-only data function), and `layout` (a layout name string matching `web/layouts/<name>.tsx`, e.g. `export const layout = 'blog'`, or a function returning that string).
+- Layouts live in `web/layouts/` (`web/layouts/global.tsx` wraps all routes automatically; named layouts such as `web/layouts/blog.tsx` are opt-in and apply only when a page exports `layout = 'blog'`).
 - Files and folders starting with `_` are ignored by route generation.
-- Reserved fallback UI files live at `web/pages/_loading.tsx`, `web/pages/_error.tsx`, and `web/pages/_not-found.tsx` (or `404.tsx`).
+- Reserved fallback UI files live at `web/loading.tsx`, `web/error.tsx`, and `web/not-found.tsx`.
 
 ## Client Exports (`@dex/router/client`)
 

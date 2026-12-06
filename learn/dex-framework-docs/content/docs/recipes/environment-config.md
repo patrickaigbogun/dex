@@ -65,5 +65,5 @@ const defines = getPublicEnvDefines()
 
 ## See Also
 
-- [Configuration](../core-concepts/configuration): Configuring your app in `config/core/`.
-- [Dev vs Production](../core-concepts/dev-vs-prod): Differences between `dex start` and `dex start -p`.
+- [Config Schema](../reference/config-schema): Configuring your app in `config/core/`.
+- [Watch Process](../dev/watch-process): How `dexDev` and `dexBuild` handle development and production builds.

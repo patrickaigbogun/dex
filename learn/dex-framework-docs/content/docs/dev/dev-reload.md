@@ -9,11 +9,11 @@ When you save a component or edit a stylesheet, you should not have to switch wi
 
 ## How it works
 
-When `client:watch` or `styles:watch` writes updated bundles into `web/public/assets`, `dexDevReloadRouter()` from `@dex/server` picks up the file or directory change and pushes a `reload` event over Server-Sent Events (SSE) at `/__dev/reload`.
+When the in-process client watcher (`dexBuildClient` + `startDevClientWatcher`) or `styles:watch` writes updated bundles into `web/public/assets`, `dexDevReloadRouter()` from `@dex/server` picks up the file or directory change via native `fs.watch` and pushes a `reload` event over Server-Sent Events (SSE) at `/__dev/reload`.
 
 ## Configuration
 
-You can pass explicit watch paths and polling intervals when mounting `dexDevReloadRouter`:
+You can pass explicit watch paths when mounting `dexDevReloadRouter`:
 
 ```ts
 import { dexDevReloadRouter } from '@dex/server'
@@ -22,18 +22,18 @@ app.use(
   dexDevReloadRouter({
     watchDirs: ['web/public/assets'],
     watchFiles: ['web/public/assets/client.js', 'web/public/assets/styles.css'],
-    pollIntervalMs: 250,
   })
 )
 ```
 
 ## Configuration resolution
 
-`dexDevReloadRouter` resolves its settings in this order:
+`dexDevReloadRouter` itself does not read project configuration files directly:
 
-1. Explicit options passed to `dexDevReloadRouter({ watchFiles, watchDirs, pollIntervalMs })`
-2. Values from `dex.config.*` (`watchFiles` / `devWatchFiles`, `watchDirs` / `devWatchDirs`)
-3. Built-in defaults (`web/public/assets`, `web/public/assets/client.js`, `web/public/assets/styles.css`)
+1. Explicit `watchFiles` and `watchDirs` passed to `dexDevReloadRouter({ watchFiles, watchDirs })` are watched directly via `fs.watch`.
+2. If omitted, `dexDevReloadRouter` falls back to its built-in defaults (`web/public/assets`, `web/public/assets/client.js`, `web/public/assets/styles.css`).
+
+When running `dex start`, `createDevServer` (`@dex/core/server-dev`) reads your configuration from `config/core/` (`server.watchFiles` / `watchFiles` and `server.watchDirs` / `watchDirs`) and passes the resolved paths into `dexDevReloadRouter({ watchFiles, watchDirs })`.
 
 ## Browser listener
 
@@ -64,4 +64,4 @@ In production (`NODE_ENV === 'production'`), `/__dev/reload` returns `404` immed
 
 - [Watch Process](./watch-process): File watching and the build pipeline
 - [Server Dev Reload](../server/dev-reload): Server plugin options and behavior
-- [Dev vs Production](../core-concepts/dev-vs-prod): Environment differences
+- [Production Build](../deployment/production-build): Compiling and running the production build

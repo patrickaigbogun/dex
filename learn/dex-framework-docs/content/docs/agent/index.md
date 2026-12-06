@@ -22,7 +22,7 @@ In an application created with Dex, start by checking these directories:
 When working inside the Dex framework source repository itself:
 
 - Framework packages: `framework/packages/*`
-- Starter template: `templates/starter/`
+- Templates: `templates/` (`spa`, `ssg`, `fullstack-typed-api`, `with-auth`, `with-database`, `with-validation`, `docker`)
 - Go CLI source: `cli/`
 - Narrative guides: [`../cli/`](../cli/), [`../router/`](../router/), [`../server/`](../server/), [`../dev/`](../dev/), [`../pie/`](../pie/)
 
@@ -68,4 +68,4 @@ dex saviour router
 - [Server Reference](./server): Server middleware, rendering fallback, and logging
 - [Dev Reference](./dev): Watchers, build stages, and `spawnGroup`
 - [Pie Reference](./pie): Typed API client and OpenAPI generation
-- [Built for Agents](../core-concepts/built-for-agents): Design principles behind Dex's agent workflow
+- [Built for Agents](../foreword/built-for-agents): Design principles behind Dex's agent workflow

@@ -82,5 +82,5 @@ Because `dexBuild` stamps 8-character SHA-256 content hashes (`?v=<hash>`) onto 
 ## See Also
 
 - [Server Exports](../reference/server-exports): Server helpers API reference.
-- [Build Process](../core-concepts/build-process): What `dex build` produces.
+- [Production Build](../deployment/production-build): What `dex build` produces.
 - [Production Server](./production): Running the compiled server.

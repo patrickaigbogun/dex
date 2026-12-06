@@ -81,7 +81,7 @@ export default defineConfig({
 If you prefer a single file at the project root, flat keys are supported with the exact same options.
 
 ```ts
-import type { DexConfig } from '@dex/router'
+import type { DexCoreConfig } from '@dex/core'
 
 export default {
   mode: 'spa',
@@ -104,14 +104,14 @@ export default {
   apiPrefix: '/api',
   watchFiles: [],
   watchDirs: [],
-} satisfies DexConfig
+} satisfies DexCoreConfig
 ```
 
 ## Build Options (`DexBuildConfig`)
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `mode` | `'spa' \| 'mpa'` | `'spa'` | Application routing mode |
+| `mode` | `'spa'` | `'spa'` | Application routing mode (only `'spa'` is accepted by scaffolding) |
 | `renderStrategy` | `'spa' \| 'ssg' \| 'ssr' \| 'isr' \| 'ppr'` | `'spa'` | Default page rendering strategy |
 | `outDir` | `string` | `'build'` | Output directory for production builds |
 | `target` | `string` | Bun default | Compilation target passed to the bundler |
@@ -139,8 +139,8 @@ export default {
 | `subdomains` | `Record<string, string>` | `{}` | Map of subdomain labels to internal route prefixes |
 | `fonts` | `DexFontsConfig` | `{}` | Google Fonts definitions injected into HTML and CSS |
 | `compression` | `boolean \| { threshold?: number }` | `true` | Response compression with optional byte threshold |
-| `csrf` | `boolean \| { secret?: string; cookieName?: string; headerName?: string; ignorePaths?: string[] }` | `true` | CSRF protection settings |
-| `logging` | `boolean \| DexLoggerConfig` | `true` | Structured logging (`level`, `format`, `file`, `dir`, `maxSizeBytes`, `maxFiles`, `captureConsole`, `logFetch`) |
+| `csrf` | `boolean \| { secret?: string; cookieName?: string; headerName?: string; ignorePaths?: string[] }` | `false` | Opt-in CSRF protection settings (disabled by default) |
+| `logging` | `boolean \| DexLoggerConfig` | `false` | Opt-in structured file and request logging (`level`, `format`, `file`, `dir`, `maxSizeBytes`, `maxFiles`, `captureConsole`, `logFetch`); when disabled, the concise console logger runs |
 | `watchFiles` | `string[]` | `[]` | Extra files watched by dev live reload |
 | `watchDirs` | `string[]` | `[]` | Extra directories watched by dev live reload |
 
@@ -177,4 +177,4 @@ All relative paths in your configuration are resolved against the project root c
 ## See Also
 
 - [CLI Flags](./cli-flags): Command-line overrides
-- [Configuration](../core-concepts/configuration): Full walkthrough of `config/core/`, adapters, and plugins
+- [Foreword](../foreword/): Design overview and how Dex layers configuration, adapters, and runtime code

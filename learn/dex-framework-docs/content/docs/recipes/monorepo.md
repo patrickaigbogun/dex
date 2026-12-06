@@ -83,4 +83,4 @@ export default function Home() {
 ## See Also
 
 - [Custom Structure](./custom-structure): Customize where pages, layouts, and generated files live.
-- [Configuration](../core-concepts/configuration): Full overview of `config/core/`.
+- [Config Schema](../reference/config-schema): Full overview of `config/core/`.

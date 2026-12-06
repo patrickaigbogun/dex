@@ -22,7 +22,7 @@ import {
 const features = [
   {
     name: 'Core',
-    href: '/docs/core-concepts',
+    href: '/docs/foreword',
     icon: DexCoreIcon,
     description:
       'Configuration, lifecycle hooks, and the shared glue that holds a Dex project together.',
@@ -162,7 +162,7 @@ export default async function HomePage() {
                 Read the docs
               </Link>
               <Link
-                href="/docs/getting-started/your-first-app"
+                href="/docs/prologue"
                 className="inline-flex items-center rounded-lg border border-fd-border bg-fd-card px-5 py-2.5 text-sm font-semibold text-fd-foreground transition-colors hover:bg-fd-accent"
               >
                 Start a project

@@ -5,7 +5,7 @@ description: "Complete API reference for @dex/router/client and @dex/router comp
 
 # Router API Reference
 
-This page lists the components, hooks, types, and route utilities exported by `@dex/router/client` and `@dex/router` in v0.3.0.
+This page lists the components, hooks, types, and route utilities exported by `@dex/router/client` and `@dex/router`.
 
 ## Client API (`@dex/router/client`)
 
@@ -39,8 +39,8 @@ Root router component that resolves matching pages, metadata, layouts, subdomain
 
 ```tsx
 import { FileRouter } from '@dex/router/client'
-import { routes } from '@core/router/.generated/routes'
-import { layouts } from '@core/router/.generated/layouts'
+import { routes } from '../../.dex/generated/routes'
+import { layouts } from '../../.dex/generated/layouts'
 import GlobalLayout from '../../web/layouts/global'
 
 <FileRouter
@@ -50,6 +50,7 @@ import GlobalLayout from '../../web/layouts/global'
   subdomains={{ blog: '/blog' }}
   notFound={<div>Page Not Found</div>}
   loading={<div>Loading...</div>}
+  loadingDelayMs={150}
   error={({ error }) => <div>Load error: {String(error)}</div>}
   errorBoundary={({ error, reset }) => (
     <div>
@@ -65,11 +66,59 @@ import GlobalLayout from '../../web/layouts/global'
 - `routes: Route[]`: Generated route records.
 - `layouts?: Record<string, () => Promise<LayoutModule>>`: Generated lazy layout map.
 - `GlobalLayout?: React.ComponentType<{ children: React.ReactNode }>`: Outer application shell component.
-- `notFound?: React.ReactNode`: Rendered when no route matches (defaults to `<div>404</div>`).
-- `loading?: React.ReactNode`: Initial mount placeholder before the first route loads (defaults to `<div>Loading...</div>`).
-- `error?: React.ComponentType<{ error: unknown }>`: Rendered when an async page or layout import fails.
+- `notFound?: React.ReactNode`: Rendered when no route matches (defaults to a styled 404 page).
+- `loading?: React.ReactNode`: Initial mount placeholder before the first route loads, wrapped in `DelayedFallback` (`delayMs={150}` by default).
+- `loadingDelayMs?: number`: Milliseconds to wait before rendering the `loading` fallback (defaults to `150`).
+- `error?: React.ComponentType<{ error: unknown; reset?: () => void }>`: Rendered when an async page or layout import fails.
 - `errorBoundary?: React.ComponentType<{ error: unknown; reset: () => void }>`: Custom fallback passed to `<RouterErrorBoundary />` for synchronous render errors.
 - `subdomains?: Record<string, string>`: Map of subdomain labels to internal route prefixes, such as `{ blog: '/blog' }`.
+
+### `<Redirect />`
+
+Declaratively navigates to another route on mount and renders `null`:
+
+```tsx
+import { Redirect } from '@dex/router/client'
+
+<Redirect to="/login" replace />
+```
+
+- `to: string`: Destination path or URL.
+- `replace?: boolean`: Replaces the current browser history entry instead of pushing a new one (defaults to `true`).
+
+### `<DelayedFallback />`
+
+Delays rendering its loading fallback until `delayMs` milliseconds have elapsed so fast route transitions or module loads do not flash a spinner:
+
+```tsx
+import { DelayedFallback } from '@dex/router/client'
+
+<DelayedFallback delayMs={150}>
+  <div>Loading...</div>
+</DelayedFallback>
+```
+
+- `delayMs?: number`: Delay in milliseconds before displaying `children` (defaults to `150`).
+- `children?: React.ReactNode`: Custom fallback UI (defaults to the built-in styled `Loading...` view).
+
+### `<Head />`, `useHead()`, and `applyMetadata()`
+
+Manage document `<title>`, `<meta>`, and `<link rel="canonical">` tags declaratively or imperatively using `Metadata` fields:
+
+```tsx
+import { Head } from '@dex/router/client'
+
+<Head
+  title="Pricing"
+  description="Plans and usage limits"
+  canonical="https://example.com/pricing"
+  twitterCard="summary_large_image"
+/>
+```
+
+- `<Head {...props} />`: Accepts `Metadata` fields plus `canonical?: string` and `children?: React.ReactNode`, rendering React 19 hoisted `<title>`, `<meta>`, and `<link>` elements with URL scheme sanitization.
+- `useHead(meta?: Metadata): void`: Imperatively applies `Metadata` to `document.title` and `<meta>` tags inside an effect, cleaning up created tags and restoring the previous title on unmount.
+- `applyMetadata(meta?: Metadata): void`: Immediately applies `Metadata` to `document.title` and `<meta>` tags in the DOM.
 
 ### `<RouterErrorBoundary />`
 
@@ -107,13 +156,15 @@ const state = createStaticRouterState('/blog/hello?tab=comments', { slug: 'hello
 
 ### Hooks and Helpers
 
-- `useNavigate(): (to: string, options?: NavigateOptions) => void`: Programmatic navigation (`{ replace?: boolean }`).
+- `useNavigate(): (to: string, options?: NavigateOptions) => void`: Programmatic navigation (`{ replace?: boolean; scroll?: boolean }`).
 - `useIsNavigating(): boolean`: `true` while a route transition or async page/layout load is pending.
 - `useRouterState(): RouterState`: Returns `{ pathname, search, hash, params, query, isNavigating, navigate, prefetch, resolveHref }`.
 - `usePrefetch(): (to: string) => Promise<void>`: Preloads a route's page and layout modules into memory.
 - `useParams<T extends Params = Params>(): T`: Dynamic route parameters (`string` for `[param]`, `string[]` for `[...param]`).
 - `useLocation(): { pathname: string; search: string; hash: string }`: Current URL location.
 - `useQuery(): URLSearchParams`: Current query parameters.
+- `useLoaderData<T = any>(): T`: Reads loader data from `LoaderDataContext` (SSR or client navigation fetch) or falls back to hydrated DOM data on initial client mount.
+- `readHydratedLoaderData<T = any>(): T | undefined`: Reads and parses hydrated loader JSON from `<script id="__dex-loader-data" type="application/json">`.
 - `<Outlet<T> context?: T />` and `useOutletContext<T>(): T`: Pass and consume layout context.
 - `<ClientOnly fallback?: React.ReactNode />` and `clientOnly(Component, fallback?)`: Defer browser-only rendering until after client mount.
 
@@ -135,12 +186,13 @@ const state = createStaticRouterState('/blog/hello?tab=comments', { slug: 'hello
 ### `Metadata` and `RenderStrategy`
 
 ```ts
-export type RenderStrategy = 'spa' | 'ssg' | 'ssr' | 'ppr' | 'dynamic'
+export type RenderStrategy = 'spa' | 'ssg' | 'ssr' | 'isr' | 'ppr'
 
 export type Metadata = {
   title?: string
   description?: string
   renderStrategy?: RenderStrategy
+  revalidate?: number
   ogTitle?: string
   ogDescription?: string
   ogImage?: string
@@ -168,20 +220,20 @@ export function apiRoutes() {
 
 ### `generateFsRoutes(options?)` and `generateLayouts(options?)`
 
-Scan `web/pages` and `web/layouts` (ignoring `_`-prefixed entries and symbolic links) and emit typed routes, manifest JSON, and lazy layout maps.
+Scan `web/pages` and `web/layouts` (ignoring `_`-prefixed entries and symbolic links) and emit `.dex/generated/{routes.ts,manifest.json,layouts.ts}` by default.
 
 ```ts
 import { generateFsRoutes, generateLayouts } from '@dex/router'
 
 await generateFsRoutes({
   pagesDir: 'web/pages',
-  outTs: 'core/router/.generated/routes.ts',
-  outJson: 'core/router/.generated/manifest.json',
+  outTs: '.dex/generated/routes.ts',
+  outJson: '.dex/generated/manifest.json',
 })
 
 await generateLayouts({
   layoutsDir: 'web/layouts',
-  outTs: 'core/router/.generated/layouts.ts',
+  outTs: '.dex/generated/layouts.ts',
 })
 ```
 
@@ -195,9 +247,9 @@ import { watchAndGenerate } from '@dex/router'
 await watchAndGenerate({
   pagesDir: 'web/pages',
   layoutsDir: 'web/layouts',
-  outRoutesTs: 'core/router/.generated/routes.ts',
-  outRoutesJson: 'core/router/.generated/manifest.json',
-  outLayoutsTs: 'core/router/.generated/layouts.ts',
+  outRoutesTs: '.dex/generated/routes.ts',
+  outRoutesJson: '.dex/generated/manifest.json',
+  outLayoutsTs: '.dex/generated/layouts.ts',
 })
 ```
 
@@ -209,7 +261,7 @@ await watchAndGenerate({
 - `parseSegment(seg)`: Parses a segment string into a `RouteSegment`.
 - `fileToRoute(relPosixNoExt)`: Converts a relative page file path into `{ path, segments }`.
 - `fileToLayoutName(relPosixNoExt)`: Normalizes a layout file path into a layout identifier.
-- `loadDexConfig(startDir?)` and `DEFAULT_PATHS`: Loads `dex.config.{ts,js,mjs,cjs}` walking up from `startDir` (or `process.cwd()`).
+- `loadDexConfig(startDir?)` and `DEFAULT_PATHS`: Walks up from `startDir` (or `process.cwd()`), checking `config/core/index.{ts,js,mjs,json}` first, then `dex.config.{ts,js,mjs,json,cjs}` and `config/dex.config.{ts,js,mjs,json,cjs}`.
 
 ## See Also
 

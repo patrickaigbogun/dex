@@ -18,12 +18,18 @@ import {
   dexBuildServer,
   dexPrepareBuild,
   dexPrerender,
+  dexPrepareProvider,
+  dexBuildVercel,
   resolveProjectPaths,
   ensureGeneratedClientEntry,
   createStripLoaderPlugin,
   type DexTaskOptions,
   type DexPrerenderOptions,
   type ResolvedProjectPaths,
+  type DeployProvider,
+  type VercelBuildOptions,
+  type VercelConfigRoute,
+  type VercelBuildOutputConfig,
   type Spawned,
 } from '@dex/dev'
 ```
@@ -54,17 +60,25 @@ Bundles the client entry with code splitting, minification, and public environme
 
 Compiles the production server entrypoint and API routes into the standalone `build/server` executable.
 
+### `dexPrepareProvider({ rootDir, provider })`
+
+Prepares deployment artifacts and scaffolds missing provider configuration files (`vercel`, `netlify`, `cloudflare`, `railway`, `render`, or `docker`) along with `.env.example`, returning `{ filesWritten }`.
+
+### `dexBuildVercel(opts: VercelBuildOptions)`
+
+Builds the application into Vercel Build Output API v3 format under `.vercel/output/` (or `opts.outDir`), emitting static assets, route rewrites, and the serverless API function, and returning `{ outputDir, config }`.
+
 ### `spawnGroup(tasks)`
 
 Spawns a group of child tasks concurrently, prefixes stdout and stderr lines with `[name]`, and shuts down the group cleanly if any task exits with an error or receives a termination signal. Set `DEX_DEV_RAW=1` to disable line prefixing when inspecting raw subprocess output.
 
 ### `resolveProjectPaths(rootDir: string)`
 
-Resolves absolute paths for pages, layouts, generated router files, public assets, and build outputs from your project configuration.
+Returns `{ isLegacy, clientEntry, outRoutesTs, outRoutesJson, outLayoutsTs, serverDevEntry, serverProdEntry }` without reading config. Preserves legacy `core/` paths when `core/bootstrap/web.tsx` exists; otherwise resolves standard `.dex/generated/` and `@dex/core` entrypoints.
 
-### `ensureGeneratedClientEntry(paths)`
+### `ensureGeneratedClientEntry(rootDir: string, paths?)`
 
-Generates the client bootstrap entry that wires `<FileRouter />` with your generated routes, layouts, and reserved fallback views.
+Generates the client bootstrap entry (`paths.clientEntry`) that wires `<FileRouter />` with your generated routes, layouts, global layout (`web/layouts/global.tsx`), and reserved fallback views (`web/loading.tsx`, `web/error.tsx`, `web/not-found.tsx`).
 
 ### `createStripLoaderPlugin(pagesDirAbs: string)`
 
@@ -78,15 +92,31 @@ Creates a build plugin that strips server-only `loader` exports and their server
 export type DexTaskOptions = {
   rootDir: string
   defineArgs?: string[]
+  define?: Record<string, string>
+  plugins?: BunPlugin[]
   noWatch?: boolean
+  outdir?: string
+  minify?: boolean
 }
 ```
 
 ### `DexPrerenderOptions`
 
 ```ts
-export type DexPrerenderOptions = DexTaskOptions & {
-  outDir?: string
+export type DexPrerenderOptions = DexTaskOptions
+```
+
+### `ResolvedProjectPaths`
+
+```ts
+export type ResolvedProjectPaths = {
+  isLegacy: boolean
+  clientEntry: string
+  outRoutesTs: string
+  outRoutesJson: string
+  outLayoutsTs: string
+  serverDevEntry: string
+  serverProdEntry: string
 }
 ```
 

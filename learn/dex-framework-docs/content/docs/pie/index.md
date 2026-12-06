@@ -43,7 +43,7 @@ import { generateApi } from '@dex/pie/generator'
 
 await generateApi({
   spec: './openapi.yaml',
-  outTs: 'core/api/generated.ts',
+  outTs: '.dex/generated/api.ts',
   prefix: '/api',
   defaultBaseUrl: 'https://api.example.com',
 })
@@ -57,26 +57,27 @@ Because OpenAPI specs can come from external services or teams, both `dex pie ge
 - Object property names and query parameter keys that are not valid identifiers are safely JSON-quoted.
 - `info.title` and `info.version` strip `\r`, `\n`, `\u2028`, and `\u2029` so comments cannot break out into generated code.
 
-### Configuring generation in `dex.config.ts`
+### Configuring generation in `config/core/api.ts`
 
-Once your spec location is set in `dex.config.ts`, running `dex pie generate` needs no arguments at all:
+Once your spec location is set in `config/core/api.ts` (and re-exported by `config/core/index.ts`), running `dex pie generate` needs no arguments at all:
 
 ```ts
-// dex.config.ts
-export default {
-  mode: 'spa',
-  apiSpec: 'https://api.example.com/openapi.yaml',
-  apiUrl: 'https://api.example.com',
-  outApiTs: 'core/api/generated.ts',
-  apiPrefix: '/api', // Stripped so route calls start cleanly at api.v1...
-}
+// config/core/api.ts
+import { defineApiConfig } from '@dex/core'
+
+export default defineApiConfig({
+  spec: 'https://api.example.com/openapi.yaml',
+  url: 'https://api.example.com',
+  outTs: '.dex/generated/api.ts',
+  prefix: '/api', // Stripped so route calls start cleanly at api.v1...
+})
 ```
 
 ```bash
 dex pie generate
 ```
 
-This writes `core/api/generated.ts` with:
+This writes `.dex/generated/api.ts` with:
 
 - All schema models and DTO types (including `oneOf` and `anyOf` unions, `enum` literals, `additionalProperties` maps, and `format: 'binary'` mapped to `Blob | File`).
 - The `ApiRoutes` route-tree interface.
@@ -89,7 +90,7 @@ Create a shared client instance in `lib/api.ts` using `createPie`:
 ```ts
 // lib/api.ts
 import { createPie } from '@dex/pie'
-import type { ApiRoutes } from '@/core/api/generated'
+import type { ApiRoutes } from '@dex/generated/api'
 
 export const api = createPie<ApiRoutes>({
   baseUrl: process.env.PUBLIC_API_URL || 'https://api.example.com',

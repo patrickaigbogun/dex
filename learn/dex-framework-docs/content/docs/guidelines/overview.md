@@ -14,8 +14,8 @@ Good documentation helps a reader go from zero context to a working application 
 
 2. **Organize by learning stage.**
    Readers move naturally from orientation to practice to reference:
-   - Getting Started ([Getting Started](../getting-started/))
-   - Core Concepts ([Core Concepts](../core-concepts/))
+   - Orientation and Quickstart ([Foreword](../foreword/), [Prologue](../prologue/))
+   - Foreword ([Foreword](../foreword/))
    - Feature Guides ([Router](../router/), [Server](../server/), [Dev](../dev/), [CLI](../cli/), [Pie](../pie/), [Adapters](../adapters/))
    - Recipes ([Recipes](../recipes/))
    - Deployment ([Deployment](../deployment/))
@@ -33,9 +33,6 @@ Good documentation helps a reader go from zero context to a working application 
 
 6. **Show complete, runnable examples.**
    Whenever a page answers "how do I do X in Dex?", include a small, realistic example the reader can adapt right away.
-
-7. **Keep the abstraction consistent.**
-   Speak in Dex's own terms: pages, layouts, routes, loaders, adapters, config files, and builds. Mention underlying tools only when the reader genuinely needs to configure or debug them.
 
 ## Writing Tone
 

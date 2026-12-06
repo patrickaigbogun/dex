@@ -1,6 +1,6 @@
 ---
 title: "Welcome to Dex"
-description: "Dex is a meta-framework for building software for the web, made for agents and their human."
+description: "Dex is a meta-framework for building software for the web, made for agents and their human companion."
 ---
 
 # Welcome to Dex
@@ -15,14 +15,12 @@ If you have experience in any of Nuxt 4, React, Next.js App Router, or Laravel 1
 
 Welcome to Dex. The framework for agents and their human companion.
 
-## How to read these docs
+## Where to begin
 
-These docs are written to be read like a book. Each chapter builds on the one before it, guiding you through how to solve real problems with Dex without pulling you into internal details you do not need to worry about.
+Start from the top and move through in order:
 
-If you are new here, start at the top and move through in order:
-
-1. **[Getting Started](./getting-started/)**: Install Dex, create your first project, and get comfortable with the layout.
-2. **[Core Concepts](./core-concepts/)**: A mini course on how Dex thinks. Explore the philosophy and mental model behind Dex so you can work with it naturally and efficiently.
+1. **[Foreword](./foreword/)**: Why Dex is shaped the way it is, how it thinks about abstractions, and why it works well for humans and agents alike.
+2. **[Prologue](./prologue/)**: A quick step-by-step walkthrough to install Dex, start a project, add a page and API route, and run a build.
 3. **[CLI](./cli/)**: The CLI is at the heart of Dex. The goal is for you to interact with Dex purely through the CLI, from creating projects and adding features to shaping and managing your codebase, which is also why agents work so well with it.
 4. **[Routing](./router/)**: Dynamic paths, nested layouts, page metadata, loading data, and navigation.
 5. **[Server](./server/)**: Writing APIs, calling them safely with the [typed API client](./pie/), request logging, security defaults, and how your app runs in production.

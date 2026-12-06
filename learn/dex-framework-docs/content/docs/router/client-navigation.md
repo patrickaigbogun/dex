@@ -117,7 +117,7 @@ When you pass a `subdomains` map such as `{ blog: '/blog' }` to `<FileRouter />`
 
 ## Scroll Restoration and Error Handling
 
-Dex scrolls to the top on navigation, scrolls smoothly to `#hash` targets, and restores scroll positions when visitors use the browser Back and Forward buttons. If a route or `loader()` throws an error, Dex catches it in an automatic error boundary and renders `web/pages/_error.tsx` if you have defined one.
+Dex scrolls to the top on navigation, scrolls smoothly to `#hash` targets, and restores scroll positions when visitors use the browser Back and Forward buttons. If a route or `loader()` throws an error, Dex catches it in an automatic error boundary and renders `web/error.tsx` if you have defined one. You can also add `web/loading.tsx` for pending transitions and `web/not-found.tsx` for unmatched routes.
 
 ## Next
 

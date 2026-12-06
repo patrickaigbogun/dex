@@ -45,11 +45,11 @@ export const authAdapter = createAuthAdapter({
 })
 ```
 
-Like the other adapters, `secret` and `baseURL` accept getter functions so environment variables are resolved at request time. When you are ready for database-backed sessions or OAuth providers, pass `database` and `plugins` directly into `createAuthAdapter`.
+Like the other adapters, `secret` and `baseURL` accept getter functions so environment variables are resolved at request time. Because Dex already mounts `routes/api/index.ts` under `/api`, pass `basePath: '/auth'` when mounting inside `routes/api/index.ts` so endpoints live at `/api/auth/*` (the standalone default `'/api/auth'` is for mounting directly at the server root). When you are ready for database-backed sessions or OAuth providers, pass `database` and `plugins` directly into `createAuthAdapter`.
 
 ## 3. Mount endpoints and protect routes
 
-Attach `authAdapter.elysiaPlugin()` in `routes/api/index.ts`. This single plugin mounts your auth endpoints at `basePath` (`/api/auth` by default), resolves `session` on incoming requests, and registers the `requireAuth` option for routes:
+Attach `authAdapter.elysiaPlugin()` in `routes/api/index.ts`. With `basePath: '/auth'` configured above, this plugin mounts your auth endpoints at `/api/auth/*`, resolves `session` on incoming requests, and registers the `requireAuth` option for routes (if you mount the plugin directly at the root Elysia server instead of inside `routes/api/index.ts`, omit `basePath` to use the `'/api/auth'` default):
 
 ```ts
 // routes/api/index.ts
