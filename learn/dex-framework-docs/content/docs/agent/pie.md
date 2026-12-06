@@ -42,6 +42,6 @@ export const api = createPie<ApiRoutes>({
 
 ## See Also
 
-- [Pie Guide](../pie/): Full client options, hooks, and error handling
+- [Typed API Client](../apis/typed-client): Full client options, hooks, and error handling
 - [CLI Commands](../cli/): Running `dex pie generate`
-- [CLI Flags](../reference/cli-flags): Generator flags and defaults
+- [CLI Flags](../cli/flags): Generator flags and defaults

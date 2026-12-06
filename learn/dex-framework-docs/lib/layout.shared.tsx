@@ -13,13 +13,13 @@ export function baseOptions(): BaseLayoutProps {
         active: 'nested-url',
       },
       {
-        text: 'Pie Client',
-        url: '/docs/pie',
+        text: 'CLI',
+        url: '/docs/cli',
         active: 'nested-url',
       },
       {
-        text: 'CLI',
-        url: '/docs/cli',
+        text: 'Packages',
+        url: '/docs/packages',
         active: 'nested-url',
       },
     ],

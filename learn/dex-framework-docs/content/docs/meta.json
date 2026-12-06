@@ -5,16 +5,20 @@
     "foreword",
     "prologue",
     "cli",
-    "router",
-    "server",
+    "conventions",
+    "routing",
+    "rendering",
+    "seo",
+    "apis",
+    "config",
     "adapters",
-    "dev",
-    "pie",
-    "recipes",
+    "logging",
+    "security",
+    "developer-experience",
     "deployment",
+    "packages",
+    "recipes",
     "troubleshooting",
-    "reference",
-    "agent",
-    "guidelines"
+    "agent"
   ]
 }

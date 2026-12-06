@@ -31,6 +31,6 @@ description: "Agent reference for @dex/dev development watchers, build pipeline 
 
 ## See Also
 
-- [Development Guide](../dev/): Dev watchers and live reload
-- [Dev Reference](../reference/dev-reference): Complete API signatures and option types
-- [Server Guide](../server/): Serving assets and rendered routes
+- [The Developer Experience](../developer-experience/): Dev watchers and live reload
+- [Dev Package Reference](../packages/dev): Complete API signatures and option types
+- [Server Package Reference](../packages/server): Serving assets and rendered routes

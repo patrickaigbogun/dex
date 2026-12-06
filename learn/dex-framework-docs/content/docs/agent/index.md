@@ -24,7 +24,7 @@ When working inside the Dex framework source repository itself:
 - Framework packages: `framework/packages/*`
 - Templates: `templates/` (`spa`, `ssg`, `fullstack-typed-api`, `with-auth`, `with-database`, `with-validation`, `docker`)
 - Go CLI source: `cli/`
-- Narrative guides: [`../cli/`](../cli/), [`../router/`](../router/), [`../server/`](../server/), [`../dev/`](../dev/), [`../pie/`](../pie/)
+- Narrative guides: [`../cli/`](../cli/), [`../routing/`](../routing/), [`../rendering/`](../rendering/), [`../apis/`](../apis/), [`../developer-experience/`](../developer-experience/), [`../apis/typed-client`](../apis/typed-client)
 
 ## Standard Commands
 

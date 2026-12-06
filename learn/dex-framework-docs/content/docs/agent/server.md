@@ -31,6 +31,7 @@ description: "Agent reference for @dex/server helpers, rendering fallback, secur
 
 ## See Also
 
-- [Server Guide](../server/): Request flow, rendering modes, and logging
-- [Server Exports](../reference/server-exports): Full API signatures and options
-- [Router Guide](../router/): Page metadata and loader integration
+- [Rendering Guide](../rendering/): Rendering modes, server loaders, and request handling
+- [Logging Guide](../logging/): Structured logging and request correlation
+- [Server Package Reference](../packages/server): Full API signatures and options
+- [Routing Guide](../routing/): Page metadata and loader integration

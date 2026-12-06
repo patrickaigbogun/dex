@@ -2,10 +2,9 @@
   "title": "Recipes",
   "pages": [
     "index",
-    "custom-structure",
     "monorepo",
+    "custom-structure",
     "api-only-deploy",
-    "static-generation",
-    "environment-config"
+    "static-generation"
   ]
 }

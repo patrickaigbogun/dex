@@ -55,5 +55,7 @@ railway up
 ## See Also
 
 - [Production Build](../deployment/production-build): What `dex build` creates and how to run it.
-- [Production Server](../server/production): Runtime environment variables, compression, and CSRF settings.
+- [Environment Config](../config/environment): Managing server-only and public environment variables.
+- [Security](../security/): CSRF protection and security defaults.
+- [Server Package Reference](../packages/server): Compression, fonts, and server helpers.
 - [Recipes Index](./index): Browse the rest of the recipes.

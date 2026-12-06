@@ -1,0 +1,10 @@
+{
+  "title": "Routing",
+  "pages": [
+    "index",
+    "routing-rules",
+    "dynamic-routes",
+    "layouts",
+    "client-navigation"
+  ]
+}

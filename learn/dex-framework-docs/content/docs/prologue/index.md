@@ -133,4 +133,4 @@ Run the production server locally to see the exact output you will deploy:
 dex start -p
 ```
 
-From here, continue into the **[CLI](../cli/)** chapter to see the full command surface, or jump straight to **[Routing](../router/)**, **[Server](../server/)**, or **[Adapters](../adapters/)**.
+From here, continue into the **[CLI](../cli/)** chapter to see the full command surface, or jump straight to **[Routing](../routing/)**, **[APIs](../apis/)**, or **[Adapters](../adapters/)**.

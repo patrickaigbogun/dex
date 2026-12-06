@@ -1,0 +1,14 @@
+{
+  "title": "Packages",
+  "pages": [
+    "index",
+    "core",
+    "router",
+    "server",
+    "pie",
+    "validation",
+    "dev",
+    "shared",
+    "adapters"
+  ]
+}

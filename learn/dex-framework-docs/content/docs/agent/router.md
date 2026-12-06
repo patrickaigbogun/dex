@@ -29,6 +29,6 @@ description: "Agent reference for Dex file-based routing, generated manifests, l
 
 ## See Also
 
-- [Router Guide](../router/): Routing rules, dynamic segments, and navigation
-- [File Conventions](../reference/file-conventions): Naming and export rules
-- [Server Guide](../server/): How the server handles rendered pages and `/__dex/data`
+- [Routing Guide](../routing/): Routing rules, dynamic segments, and navigation
+- [Conventions](../conventions/): Naming and export rules
+- [Server Package Reference](../packages/server): How the server handles rendered pages and `/__dex/data`

@@ -15,7 +15,7 @@ Each recipe in this section walks through one specific task from start to finish
 - [Monorepo Setup](./monorepo): Run Dex inside a workspace alongside shared libraries or separate services.
 - [API-Only Deployment](./api-only-deploy): Start and deploy the backend without serving frontend pages or static assets.
 - [Static Site Generation](./static-generation): Pre-render pages into static HTML during `dex build`.
-- [Environment-Specific Config](./environment-config): Separate server secrets from public browser variables across development and production.
+- [Environment-Specific Config](../config/environment): Separate server secrets from public browser variables across development and production.
 
 ## Need Help?
 

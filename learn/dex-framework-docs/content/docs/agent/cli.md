@@ -57,5 +57,5 @@ dex --version -f
 ## See Also
 
 - [CLI Guide](../cli/): Full command walkthroughs
-- [CLI Flags](../reference/cli-flags): Exhaustive flag and environment variable table
-- [Router Guide](../router/): Routing conventions and runtime hooks
+- [CLI Flags](../cli/flags): Exhaustive flag and environment variable table
+- [Routing Guide](../routing/): Routing conventions and runtime hooks

@@ -3,6 +3,7 @@
   "pages": [
     "index",
     "scaffold",
-    "commands"
+    "commands",
+    "flags"
   ]
 }

@@ -22,49 +22,49 @@ import {
 const features = [
   {
     name: 'Core',
-    href: '/docs/foreword',
+    href: '/docs/packages/core',
     icon: DexCoreIcon,
     description:
       'Configuration, lifecycle hooks, and the shared glue that holds a Dex project together.',
   },
   {
     name: 'Router',
-    href: '/docs/router',
+    href: '/docs/packages/router',
     icon: DexRouterIcon,
     description:
       'File-based pages, nested layouts, dynamic paths, head metadata, and data loaders.',
   },
   {
     name: 'Server',
-    href: '/docs/server',
+    href: '/docs/packages/server',
     icon: DexServerIcon,
     description:
       'API endpoints, static assets, request logging, compression, and security defaults.',
   },
   {
     name: 'Pie',
-    href: '/docs/pie',
+    href: '/docs/packages/pie',
     icon: DexPieIcon,
     description:
       'Typed API client with retries, backoff, and OpenAPI generation built in.',
   },
   {
     name: 'Validation',
-    href: '/docs/server',
+    href: '/docs/packages/validation',
     icon: DexValidationIcon,
     description:
       'Shared request and payload validation with clean, consistent error responses.',
   },
   {
     name: 'Dev',
-    href: '/docs/dev',
+    href: '/docs/packages/dev',
     icon: DexDevIcon,
     description:
       'File watching, live reload, browser log forwarding, and standalone production builds.',
   },
   {
     name: 'Shared',
-    href: '/docs/reference/config-schema',
+    href: '/docs/packages/shared',
     icon: DexSharedIcon,
     description:
       'Zero-dependency utilities and config loaders shared cleanly across the workspace.',

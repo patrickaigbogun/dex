@@ -70,5 +70,5 @@ If `[...slug].tsx` handles paths you expected another page to serve:
 
 ## See Also
 
-- [Routing Rules](../router/routing-rules): Route precedence, dynamic segments, and ignore rules.
-- [SPA Fallback](../server/spa-fallback): How Dex serves `index.html` and pre-rendered pages.
+- [Routing Rules](../routing/routing-rules): Route precedence, dynamic segments, and ignore rules.
+- [Server Package Reference](../packages/server): How `dexSpaFallback` serves `index.html` and pre-rendered pages.

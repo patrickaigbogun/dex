@@ -1,5 +1,5 @@
 ---
-title: "Welcome to Dex"
+title: "Overture"
 description: "Dex is a meta-framework for building software for the web, made for agents and their human companion."
 ---
 
@@ -21,17 +21,19 @@ Start from the top and move through in order:
 
 1. **[Foreword](./foreword/)**: Why Dex is shaped the way it is, how it thinks about abstractions, and why it works well for humans and agents alike.
 2. **[Prologue](./prologue/)**: A quick step-by-step walkthrough to install Dex, start a project, add a page and API route, and run a build.
-3. **[CLI](./cli/)**: The CLI is at the heart of Dex. The goal is for you to interact with Dex purely through the CLI, from creating projects and adding features to shaping and managing your codebase, which is also why agents work so well with it.
-4. **[Routing](./router/)**: Dynamic paths, nested layouts, page metadata, loading data, and navigation.
-5. **[Server](./server/)**: Writing APIs, calling them safely with the [typed API client](./pie/), request logging, security defaults, and how your app runs in production.
-6. **[Adapters](./adapters/)**: Adding a database, authentication, file storage, email, caching, and background jobs when you need them.
-7. **[Deployment](./deployment/)**: Packaging your app and putting it live.
-
-## When you need something specific
-
-- **[Local Development](./dev/)**: How the dev server, live reload, and browser logs behave while you work.
-- **[Recipes](./recipes/)**: Practical setups for monorepos, custom folders, API-only projects, static sites, and environment variables.
-- **[Reference](./reference/)** and **[Troubleshooting](./troubleshooting/)**: Quick lookups when you know what you are looking for.
+3. **[CLI](./cli/)**: The CLI is at the heart of Dex. The goal is for you to interact with Dex purely through the CLI, from creating projects and adding features to shaping and managing your codebase.
+4. **[Conventions](./conventions/)**: Where files live, how loading, error, and not-found screens work, and how layouts wrap your pages.
+5. **[Routing](./routing/)**: File-based pages, dynamic paths, layouts, client navigation, and subdomains.
+6. **[Rendering](./rendering/)**: Choosing between SPA, SSG, SSR, ISR, and PPR, and loading server data into your pages.
+7. **[SEO](./seo/)**: Page metadata, `<Head />`, Open Graph and Twitter tags, canonical URLs, and static prerendering for search engines.
+8. **[APIs](./apis/)**: Writing backend endpoints, validating input, and calling them safely with the typed API client.
+9. **[Config](./config/)**: Organizing project, adapter, deployment, and environment settings.
+10. **[Adapters](./adapters/)**: Adding a database, authentication, file storage, email, caching, and background jobs when you need them.
+11. **[Logging](./logging/)**: Structured application and request logs written to one predictable place.
+12. **[Security](./security/)**: The surfaces Dex gives you to build secure web applications.
+13. **[The Developer Experience](./developer-experience/)**: How local development, watching, live reload, and browser log forwarding work.
+14. **[Deployment](./deployment/)**: Packaging your app and putting it live.
+15. **[Packages](./packages/)**: Reference pages for each individual Dex package.
 
 ## Reading docs from your terminal
 
