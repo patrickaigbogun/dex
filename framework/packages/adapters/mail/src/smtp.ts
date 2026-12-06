@@ -27,6 +27,7 @@ interface SmtpReply {
 interface SmtpSocketState {
   activeSocket: Socket<SmtpSocketState> | null;
   buffer: string;
+  decoder: TextDecoder;
   pendingWaiters: Array<{
     resolve: (reply: SmtpReply) => void;
     reject: (err: Error) => void;
@@ -41,6 +42,21 @@ interface SmtpSocketState {
 }
 
 const DEFAULT_SMTP_TIMEOUT_MS = 15_000;
+const MAX_RFC2047_BYTES_PER_CHUNK = 42;
+const QP_MAX_LINE_LEN = 75;
+const BASE64_LINE_LEN = 76;
+
+const RESERVED_HEADERS = new Set([
+  "from",
+  "to",
+  "cc",
+  "bcc",
+  "subject",
+  "content-type",
+  "mime-version",
+  "date",
+  "message-id",
+]);
 
 function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
@@ -50,13 +66,108 @@ function normalizeCrlf(raw: string): string {
   return raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "\r\n");
 }
 
+function encodeRfc2047Folded(text: string): string {
+  const chunks: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+
+  for (const cp of text) {
+    const cpBytes = Buffer.byteLength(cp, "utf8");
+    if (current && currentBytes + cpBytes > MAX_RFC2047_BYTES_PER_CHUNK) {
+      chunks.push(
+        `=?UTF-8?B?${Buffer.from(current, "utf8").toString("base64")}?=`,
+      );
+      current = cp;
+      currentBytes = cpBytes;
+    } else {
+      current += cp;
+      currentBytes += cpBytes;
+    }
+  }
+  if (current) {
+    chunks.push(
+      `=?UTF-8?B?${Buffer.from(current, "utf8").toString("base64")}?=`,
+    );
+  }
+  return chunks.join("\r\n ");
+}
+
 function encodeSubject(subject: string): string {
   const clean = sanitizeHeaderValue(subject);
   if (/^[\x20-\x7E]*$/.test(clean)) {
-    return clean;
+    if (clean.length <= 68) {
+      return clean;
+    }
+    const words = clean.split(" ");
+    if (words.every((w) => w.length <= 900)) {
+      const lines: string[] = [];
+      let line = "";
+      for (const word of words) {
+        const limit = lines.length === 0 ? 68 : 76;
+        if (line && line.length + 1 + word.length > limit) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = line ? `${line} ${word}` : word;
+        }
+      }
+      if (line) lines.push(line);
+      return lines.join("\r\n ");
+    }
+    return encodeRfc2047Folded(clean);
   }
-  const encoded = Buffer.from(clean, "utf8").toString("base64");
-  return `=?UTF-8?B?${encoded}?=`;
+  return encodeRfc2047Folded(clean);
+}
+
+function encodeQuotedPrintable(raw: string): string {
+  const lines = normalizeCrlf(raw).split("\r\n");
+  const outLines: string[] = [];
+
+  for (const line of lines) {
+    const cps = Array.from(line);
+    let current = "";
+
+    for (let i = 0; i < cps.length; i++) {
+      const cp = cps[i]!;
+      const isLast = i === cps.length - 1;
+      const code = cp.codePointAt(0)!;
+      let token: string;
+
+      if (code === 0x09 || code === 0x20) {
+        token = isLast
+          ? `=${code.toString(16).toUpperCase().padStart(2, "0")}`
+          : cp;
+      } else if (code >= 0x21 && code <= 0x7e && code !== 0x3d) {
+        token = cp;
+      } else {
+        const bytes = Buffer.from(cp, "utf8");
+        token = "";
+        for (const b of bytes) {
+          token += `=${b.toString(16).toUpperCase().padStart(2, "0")}`;
+        }
+      }
+
+      if (current.length + token.length > QP_MAX_LINE_LEN) {
+        outLines.push(`${current}=`);
+        current = token;
+      } else {
+        current += token;
+      }
+    }
+
+    outLines.push(current);
+  }
+
+  return outLines.join("\r\n");
+}
+
+function encodeBase64Lines(bytes: Uint8Array): string {
+  const b64 = Buffer.from(bytes).toString("base64");
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += BASE64_LINE_LEN) {
+    lines.push(b64.slice(i, i + BASE64_LINE_LEN));
+  }
+  return lines.join("\r\n");
 }
 
 export function extractEmailAddress(input: string): string {
@@ -76,6 +187,14 @@ export function extractEmailAddress(input: string): string {
   }
   if (!addr || /[<>\s\r\n\x00-\x1F\x7F]/.test(addr)) {
     throw new Error("Invalid email address");
+  }
+  const atIdx = addr.indexOf("@");
+  if (
+    atIdx <= 0 ||
+    atIdx !== addr.lastIndexOf("@") ||
+    atIdx === addr.length - 1
+  ) {
+    throw new Error("Invalid email address: must include a valid local@domain");
   }
   return addr;
 }
@@ -102,28 +221,74 @@ export interface BuiltSmtpMessage {
   raw: string;
 }
 
+function pushBodyMimeParts(
+  lines: string[],
+  msg: Pick<DexMailMessage, "text" | "html">,
+): void {
+  const hasText = msg.text !== undefined;
+  const hasHtml = msg.html !== undefined;
+
+  if (hasText && hasHtml) {
+    const boundary = `dex_alt_${crypto.randomUUID().replace(/-/g, "")}`;
+    lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+    lines.push("");
+    lines.push(`--${boundary}`);
+    lines.push("Content-Type: text/plain; charset=utf-8");
+    lines.push("Content-Transfer-Encoding: quoted-printable");
+    lines.push("");
+    lines.push(encodeQuotedPrintable(msg.text ?? ""));
+    lines.push(`--${boundary}`);
+    lines.push("Content-Type: text/html; charset=utf-8");
+    lines.push("Content-Transfer-Encoding: quoted-printable");
+    lines.push("");
+    lines.push(encodeQuotedPrintable(msg.html ?? ""));
+    lines.push(`--${boundary}--`);
+  } else if (hasHtml) {
+    lines.push("Content-Type: text/html; charset=utf-8");
+    lines.push("Content-Transfer-Encoding: quoted-printable");
+    lines.push("");
+    lines.push(encodeQuotedPrintable(msg.html ?? ""));
+  } else {
+    lines.push("Content-Type: text/plain; charset=utf-8");
+    lines.push("Content-Transfer-Encoding: quoted-printable");
+    lines.push("");
+    lines.push(encodeQuotedPrintable(msg.text ?? ""));
+  }
+}
+
 /**
  * Builds an RFC 5322 / MIME email message ready for SMTP DATA transmission.
  */
 export function buildSmtpMessage(
   msg: DexMailMessage & { from: string },
 ): BuiltSmtpMessage {
-  const recipients = normalizeRecipients(msg.to);
-  if (recipients.length === 0) {
+  const toRecipients = normalizeRecipients(msg.to);
+  const ccRecipients = msg.cc ? normalizeRecipients(msg.cc) : [];
+  const bccRecipients = msg.bcc ? normalizeRecipients(msg.bcc) : [];
+  if (
+    toRecipients.length === 0 &&
+    ccRecipients.length === 0 &&
+    bccRecipients.length === 0
+  ) {
     throw new Error("Mail message must specify at least one recipient");
   }
 
   const domain = extractEmailAddress(msg.from).split("@")[1] || "localhost";
   const messageId = `<${crypto.randomUUID()}@${domain}>`;
 
-  const lines: string[] = [
-    `From: ${sanitizeHeaderValue(msg.from)}`,
-    `To: ${recipients.map(sanitizeHeaderValue).join(", ")}`,
+  const lines: string[] = [`From: ${sanitizeHeaderValue(msg.from)}`];
+  if (toRecipients.length > 0) {
+    lines.push(`To: ${toRecipients.map(sanitizeHeaderValue).join(", ")}`);
+  }
+  if (ccRecipients.length > 0) {
+    lines.push(`Cc: ${ccRecipients.map(sanitizeHeaderValue).join(", ")}`);
+  }
+  lines.push(
     `Subject: ${encodeSubject(msg.subject)}`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: ${messageId}`,
     "MIME-Version: 1.0",
-  ];
+  );
 
   if (msg.replyTo) {
     lines.push(`Reply-To: ${sanitizeHeaderValue(msg.replyTo)}`);
@@ -131,41 +296,61 @@ export function buildSmtpMessage(
 
   if (msg.headers) {
     for (const [k, v] of Object.entries(msg.headers)) {
-      const cleanKey = sanitizeHeaderValue(k).replace(/:/g, "");
-      if (cleanKey) {
-        lines.push(`${cleanKey}: ${sanitizeHeaderValue(v)}`);
+      const cleanKey = sanitizeHeaderValue(k).replace(/:/g, "").trim();
+      if (!cleanKey) continue;
+      if (/[\s\x00-\x1F\x7F]/.test(cleanKey)) {
+        throw new Error(`Invalid header name "${cleanKey}"`);
       }
+      if (RESERVED_HEADERS.has(cleanKey.toLowerCase())) {
+        throw new Error(
+          `Cannot override reserved header "${cleanKey}" in msg.headers`,
+        );
+      }
+      lines.push(`${cleanKey}: ${sanitizeHeaderValue(v)}`);
     }
   }
 
-  const hasText = msg.text !== undefined;
-  const hasHtml = msg.html !== undefined;
+  const attachments = msg.attachments ?? [];
+  if (attachments.length > 0) {
+    const mixedBoundary = `dex_mix_${crypto.randomUUID().replace(/-/g, "")}`;
+    lines.push(`Content-Type: multipart/mixed; boundary="${mixedBoundary}"`);
+    lines.push("");
+    lines.push(`--${mixedBoundary}`);
+    pushBodyMimeParts(lines, msg);
 
-  if (hasText && hasHtml) {
-    const boundary = `dex_${crypto.randomUUID().replace(/-/g, "")}`;
-    lines.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
-    lines.push("");
-    lines.push(`--${boundary}`);
-    lines.push("Content-Type: text/plain; charset=utf-8");
-    lines.push("Content-Transfer-Encoding: 8bit");
-    lines.push("");
-    lines.push(normalizeCrlf(msg.text ?? ""));
-    lines.push(`--${boundary}`);
-    lines.push("Content-Type: text/html; charset=utf-8");
-    lines.push("Content-Transfer-Encoding: 8bit");
-    lines.push("");
-    lines.push(normalizeCrlf(msg.html ?? ""));
-    lines.push(`--${boundary}--`);
-  } else if (hasHtml) {
-    lines.push("Content-Type: text/html; charset=utf-8");
-    lines.push("Content-Transfer-Encoding: 8bit");
-    lines.push("");
-    lines.push(normalizeCrlf(msg.html ?? ""));
+    for (const att of attachments) {
+      const safeFilename = sanitizeHeaderValue(att.filename).replace(
+        /["\\]/g,
+        "_",
+      );
+      const safeContentType = sanitizeHeaderValue(
+        att.contentType ?? "application/octet-stream",
+      );
+      const bytes =
+        att.content instanceof Uint8Array
+          ? att.content
+          : Buffer.from(
+              att.content,
+              att.encoding === "base64" ? "base64" : "utf8",
+            );
+
+      lines.push(`--${mixedBoundary}`);
+      lines.push(`Content-Type: ${safeContentType}; name="${safeFilename}"`);
+      lines.push(
+        `Content-Disposition: ${att.cid ? "inline" : "attachment"}; filename="${safeFilename}"`,
+      );
+      if (att.cid) {
+        const cleanCid = sanitizeHeaderValue(att.cid).replace(/[<>]/g, "");
+        lines.push(`Content-ID: <${cleanCid}>`);
+      }
+      lines.push("Content-Transfer-Encoding: base64");
+      lines.push("");
+      lines.push(encodeBase64Lines(bytes));
+    }
+
+    lines.push(`--${mixedBoundary}--`);
   } else {
-    lines.push("Content-Type: text/plain; charset=utf-8");
-    lines.push("Content-Transfer-Encoding: 8bit");
-    lines.push("");
-    lines.push(normalizeCrlf(msg.text ?? ""));
+    pushBodyMimeParts(lines, msg);
   }
 
   return {
@@ -229,7 +414,7 @@ function createSocketHandler(
     data(socket, chunk) {
       const state = socket.data;
       if (state.activeSocket && socket !== state.activeSocket) return;
-      state.buffer += Buffer.from(chunk).toString("utf8");
+      state.buffer += state.decoder.decode(chunk, { stream: true });
       parseCompletedReplies(state);
     },
     drain(socket) {
@@ -328,12 +513,14 @@ async function sendCommand(
   command: string,
   expectedCodes: number[],
   timeoutMs: number,
+  logLabel?: string,
 ): Promise<SmtpReply> {
   writeRaw(socket, `${command}\r\n`);
   const reply = await readReply(socket.data, timeoutMs);
   if (!expectedCodes.includes(reply.code)) {
+    const label = logLabel ?? command.split(" ")[0];
     throw new Error(
-      `SMTP command "${command.split(" ")[0]}" failed with ${reply.code}: ${reply.raw}`,
+      `SMTP command "${label}" failed with ${reply.code}: ${reply.raw}`,
     );
   }
   return reply;
@@ -392,6 +579,12 @@ export function createSmtpTransport(
 
       const user = cfg.user ?? Bun.env.SMTP_USER;
       const pass = cfg.pass ?? Bun.env.SMTP_PASS;
+      if ((user && !pass) || (!user && pass)) {
+        throw new Error(
+          "Invalid SMTP authentication config: both user and pass must be provided",
+        );
+      }
+
       const from = msg.from ?? cfg.from ?? Bun.env.MAIL_FROM;
       if (!from) {
         throw new Error(
@@ -404,13 +597,16 @@ export function createSmtpTransport(
         (cfg.ehloHost ?? "localhost")
           .replace(/[\r\n].*$/s, "")
           .replace(/\s+/g, "") || "localhost";
-      const recipients = normalizeRecipients(msg.to);
-      if (recipients.length === 0) {
+      const toRecipients = normalizeRecipients(msg.to);
+      const ccRecipients = msg.cc ? normalizeRecipients(msg.cc) : [];
+      const bccRecipients = msg.bcc ? normalizeRecipients(msg.bcc) : [];
+      const allRecipients = [...toRecipients, ...ccRecipients, ...bccRecipients];
+      if (allRecipients.length === 0) {
         throw new Error("Mail message must specify at least one recipient");
       }
 
       const fromAddress = extractEmailAddress(from);
-      const rcptAddresses = recipients.map(extractEmailAddress);
+      const rcptAddresses = allRecipients.map(extractEmailAddress);
       const allowInsecureTls = Boolean(
         cfg.tlsOptions &&
           typeof cfg.tlsOptions === "object" &&
@@ -420,6 +616,7 @@ export function createSmtpTransport(
       const state: SmtpSocketState = {
         activeSocket: null,
         buffer: "",
+        decoder: new TextDecoder("utf-8"),
         pendingWaiters: [],
         replyQueue: [],
         writeQueue: [],
@@ -474,9 +671,19 @@ export function createSmtpTransport(
         let ehlo = await sendCommand(socket, `EHLO ${ehloHost}`, [250], timeoutMs);
         let caps = parseCapabilities(ehlo);
 
-        const shouldStartTls =
+        const hasCredentials = Boolean(user && pass);
+        const requireStartTls =
           !implicitTls &&
-          (cfg.starttls === true || (cfg.starttls !== false && caps.starttls));
+          cfg.starttls !== false &&
+          (cfg.starttls === true || hasCredentials);
+        if (requireStartTls && !caps.starttls) {
+          throw new Error(
+            "SMTP server does not advertise STARTTLS, which is required when authentication or starttls: true is configured (set starttls: false to allow plaintext)",
+          );
+        }
+
+        const shouldStartTls =
+          !implicitTls && cfg.starttls !== false && caps.starttls;
 
         if (shouldStartTls) {
           await sendCommand(socket, "STARTTLS", [220], timeoutMs);
@@ -500,11 +707,17 @@ export function createSmtpTransport(
             };
           });
           try {
+            // Discard any pre-TLS buffered bytes/replies before switching to TLS.
+            state.buffer = "";
+            state.replyQueue.length = 0;
+            state.decoder = new TextDecoder("utf-8");
             const [, tlsSocket] = socket.upgradeTLS({
               data: state,
               tls: cfg.tlsOptions ?? true,
               socket: handler,
             });
+            state.buffer = "";
+            state.replyQueue.length = 0;
             state.activeSocket = tlsSocket;
             socket = tlsSocket;
             await handshakePromise;
@@ -516,29 +729,49 @@ export function createSmtpTransport(
         }
 
         if (user && pass) {
+          if (cfg.authMethod === "login" && !caps.authLogin) {
+            throw new Error("SMTP server does not advertise AUTH LOGIN support");
+          }
+          if (cfg.authMethod === "plain" && !caps.authPlain) {
+            throw new Error("SMTP server does not advertise AUTH PLAIN support");
+          }
+          if (!cfg.authMethod && !caps.authPlain && !caps.authLogin) {
+            throw new Error(
+              "SMTP server does not advertise a supported AUTH mechanism (PLAIN or LOGIN)",
+            );
+          }
+
           const preferLogin =
             cfg.authMethod === "login" ||
             (!cfg.authMethod && !caps.authPlain && caps.authLogin);
 
           if (preferLogin) {
-            await sendCommand(socket, "AUTH LOGIN", [334], timeoutMs);
+            await sendCommand(socket, "AUTH LOGIN", [334], timeoutMs, "AUTH LOGIN");
             await sendCommand(
               socket,
               Buffer.from(user, "utf8").toString("base64"),
               [334],
               timeoutMs,
+              "AUTH LOGIN <username>",
             );
             await sendCommand(
               socket,
               Buffer.from(pass, "utf8").toString("base64"),
               [235],
               timeoutMs,
+              "AUTH LOGIN <password>",
             );
           } else {
             const token = Buffer.from(`\0${user}\0${pass}`, "utf8").toString(
               "base64",
             );
-            await sendCommand(socket, `AUTH PLAIN ${token}`, [235], timeoutMs);
+            await sendCommand(
+              socket,
+              `AUTH PLAIN ${token}`,
+              [235],
+              timeoutMs,
+              "AUTH PLAIN",
+            );
           }
         }
 

@@ -24,10 +24,24 @@ All paths are relative to the directory containing the dex.config file (project 
 `)
 }
 
-function getArg(flag: string) {
-	const i = process.argv.indexOf(flag)
-	if (i === -1) return undefined
-	return process.argv[i + 1]
+function getArg(flag: string): string | undefined {
+	const args = process.argv.slice(2)
+	const prefix = `${flag}=`
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!
+		if (arg.startsWith(prefix)) {
+			const val = arg.slice(prefix.length)
+			return val === '' ? undefined : val
+		}
+		if (arg === flag) {
+			const next = args[i + 1]
+			if (!next || next.startsWith('-')) {
+				return undefined
+			}
+			return next
+		}
+	}
+	return undefined
 }
 
 const cmd = process.argv[2]

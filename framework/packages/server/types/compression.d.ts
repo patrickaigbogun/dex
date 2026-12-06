@@ -1,10 +1,11 @@
 import { Elysia } from 'elysia';
 export interface DexCompressionOptions {
     threshold?: number;
+    maxPayloadBytes?: number;
 }
 /**
- * Elysia response compression plugin supporting `zstd` (via `Bun.zstdCompressSync`)
- * and `gzip` (via `Bun.gzipSync`).
+ * Elysia response compression plugin supporting `zstd` and `gzip`
+ * (streaming `Response` bodies via `CompressionStream` and buffered payloads via `Bun.zstdCompressSync`/`Bun.gzipSync`).
  */
 export declare function dexCompression(opts?: DexCompressionOptions): Elysia<"", {
     decorator: {};

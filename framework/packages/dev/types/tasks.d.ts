@@ -7,9 +7,13 @@ export type DexTaskOptions = {
     noWatch?: boolean;
     outdir?: string;
     minify?: boolean;
+    splitting?: boolean;
+    sourcemap?: boolean | 'inline' | 'external' | 'linked' | 'none';
 };
 export type ResolvedProjectPaths = {
     isLegacy: boolean;
+    pagesDir: string;
+    layoutsDir: string;
     clientEntry: string;
     outRoutesTs: string;
     outRoutesJson: string;
@@ -18,25 +22,26 @@ export type ResolvedProjectPaths = {
     serverProdEntry: string;
 };
 /**
- * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility.
+ * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility
+ * while honoring `config.router.*` overrides.
  */
-export declare function resolveProjectPaths(rootDir: string): ResolvedProjectPaths;
-export declare function ensureGeneratedClientEntry(rootDir: string, paths?: {
-    isLegacy: boolean;
-    clientEntry: string;
-}): Promise<void>;
+export declare function resolveProjectPaths(rootDir: string, cfg?: Record<string, any>): ResolvedProjectPaths;
+export declare function ensureGeneratedClientEntry(rootDir: string, paths?: ResolvedProjectPaths, cfg?: Record<string, any>): Promise<void>;
 /**
  * Bun bundler plugin that strips server-only `loader` exports from page modules
  * so `Bun.build()` drops unused server-only imports and secrets from client bundles.
  */
 export declare function createStripLoaderPlugin(pagesDirAbs: string): BunPlugin;
 export declare function dexPrepareBuild({ rootDir }: DexTaskOptions): Promise<void>;
-export declare function dexBuildClient({ rootDir, defineArgs, define, plugins, outdir, minify, }: DexTaskOptions): Promise<void>;
+export declare function dexBuildClient({ rootDir, defineArgs, define, plugins, outdir, minify, splitting, sourcemap, }: DexTaskOptions): Promise<void>;
 /**
  * Compile the standalone production server binary in-process using `Bun.build({ compile })`.
  */
-export declare function dexBuildServer({ rootDir }: DexTaskOptions): Promise<void>;
-export declare function dexBuild({ rootDir, defineArgs }: DexTaskOptions): Promise<void>;
+export declare function dexBuildServer({ rootDir, minify, sourcemap }: DexTaskOptions): Promise<void>;
+export declare function dexBuild({ rootDir, defineArgs, minify, splitting, sourcemap, }: DexTaskOptions): Promise<void>;
 export declare function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions): Promise<void>;
-export type DexPrerenderOptions = DexTaskOptions & {};
-export declare function dexPrerender({ rootDir }: DexPrerenderOptions): Promise<void>;
+export type DexPrerenderOptions = DexTaskOptions & {
+    /** Optional delay in milliseconds after React's initial shell flush before aborting PPR boundaries. */
+    pprAbortDelayMs?: number;
+};
+export declare function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOptions): Promise<void>;

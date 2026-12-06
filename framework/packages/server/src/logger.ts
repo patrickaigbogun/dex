@@ -3,6 +3,7 @@ import {
 	closeSync,
 	constants as fsConstants,
 	existsSync,
+	fstatSync,
 	fsyncSync,
 	lstatSync,
 	mkdirSync,
@@ -41,6 +42,7 @@ export interface DexLogger {
 export interface DexLoggerPluginOptions {
 	logger?: DexLogger
 	ignore?: (path: string) => boolean
+	trustProxy?: boolean
 }
 
 const LEVEL_WEIGHT: Record<DexLogLevel, number> = {
@@ -57,6 +59,33 @@ const MAX_SERIALIZE_DEPTH = 32
 const VALID_REQUEST_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/
 
 const RESERVED_RECORD_KEYS = new Set(['timestamp', 'level', 'msg'])
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const REDACTED_KEYS = new Set([
+	'authorization',
+	'cookie',
+	'set-cookie',
+	'password',
+	'passwd',
+	'secret',
+	'token',
+	'apikey',
+	'api_key',
+	'access_token',
+	'refresh_token',
+])
+const REDACTED_VALUE = '[REDACTED]'
+
+function isSensitiveKey(key: string): boolean {
+	const lower = key.toLowerCase()
+	if (REDACTED_KEYS.has(lower)) return true
+	const compact = lower.replace(/[-_]/g, '')
+	return (
+		compact === 'apikey' ||
+		compact === 'accesstoken' ||
+		compact === 'refreshtoken' ||
+		compact === 'setcookie'
+	)
+}
 
 function isValidLevel(value: unknown): value is DexLogLevel {
 	return value === 'debug' || value === 'info' || value === 'warn' || value === 'error'
@@ -118,17 +147,26 @@ function serializeValue(value: unknown, seen: WeakSet<object>, depth: number): u
 	seen.add(obj)
 	try {
 		if (value instanceof Error) {
-			const serializedError: Record<string, unknown> = {
-				name: value.name,
-				message: value.message,
-				stack: value.stack,
-			}
+			const serializedError = Object.create(null) as Record<string, unknown>
+			serializedError.name = value.name
+			serializedError.message = value.message
+			serializedError.stack = value.stack
 			const cause = (value as Error & { cause?: unknown }).cause
 			if (cause !== undefined) {
 				serializedError.cause = serializeValue(cause, seen, depth + 1)
 			}
 			for (const key of Object.keys(value)) {
-				if (key === 'name' || key === 'message' || key === 'stack' || key === 'cause') {
+				if (
+					key === 'name' ||
+					key === 'message' ||
+					key === 'stack' ||
+					key === 'cause' ||
+					UNSAFE_OBJECT_KEYS.has(key)
+				) {
+					continue
+				}
+				if (isSensitiveKey(key)) {
+					serializedError[key] = REDACTED_VALUE
 					continue
 				}
 				try {
@@ -164,7 +202,9 @@ function serializeValue(value: unknown, seen: WeakSet<object>, depth: number): u
 			for (const [k, v] of value.entries()) {
 				entries.push([
 					serializeValue(k, seen, depth + 1),
-					serializeValue(v, seen, depth + 1),
+					typeof k === 'string' && isSensitiveKey(k)
+						? REDACTED_VALUE
+						: serializeValue(v, seen, depth + 1),
 				])
 			}
 			return entries
@@ -194,8 +234,13 @@ function serializeValue(value: unknown, seen: WeakSet<object>, depth: number): u
 			}
 		}
 
-		const out: Record<string, unknown> = {}
+		const out = Object.create(null) as Record<string, unknown>
 		for (const key of Object.keys(obj)) {
+			if (UNSAFE_OBJECT_KEYS.has(key)) continue
+			if (isSensitiveKey(key)) {
+				out[key] = REDACTED_VALUE
+				continue
+			}
 			try {
 				const prop = (obj as Record<string, unknown>)[key]
 				const serializedProp = serializeValue(prop, seen, depth + 1)
@@ -229,7 +274,11 @@ function sanitizeRecordInto(
 	if (!source) return
 	const seen = new WeakSet<object>()
 	for (const key of Object.keys(source)) {
-		if (RESERVED_RECORD_KEYS.has(key)) continue
+		if (RESERVED_RECORD_KEYS.has(key) || UNSAFE_OBJECT_KEYS.has(key)) continue
+		if (isSensitiveKey(key)) {
+			target[key] = REDACTED_VALUE
+			continue
+		}
 		try {
 			const val = serializeValue(source[key], seen, 0)
 			if (val !== undefined) {
@@ -248,7 +297,7 @@ function buildEntry(
 	meta: Record<string, unknown> | Error | undefined
 ): { entry: Record<string, unknown>; extra: Record<string, unknown> } {
 	const timestamp = new Date().toISOString()
-	const extra: Record<string, unknown> = {}
+	const extra = Object.create(null) as Record<string, unknown>
 
 	sanitizeRecordInto(extra, bindings)
 
@@ -259,12 +308,11 @@ function buildEntry(
 		sanitizeRecordInto(extra, meta)
 	}
 
-	const entry: Record<string, unknown> = {
+	const entry = Object.assign(Object.create(null) as Record<string, unknown>, {
 		timestamp,
 		level,
 		msg,
-		...extra,
-	}
+	}, extra)
 
 	return { entry, extra }
 }
@@ -284,11 +332,14 @@ const LEVEL_COLORS: Record<DexLogLevel, string> = {
 const ANSI_ESCAPE_RE =
 	/[\u001b\u009b](?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])|[\u001b\u009b]/g
 
+const CONTROL_AND_SEPARATOR_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g
+
 function sanitizePrettyMessage(msg: string): string {
 	return msg
 		.replace(ANSI_ESCAPE_RE, '')
 		.replace(/\r/g, '\\r')
 		.replace(/\n/g, '\\n')
+		.replace(CONTROL_AND_SEPARATOR_RE, '')
 }
 
 function formatPrettyLine(
@@ -348,13 +399,14 @@ class RotatingFileSink {
 		maxFiles?: number
 	}) {
 		const rawFilename = opts.filename
+		const segments = rawFilename ? rawFilename.split(/[\\/]/) : []
 		if (
 			!rawFilename ||
 			rawFilename.includes('/') ||
 			rawFilename.includes('\\') ||
 			rawFilename.includes('\0') ||
-			rawFilename.includes('..') ||
-			rawFilename === '.' ||
+			segments.includes('..') ||
+			segments.includes('.') ||
 			path.basename(rawFilename) !== rawFilename
 		) {
 			throw new Error(`Invalid log filename: ${String(rawFilename)}`)
@@ -510,17 +562,58 @@ class RotatingFileSink {
 		return true
 	}
 
-	private ensureOpen(todayUtc: string): void {
+	private closeCurrentFd(): void {
+		if (this.fd !== null) {
+			try {
+				closeSync(this.fd)
+			} catch {
+				// ignore close error
+			}
+			this.fd = null
+		}
+	}
+
+	private ensureOpen(todayUtc: string): 'ok' | 'blocked' | 'failed' {
+		if (this.fd !== null) {
+			try {
+				const pathStat = lstatSync(this.activePath)
+				if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
+					this.closeCurrentFd()
+					this.reportError(
+						'Refusing to open symlinked or non-regular log file',
+						this.activePath
+					)
+					return 'blocked'
+				}
+				const fdStat = fstatSync(this.fd)
+				if (fdStat.dev !== pathStat.dev || fdStat.ino !== pathStat.ino) {
+					this.closeCurrentFd()
+					this.currentSize = pathStat.size
+					this.currentDate = this.getUtcDateString(pathStat.mtime)
+				}
+			} catch (err) {
+				const code = (err as { code?: string } | null)?.code
+				this.closeCurrentFd()
+				if (code === 'ENOENT') {
+					this.currentSize = 0
+					this.currentDate = todayUtc
+				} else {
+					this.reportError('Failed to inspect log file', err)
+					return 'failed'
+				}
+			}
+		}
+
 		if (this.fd === null) {
 			try {
 				mkdirSync(this.dir, { recursive: true })
 			} catch (err) {
 				this.reportError('Failed to create log directory', err)
-				return
+				return 'failed'
 			}
 
 			if (!this.validateActivePathNotSymlink()) {
-				return
+				return 'blocked'
 			}
 
 			try {
@@ -534,7 +627,7 @@ class RotatingFileSink {
 					this.currentDate = todayUtc
 				} else {
 					this.reportError('Failed to inspect log file', err)
-					return
+					return 'failed'
 				}
 			}
 		}
@@ -543,15 +636,16 @@ class RotatingFileSink {
 			this.currentSize > 0 &&
 			(this.currentDate !== todayUtc || this.currentSize >= this.maxSizeBytes)
 		) {
-			if (!this.rotate(this.currentDate || todayUtc)) {
-				return
+			if (this.rotate(this.currentDate || todayUtc)) {
+				this.currentDate = todayUtc
+			} else if (!this.validateActivePathNotSymlink()) {
+				return 'blocked'
 			}
-			this.currentDate = todayUtc
 		}
 
 		if (this.fd === null) {
 			if (!this.validateActivePathNotSymlink()) {
-				return
+				return 'blocked'
 			}
 			try {
 				const flags =
@@ -564,23 +658,41 @@ class RotatingFileSink {
 			} catch (err) {
 				this.reportError('Failed to open log file', err)
 				this.fd = null
+				return 'failed'
 			}
 		}
+
+		return 'ok'
 	}
 
 	writeLine(line: string): void {
 		if (this.closed) return
 		const todayUtc = this.getUtcDateString()
-		this.ensureOpen(todayUtc)
-		if (this.fd === null) return
+		const status = this.ensureOpen(todayUtc)
+		if (status === 'blocked') return
 
 		const payload = `${line}\n`
+		if (status === 'failed' || this.fd === null) {
+			try {
+				process.stderr.write(payload)
+			} catch {
+				// ignore stderr write errors
+			}
+			return
+		}
+
 		const byteLen = Buffer.byteLength(payload, 'utf8')
 		try {
 			writeSync(this.fd, payload)
 			this.currentSize += byteLen
 		} catch (err) {
 			this.reportError('Failed to write log entry', err)
+			this.closeCurrentFd()
+			try {
+				process.stderr.write(payload)
+			} catch {
+				// ignore stderr write errors
+			}
 		}
 	}
 
@@ -679,7 +791,15 @@ function createLoggerWithBindings(
 			write('error', msg, meta)
 		},
 		child(childBindings: Record<string, unknown>): DexLogger {
-			const merged = { ...(bindings ?? {}), ...childBindings }
+			const merged = Object.create(null) as Record<string, unknown>
+			if (bindings) {
+				for (const key of Object.keys(bindings)) {
+					if (!UNSAFE_OBJECT_KEYS.has(key)) merged[key] = bindings[key]
+				}
+			}
+			for (const key of Object.keys(childBindings)) {
+				if (!UNSAFE_OBJECT_KEYS.has(key)) merged[key] = childBindings[key]
+			}
 			return createLoggerWithBindings(core, merged, true)
 		},
 		flush(): void {
@@ -835,8 +955,8 @@ function resolveStatusCode(rawStatus: unknown, fallback = 200): number {
 	return fallback
 }
 
-function resolveRequestId(rawHeader: string | null): string {
-	if (rawHeader && VALID_REQUEST_ID_RE.test(rawHeader)) {
+function resolveRequestId(rawHeader: string | null, trustProxy?: boolean): string {
+	if (trustProxy === true && rawHeader && VALID_REQUEST_ID_RE.test(rawHeader)) {
 		return rawHeader
 	}
 	return crypto.randomUUID()
@@ -940,12 +1060,13 @@ interface RequestLogState {
 export function dexLoggerPlugin(opts?: DexLoggerPluginOptions) {
 	const baseLogger = opts?.logger ?? logger
 	const ignore = opts?.ignore
+	const trustProxy = opts?.trustProxy === true
 	const states = new WeakMap<Request, RequestLogState>()
 
 	function getOrInitState(request: Request, set: { headers: Record<string, unknown> }): RequestLogState {
 		let state = states.get(request)
 		if (!state) {
-			const requestId = resolveRequestId(request.headers.get('x-request-id'))
+			const requestId = resolveRequestId(request.headers.get('x-request-id'), trustProxy)
 			state = {
 				requestId,
 				startMs: performance.now(),
@@ -1007,13 +1128,7 @@ export function dexLoggerPlugin(opts?: DexLoggerPluginOptions) {
 			})
 		})
 		.mapResponse({ as: 'global' }, (ctx) => {
-			const responseValue = (ctx as { responseValue?: unknown }).responseValue
-			const status =
-				responseValue instanceof Response
-					? responseValue.status
-					: resolveStatusCode(ctx.set.status, 200)
-			const pathname = getPathname(ctx.request, ctx.path)
-			logCompleted(ctx.request, pathname, status, ctx.set)
+			getOrInitState(ctx.request, ctx.set)
 		})
 		.onAfterResponse({ as: 'global' }, (ctx) => {
 			const responseValue = (ctx as { responseValue?: unknown }).responseValue
@@ -1081,10 +1196,11 @@ function formatConsoleArgs(args: unknown[]): {
 }
 
 /**
- * Intercept `console.log`, `console.info`, `console.warn`, and `console.error`
+ * Intercept `console.debug`, `console.log`, `console.info`, `console.warn`, and `console.error`
  * and record calls into `log` with a re-entrancy guard. Returns a `restore()` function.
  */
 export function installConsoleCapture(log: DexLogger): () => void {
+	const origDebug = console.debug
 	const origLog = console.log
 	const origInfo = console.info
 	const origWarn = console.warn
@@ -1095,7 +1211,7 @@ export function installConsoleCapture(log: DexLogger): () => void {
 	let restored = false
 
 	function wrap(
-		targetLevel: 'info' | 'warn' | 'error',
+		targetLevel: 'debug' | 'info' | 'warn' | 'error',
 		origFn: (...args: unknown[]) => void
 	): (...args: unknown[]) => void {
 		return (...args: unknown[]) => {
@@ -1118,6 +1234,7 @@ export function installConsoleCapture(log: DexLogger): () => void {
 		}
 	}
 
+	console.debug = wrap('debug', origDebug)
 	console.log = wrap('info', origLog)
 	console.info = wrap('info', origInfo)
 	console.warn = wrap('warn', origWarn)
@@ -1126,6 +1243,7 @@ export function installConsoleCapture(log: DexLogger): () => void {
 	return () => {
 		if (restored) return
 		restored = true
+		console.debug = origDebug
 		console.log = origLog
 		console.info = origInfo
 		console.warn = origWarn
@@ -1144,8 +1262,21 @@ function sanitizeFetchUrl(input: string | URL | Request): string {
 					: input == null
 						? ''
 						: String(input)
+	const trimmedLower = raw.trimStart().toLowerCase()
+	if (trimmedLower.startsWith('data:')) {
+		return 'data:[REDACTED]'
+	}
+	if (trimmedLower.startsWith('blob:')) {
+		return 'blob:[REDACTED]'
+	}
 	try {
 		const parsed = new URL(raw)
+		if (parsed.protocol === 'data:') {
+			return 'data:[REDACTED]'
+		}
+		if (parsed.protocol === 'blob:') {
+			return 'blob:[REDACTED]'
+		}
 		if (parsed.origin && parsed.origin !== 'null') {
 			return `${parsed.origin}${parsed.pathname}`
 		}

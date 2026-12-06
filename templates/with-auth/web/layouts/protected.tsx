@@ -5,14 +5,8 @@ export default function ProtectedLayout({ children }: { children: React.ReactNod
   const [checking, setChecking] = useState(true)
 
   useEffect(() => {
-    const token = localStorage.getItem('auth_token')
-    if (!token) {
-      window.location.href = '/login'
-      return
-    }
     api.auth.me.get().then((res) => {
       if (!res.ok) {
-        localStorage.removeItem('auth_token')
         window.location.href = '/login'
       } else {
         setChecking(false)

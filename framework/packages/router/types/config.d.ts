@@ -15,7 +15,10 @@ export type DexConfig = {
     outApiTs?: string;
     apiPrefix?: string;
 };
-export declare function loadDexConfig(startDir?: string): Promise<{
+export type LoadDexConfigOptions = {
+    bypassCache?: boolean;
+};
+export declare function loadDexConfig(startDir?: string, options?: LoadDexConfigOptions): Promise<{
     config: DexConfig;
     root: string;
 }>;

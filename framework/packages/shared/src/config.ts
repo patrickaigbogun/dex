@@ -2,11 +2,13 @@ import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { types } from 'node:util';
 import { formatDexError } from './errors';
 
 export interface LoadConfigOptions {
 	docsPath?: string;
 	label?: string;
+	exportKeys?: readonly string[];
 }
 
 export interface LoadedConfigFile<T = Record<string, unknown>> {
@@ -16,8 +18,9 @@ export interface LoadedConfigFile<T = Record<string, unknown>> {
 
 /**
  * Checks each candidate config path under `rootDir` in order and loads the first match.
- * Parses `.json` via `Bun.file(p).text()` and dynamically imports `.ts/.js/.mjs/.cjs`
- * modules with a cache-busting query string, unwrapping `default`, `dexConfig`, or `config`.
+ * Parses `.json` via `readFile` and dynamically imports `.ts/.js/.mjs/.cjs` modules with
+ * an `mtimeMs`-based cache-busting query string, returning the first matching export from
+ * `opts.exportKeys` (default `['default']`).
  * Returns `null` if no candidate file exists; throws via `formatDexError` if loading fails.
  */
 export async function loadConfigFile<T = Record<string, unknown>>(
@@ -25,15 +28,20 @@ export async function loadConfigFile<T = Record<string, unknown>>(
 	candidates: readonly string[],
 	opts?: LoadConfigOptions
 ): Promise<LoadedConfigFile<T> | null> {
+	const exportKeys = opts?.exportKeys ?? ['default'];
+
 	for (const candidate of candidates) {
 		const p = path.resolve(rootDir, candidate);
 		if (!existsSync(p)) {
 			continue;
 		}
+		let mtimeMs: number | undefined;
 		try {
-			if (!statSync(p).isFile()) {
+			const st = statSync(p);
+			if (!st.isFile()) {
 				continue;
 			}
+			mtimeMs = st.mtimeMs;
 		} catch {
 			continue;
 		}
@@ -44,22 +52,34 @@ export async function loadConfigFile<T = Record<string, unknown>>(
 			if (isJson) {
 				config = JSON.parse(await readFile(p, 'utf8'));
 			} else {
+				const cacheKey = mtimeMs !== undefined ? mtimeMs : Date.now();
 				const mod: Record<string, unknown> | undefined = await import(
-					`${pathToFileURL(p).href}?t=${Date.now()}`
+					`${pathToFileURL(p).href}?t=${cacheKey}`
 				);
-				if (mod && 'default' in mod) {
-					config = mod.default;
-				} else if (mod && 'dexConfig' in mod) {
-					config = mod.dexConfig;
-				} else if (mod && 'config' in mod) {
-					config = mod.config;
-				} else if (mod && 'adaptersConfig' in mod) {
-					config = mod.adaptersConfig;
-				} else {
-					config = mod ?? {};
+				let matched = false;
+				if (mod && typeof mod === 'object') {
+					for (const key of exportKeys) {
+						if (key in mod && mod[key] !== undefined) {
+							config = mod[key];
+							matched = true;
+							break;
+						}
+					}
+				}
+				if (!matched) {
+					const expected =
+						exportKeys.length > 0
+							? exportKeys.map((k) => `'${k}'`).join(', ')
+							: 'a valid export';
+					throw new Error(`Configuration module must export ${expected}.`);
 				}
 			}
-			if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+			if (
+				config === null ||
+				typeof config !== 'object' ||
+				Array.isArray(config) ||
+				types.isModuleNamespaceObject(config)
+			) {
 				throw new Error('Configuration must export a plain JSON object.');
 			}
 			return {

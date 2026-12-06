@@ -1,4 +1,8 @@
-import { createRedisCache, type RedisCacheConfig } from "./redis.ts";
+import {
+  coalesceInFlight,
+  createRedisCache,
+  type RedisCacheConfig,
+} from "./redis.ts";
 import type { DexCache } from "./types.ts";
 
 export { createRedisCache, type RedisCacheConfig } from "./redis.ts";
@@ -22,29 +26,31 @@ function wrapCustomProvider(provider: CustomCacheProvider): DexCache {
     set: (key, value, ttlSeconds) => provider.set(key, value, ttlSeconds),
     del: (key) => provider.del(key),
     has: (key) => provider.has(key),
+    ping: provider.ping ? () => provider.ping!() : undefined,
     close: provider.close ? () => provider.close!() : undefined,
     async remember<T>(
       key: string,
       ttlSeconds: number,
       fn: () => Promise<T> | T,
     ): Promise<T> {
-      const pending = inFlight.get(key);
-      if (pending) {
-        return (await pending) as T;
-      }
-      const task = (async (): Promise<T> => {
+      return await coalesceInFlight(inFlight, key, async () => {
         const existing = await provider.get<T>(key);
-        if (existing !== null || (await provider.has(key))) {
-          return existing as T;
+        if (existing !== null && existing !== undefined) {
+          return existing;
+        }
+        if (await provider.has(key)) {
+          const recheck = await provider.get<T>(key);
+          if (recheck !== null && recheck !== undefined) {
+            return recheck;
+          }
+          if (await provider.has(key)) {
+            return recheck as T;
+          }
         }
         const computed = await fn();
         await provider.set(key, computed, ttlSeconds);
         return computed;
-      })().finally(() => {
-        inFlight.delete(key);
       });
-      inFlight.set(key, task);
-      return await task;
     },
   };
 }

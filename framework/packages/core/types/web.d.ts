@@ -18,6 +18,6 @@ export type MountAppOptions = {
 };
 /**
  * Mount a Dex client application into the DOM using `<FileRouter />`.
- * Automatically hydrates prerendered SSG markup when `#root` already has children.
+ * Automatically hydrates prerendered SSG/SSR markup when hydration markers or non-comment content are present.
  */
 export declare function mountApp(opts: MountAppOptions): void;

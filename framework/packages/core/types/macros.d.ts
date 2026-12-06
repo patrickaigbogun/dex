@@ -171,7 +171,7 @@ export declare function dexMacros(): Elysia<"", {
             } & {
                 responseValue: unknown;
                 response: unknown;
-            }) => void;
+            }) => Response | undefined;
         };
     };
     parser: {};

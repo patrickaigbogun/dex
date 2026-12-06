@@ -24,6 +24,7 @@ export {
   type SmtpMailConfig,
 } from "./smtp.ts";
 export type {
+  DexMailAttachment,
   DexMailer,
   DexMailMessage,
   DexMailProvider,

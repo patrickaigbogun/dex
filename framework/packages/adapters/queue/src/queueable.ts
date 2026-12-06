@@ -46,6 +46,10 @@ export class Queueable {
     return this.driver.registerProcessor(queueName, procName, fn, opts);
   }
 
+  start(): Promise<void> | void {
+    return this.driver.start?.();
+  }
+
   close(): Promise<void> {
     return this.driver.close();
   }

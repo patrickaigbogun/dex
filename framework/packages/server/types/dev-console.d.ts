@@ -3,13 +3,15 @@ export type DevConsoleLevel = 'log' | 'info' | 'warn' | 'error';
 export interface DevConsolePayload {
     level?: DevConsoleLevel;
     args?: unknown[];
-    url?: string;
+}
+export interface DexDevConsoleOptions {
+    enabled?: boolean;
 }
 /**
  * Dev-only Elysia plugin that forwards browser `console.*` and uncaught error reports
  * sent to `POST /__dev/console` into the server terminal.
  */
-export declare function dexDevConsoleRouter(): Elysia<"", {
+export declare function dexDevConsoleRouter(opts?: DexDevConsoleOptions): Elysia<"", {
     decorator: {};
     store: {};
     derive: {};
@@ -60,7 +62,7 @@ export declare function dexDevConsoleRouter(): Elysia<"", {
                 query: unknown;
                 headers: unknown;
                 response: {
-                    200: Response | "Not found" | "Forbidden";
+                    200: Response | "Not found" | "Forbidden" | "Payload Too Large" | "Invalid JSON";
                 };
             };
         };

@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
 	dexBuildVercel,
@@ -43,6 +44,43 @@ export function createVercelAdapter(defaults: VercelAdapterOptions = {}): DexDep
 			const rootDir = path.resolve(opts.rootDir)
 			const outDir = opts.outDir && opts.outDir.length > 0 ? opts.outDir : defaults.outDir
 			const defineArgs = opts.defineArgs ?? defaults.defineArgs
+			const targetOutputDir = outDir
+				? path.resolve(rootDir, outDir)
+				: path.join(rootDir, '.vercel', 'output')
+
+			if (
+				targetOutputDir === rootDir ||
+				!targetOutputDir.startsWith(rootDir + path.sep)
+			) {
+				throw new Error(
+					`Invalid outDir "${outDir}": output directory must be a subdirectory inside rootDir`,
+				)
+			}
+
+			let hasExistingOutput = false
+			if (existsSync(targetOutputDir)) {
+				const entries = await readdir(targetOutputDir)
+				hasExistingOutput = entries.length > 0
+			}
+
+			if (hasExistingOutput && !opts.force) {
+				let existingConfig: VercelBuildOutputConfig | undefined
+				const configPath = path.join(targetOutputDir, 'config.json')
+				if (existsSync(configPath)) {
+					try {
+						existingConfig = JSON.parse(
+							await readFile(configPath, 'utf8'),
+						) as VercelBuildOutputConfig
+					} catch {
+						// Ignore malformed existing config when skipping rebuild
+					}
+				}
+				return {
+					filesWritten: [],
+					outputDir: targetOutputDir,
+					...(existingConfig ? { config: existingConfig } : {}),
+				}
+			}
 
 			if (outDir !== undefined || defineArgs !== undefined) {
 				const { outputDir, config } = await dexBuildVercel({ rootDir, outDir, defineArgs })

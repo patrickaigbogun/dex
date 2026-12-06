@@ -4,6 +4,7 @@ export interface DexCsrfOptions {
     cookieName?: string;
     headerName?: string;
     ignorePaths?: string[];
+    trustProxy?: boolean;
 }
 /**
  * Elysia CSRF protection plugin backed by `Bun.CSRF`.

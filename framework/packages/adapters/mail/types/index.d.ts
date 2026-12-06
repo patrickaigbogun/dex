@@ -3,7 +3,7 @@ import { type SmtpMailConfig } from "./smtp.ts";
 import type { DexMailer, DexMailProvider, DexMailQueue } from "./types.ts";
 export { createHttpMailTransport, type HttpMailConfig, type MailFetch, } from "./http.ts";
 export { buildSmtpMessage, createSmtpTransport, dotStuffSmtpBody, extractEmailAddress, normalizeRecipients, type BuiltSmtpMessage, type SmtpMailConfig, } from "./smtp.ts";
-export type { DexMailer, DexMailMessage, DexMailProvider, DexMailQueue, DexMailResult, MailSendOptions, } from "./types.ts";
+export type { DexMailAttachment, DexMailer, DexMailMessage, DexMailProvider, DexMailQueue, DexMailResult, MailSendOptions, } from "./types.ts";
 export interface MailerSharedConfig {
     from?: string;
     queue?: DexMailQueue;

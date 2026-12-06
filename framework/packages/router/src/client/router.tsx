@@ -63,8 +63,20 @@ function getLazyRouteView(
 		function ResolvedRouteView() {
 			useHead(pageMod.metadata)
 
-			const pageContent = <Page />
-			return Layout ? <Layout>{pageContent}</Layout> : pageContent
+			if (!Layout) {
+				return <Page />
+			}
+
+			const pageContent = (
+				<OutletChildContext.Provider value={null}>
+					<Page />
+				</OutletChildContext.Provider>
+			)
+			return (
+				<OutletChildContext.Provider value={pageContent}>
+					<Layout>{pageContent}</Layout>
+				</OutletChildContext.Provider>
+			)
 		}
 
 		return { default: ResolvedRouteView }
@@ -90,12 +102,22 @@ function isLocalOrIpHost(hostname: string): boolean {
 	)
 }
 
+function getWindowBaseUrl(): string {
+	if (typeof window === 'undefined' || !window.location) return 'http://localhost/'
+	if (window.location.href) return window.location.href
+	const origin = window.location.origin || 'http://localhost'
+	const pathname = window.location.pathname || '/'
+	const search = window.location.search || ''
+	const hash = window.location.hash || ''
+	return `${origin}${pathname}${search}${hash}`
+}
+
 export function resolveSubdomainMount(subdomains: Record<string, string> = DEFAULT_SUBDOMAINS): string | null {
 	if (typeof window === 'undefined') return null
 	const hostname = window.location.hostname.toLowerCase()
 	if (isLocalOrIpHost(hostname)) return null
 	const parts = hostname.split('.')
-	if (parts.length < 2) return null
+	if (parts.length < 3) return null
 	const sub = parts[0]
 	if (!sub) return null
 	const mount = subdomains[sub]
@@ -127,7 +149,7 @@ export function toExternalHref(to?: string, mountPrefix: string | null = null): 
 	if (!to || typeof to !== 'string') return (to as any) || ''
 	if (!mountPrefix || typeof window === 'undefined') return to
 	try {
-		const url = new URL(to, window.location.origin)
+		const url = new URL(to, getWindowBaseUrl())
 		if (url.origin !== window.location.origin) return to
 		const extPath = toExternalPathname(url.pathname, mountPrefix)
 		return `${extPath}${url.search}${url.hash}`
@@ -146,17 +168,21 @@ export function resolveMainDomainSubdomainRedirect(
 	const hostname = window.location.hostname.toLowerCase()
 	if (isLocalOrIpHost(hostname) || hostname.endsWith('.localhost')) return null
 	const norm = normalizePathname(pathname)
+	const configuredSubs = new Set(Object.keys(subdomains).map((s) => s.toLowerCase()))
 	for (const [sub, prefix] of Object.entries(subdomains)) {
 		const lowerSub = sub.toLowerCase()
 		const normPrefix = normalizePathname(prefix)
 		if (!hostname.startsWith(`${lowerSub}.`) && (norm === normPrefix || norm.startsWith(normPrefix + '/'))) {
-			let baseHost = hostname.replace(/^www\./i, '')
-			for (const configuredSub of Object.keys(subdomains)) {
-				const subPrefix = `${configuredSub.toLowerCase()}.`
-				if (baseHost.startsWith(subPrefix)) {
-					baseHost = baseHost.slice(subPrefix.length)
-					break
+			let baseHost = hostname
+			while (true) {
+				const hostParts = baseHost.split('.')
+				if (hostParts.length <= 2) break
+				const lead = hostParts[0]!
+				if (lead === 'www' || configuredSubs.has(lead)) {
+					baseHost = hostParts.slice(1).join('.')
+					continue
 				}
+				break
 			}
 			const extPath = toExternalPathname(norm, normPrefix)
 			const portPart = window.location.port ? `:${window.location.port}` : ''
@@ -169,6 +195,7 @@ export function resolveMainDomainSubdomainRedirect(
 export const RouterContext = createContext<RouterState | null>(null)
 export const LoaderDataContext = createContext<any>(undefined)
 const LoaderNavigatedContext = createContext<boolean>(false)
+const OutletChildContext = createContext<React.ReactNode>(null)
 const OutletContext = createContext<any>(null)
 
 /**
@@ -214,7 +241,7 @@ export function hasUnsafeScheme(to?: string) {
 function isExternalTo(to?: string) {
 	if (!to || typeof to !== 'string' || typeof window === 'undefined') return false
 	try {
-		const url = new URL(to, window.location.origin)
+		const url = new URL(to, getWindowBaseUrl())
 		if (url.protocol !== 'http:' && url.protocol !== 'https:') return true
 		return url.origin !== window.location.origin
 	} catch {
@@ -243,8 +270,7 @@ function normalizeRelForTargetBlank(rel: string | undefined, target: string | un
 
 export function normalizePathname(p: string): string {
 	if (!p) return '/'
-	const stripped = p.replace(/\/+$/, '')
-	return stripped || '/'
+	return '/' + p.split('/').filter(Boolean).join('/')
 }
 
 export function splitPathname(pathname: string): string[] {
@@ -268,7 +294,7 @@ export function matchRoute(segments: RouteSegment[], pathname: string): Params |
 	let i = 0
 	for (const seg of segments) {
 		if (seg.kind === 'static') {
-			if (parts[i] !== seg.value) return null
+			if (parts[i] === undefined || safeDecode(parts[i]!) !== seg.value) return null
 			i++
 			continue
 		}
@@ -344,9 +370,17 @@ export function findMatchingRoute(routes: Route[], pathname: string): { route: R
 	const exactStatic = idx.staticMap.get(norm)
 	if (exactStatic) return { route: exactStatic, params: {} }
 
-	// Bucketed lookup by first static segment
 	const parts = splitPathname(norm)
-	const firstSeg = parts[0]
+	if (norm.includes('%') && parts.length > 0) {
+		const decodedParts = parts.map(safeDecode)
+		if (decodedParts.every((p) => !p.includes('/'))) {
+			const decodedStatic = idx.staticMap.get('/' + decodedParts.join('/'))
+			if (decodedStatic) return { route: decodedStatic, params: {} }
+		}
+	}
+
+	// Bucketed lookup by first static segment
+	const firstSeg = parts[0] !== undefined ? safeDecode(parts[0]) : undefined
 	if (firstSeg !== undefined) {
 		const bucket = idx.byFirstSegment.get(firstSeg)
 		if (bucket) {
@@ -393,11 +427,19 @@ function removeDomNode(node: { remove?: () => void; parentNode?: { removeChild?:
 	}
 }
 
+type ModifiedMetaTag = {
+	tag: HTMLMetaElement
+	prevAttrContent: string | null | undefined
+	prevPropContent: string
+	appliedValue: string
+}
+
 function upsertMetaTag(
 	attr: 'name' | 'property',
 	key: string,
 	value: string,
-	createdTags?: HTMLMetaElement[]
+	createdTags?: HTMLMetaElement[],
+	modifiedTags?: ModifiedMetaTag[]
 ) {
 	if (typeof document === 'undefined') return
 	const selector = `meta[${attr}="${key}"]`
@@ -412,6 +454,20 @@ function upsertMetaTag(
 		}
 		document.head.appendChild(tag)
 		createdTags?.push(tag)
+	} else if (modifiedTags) {
+		const alreadyTracked = createdTags?.includes(tag) || modifiedTags.some((entry) => entry.tag === tag)
+		if (!alreadyTracked) {
+			const prevAttrContent = typeof tag.getAttribute === 'function' ? tag.getAttribute('content') : undefined
+			modifiedTags.push({
+				tag,
+				prevAttrContent,
+				prevPropContent: tag.content,
+				appliedValue: value,
+			})
+		} else {
+			const existing = modifiedTags.find((entry) => entry.tag === tag)
+			if (existing) existing.appliedValue = value
+		}
 	}
 	if (typeof tag.setAttribute === 'function') {
 		tag.setAttribute('content', value)
@@ -419,7 +475,11 @@ function upsertMetaTag(
 	tag.content = value
 }
 
-function applyMetadataInternal(meta?: Metadata, createdTags?: HTMLMetaElement[]): string | undefined {
+function applyMetadataInternal(
+	meta?: Metadata,
+	createdTags?: HTMLMetaElement[],
+	modifiedTags?: ModifiedMetaTag[]
+): string | undefined {
 	if (!meta || typeof document === 'undefined') return undefined
 	const title = typeof meta.title === 'string' ? meta.title : meta.ogTitle
 	if (typeof title === 'string') {
@@ -427,37 +487,37 @@ function applyMetadataInternal(meta?: Metadata, createdTags?: HTMLMetaElement[])
 	}
 
 	if (typeof meta.description === 'string') {
-		upsertMetaTag('name', 'description', meta.description, createdTags)
+		upsertMetaTag('name', 'description', meta.description, createdTags, modifiedTags)
 	}
 
 	const ogTitle = typeof meta.ogTitle === 'string' ? meta.ogTitle : meta.title
 	if (typeof ogTitle === 'string') {
-		upsertMetaTag('property', 'og:title', ogTitle, createdTags)
+		upsertMetaTag('property', 'og:title', ogTitle, createdTags, modifiedTags)
 	}
 
 	const ogDescription = typeof meta.ogDescription === 'string' ? meta.ogDescription : meta.description
 	if (typeof ogDescription === 'string') {
-		upsertMetaTag('property', 'og:description', ogDescription, createdTags)
+		upsertMetaTag('property', 'og:description', ogDescription, createdTags, modifiedTags)
 	}
 
 	if (typeof meta.ogImage === 'string' && isSafeMetaUrl(meta.ogImage)) {
-		upsertMetaTag('property', 'og:image', meta.ogImage, createdTags)
+		upsertMetaTag('property', 'og:image', meta.ogImage, createdTags, modifiedTags)
 	}
 
 	if (typeof meta.ogVideo === 'string' && isSafeMetaUrl(meta.ogVideo)) {
-		upsertMetaTag('property', 'og:video', meta.ogVideo, createdTags)
+		upsertMetaTag('property', 'og:video', meta.ogVideo, createdTags, modifiedTags)
 	}
 
 	if (typeof meta.ogType === 'string') {
-		upsertMetaTag('property', 'og:type', meta.ogType, createdTags)
+		upsertMetaTag('property', 'og:type', meta.ogType, createdTags, modifiedTags)
 	}
 
 	if (typeof meta.url === 'string' && isSafeMetaUrl(meta.url)) {
-		upsertMetaTag('property', 'og:url', meta.url, createdTags)
+		upsertMetaTag('property', 'og:url', meta.url, createdTags, modifiedTags)
 	}
 
 	if (typeof meta.twitterCard === 'string') {
-		upsertMetaTag('name', 'twitter:card', meta.twitterCard, createdTags)
+		upsertMetaTag('name', 'twitter:card', meta.twitterCard, createdTags, modifiedTags)
 	}
 
 	return typeof title === 'string' ? title : undefined
@@ -477,17 +537,35 @@ export type HeadProps = Metadata & {
 
 /**
  * Imperatively update `document.title` and `<meta>` tags from a component effect,
- * cleaning up any `<meta>` tags created by this hook on unmount.
+ * cleaning up any `<meta>` tags created by this hook and restoring modified tags on unmount.
  */
 export function useHead(meta?: Metadata): void {
 	useEffect(() => {
 		if (!meta || typeof document === 'undefined') return
 		const createdTags: HTMLMetaElement[] = []
+		const modifiedTags: ModifiedMetaTag[] = []
 		const prevTitle = document.title
-		const appliedTitle = applyMetadataInternal(meta, createdTags)
+		const appliedTitle = applyMetadataInternal(meta, createdTags, modifiedTags)
 		return () => {
 			for (const tag of createdTags) {
 				removeDomNode(tag)
+			}
+			for (const entry of modifiedTags) {
+				const currentAttr =
+					typeof entry.tag.getAttribute === 'function' ? entry.tag.getAttribute('content') : undefined
+				if (entry.tag.content === entry.appliedValue || currentAttr === entry.appliedValue) {
+					if (entry.prevAttrContent !== undefined && entry.prevAttrContent !== null) {
+						if (typeof entry.tag.setAttribute === 'function') {
+							entry.tag.setAttribute('content', entry.prevAttrContent)
+						}
+						entry.tag.content = entry.prevAttrContent
+					} else {
+						if (typeof entry.tag.removeAttribute === 'function') {
+							entry.tag.removeAttribute('content')
+						}
+						entry.tag.content = entry.prevPropContent ?? ''
+					}
+				}
 			}
 			if (typeof appliedTitle === 'string' && document.title === appliedTitle) {
 				document.title = prevTitle
@@ -519,7 +597,11 @@ export function Head(props: HeadProps) {
 	const ogType = typeof props.ogType === 'string' ? props.ogType : undefined
 	const ogUrl = typeof props.url === 'string' && isSafeMetaUrl(props.url) ? props.url : undefined
 	const canonicalUrl =
-		typeof props.canonical === 'string' && isSafeMetaUrl(props.canonical) ? props.canonical : ogUrl
+		props.canonical !== undefined
+			? typeof props.canonical === 'string' && isSafeMetaUrl(props.canonical)
+				? props.canonical
+				: undefined
+			: ogUrl
 	const twitterCard = typeof props.twitterCard === 'string' ? props.twitterCard : undefined
 
 	return (
@@ -660,11 +742,12 @@ export function usePrefetch(): (to: string) => Promise<void> {
  * Outlet component for nested layout rendering.
  */
 export function Outlet<T = any>(props: { context?: T }) {
-	const currentChild = useContext(OutletContext)
+	const currentChild = useContext(OutletChildContext)
+	if (currentChild == null) return null
 	if (props.context !== undefined) {
 		return <OutletContext.Provider value={props.context}>{currentChild}</OutletContext.Provider>
 	}
-	return currentChild ?? null
+	return currentChild
 }
 
 /**
@@ -692,12 +775,16 @@ function clearHydratedLoaderDataScript(): void {
 	}
 }
 
-async function fetchRouteLoaderData(pathWithSearch: string): Promise<{ hasLoader: boolean; data?: any }> {
+async function fetchRouteLoaderData(
+	pathWithSearch: string,
+	signal?: AbortSignal
+): Promise<{ hasLoader: boolean; data?: any }> {
 	if (typeof fetch !== 'function' || typeof window === 'undefined') {
 		return { hasLoader: false }
 	}
 	const res = await fetch(`/__dex/data?path=${encodeURIComponent(pathWithSearch)}`, {
 		headers: { accept: 'application/json' },
+		...(signal ? { signal } : {}),
 	})
 	const isOk = res && (typeof res.ok === 'boolean' ? res.ok : res.status >= 200 && res.status < 300)
 	if (!isOk) {
@@ -771,8 +858,11 @@ export type LinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {
 function extractTargetPathname(to: string, fallbackPathname: string): string {
 	if (to.startsWith('#')) return fallbackPathname
 	try {
-		const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
-		const url = new URL(to, origin)
+		const base =
+			typeof window !== 'undefined'
+				? getWindowBaseUrl()
+				: `http://localhost${normalizePathname(fallbackPathname)}`
+		const url = new URL(to, base)
 		return normalizePathname(url.pathname)
 	} catch {
 		return normalizePathname(to.split(/[?#]/)[0] || '/')
@@ -803,19 +893,20 @@ function isLinkActive(ctx: RouterState | null, to: string, unsafe: boolean, exac
 export type RedirectProps = {
 	to: string
 	replace?: boolean
+	external?: boolean
 }
 
 /**
  * Declaratively navigate to another route on mount (defaults to `replace: true`).
  */
-export function Redirect({ to, replace = true }: RedirectProps) {
+export function Redirect({ to, replace = true, external }: RedirectProps) {
 	const ctx = useContext(RouterContext)
 	const navigateRef = useRef(ctx?.navigate)
 	navigateRef.current = ctx?.navigate
 
 	useEffect(() => {
-		navigateRef.current?.(to, { replace })
-	}, [to, replace])
+		navigateRef.current?.(to, external !== undefined ? { replace, external } : { replace })
+	}, [to, replace, external])
 
 	return null
 }
@@ -873,7 +964,7 @@ export function Link(props: LinkProps) {
 		return () => {
 			if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
 		}
-	}, [to, prefetch, shouldPrefetch])
+	}, [to, prefetch, shouldPrefetch, unsafe, ctx])
 
 	const handleMouseEnter = (e: React.MouseEvent<HTMLAnchorElement>) => {
 		onMouseEnter?.(e)
@@ -1260,9 +1351,10 @@ type RouterLocationState = {
 	pathname: string
 	search: string
 	hash: string
-	navId: number
 	hasNavigated: boolean
 }
+
+const MAX_SCROLL_POSITIONS = 100
 
 /**
  * Props for the file-based router runtime.
@@ -1284,7 +1376,20 @@ export type FileRouterProps = {
  * concurrent transitions and client-side loader data refresh.
  */
 export function FileRouter(props: FileRouterProps) {
-	const subdomains = props.subdomains ?? DEFAULT_SUBDOMAINS
+	const rawSubdomains = props.subdomains
+	const subdomainsKey = useMemo(() => {
+		if (!rawSubdomains) return ''
+		return JSON.stringify(
+			Object.keys(rawSubdomains)
+				.sort()
+				.map((k) => [k, rawSubdomains[k]])
+		)
+	}, [rawSubdomains])
+	const subdomains = useMemo(
+		() => (rawSubdomains ? { ...rawSubdomains } : DEFAULT_SUBDOMAINS),
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[subdomainsKey]
+	)
 	const mountPrefix = useMemo(() => resolveSubdomainMount(subdomains), [subdomains])
 	const loadingDelayMs = props.loadingDelayMs ?? 150
 
@@ -1295,7 +1400,6 @@ export function FileRouter(props: FileRouterProps) {
 				: '/',
 		search: typeof window !== 'undefined' ? (window.location.search ?? '') : '',
 		hash: typeof window !== 'undefined' ? (window.location.hash ?? '') : '',
-		navId: 0,
 		hasNavigated: false,
 	}))
 
@@ -1315,17 +1419,34 @@ export function FileRouter(props: FileRouterProps) {
 	)
 	const latestPathnameRef = useRef(routerLoc.pathname)
 	latestPathnameRef.current = routerLoc.pathname
-	const latestPathWithSearchRef = useRef(`${routerLoc.pathname}${routerLoc.search}`)
-	latestPathWithSearchRef.current = `${routerLoc.pathname}${routerLoc.search}`
+
+	const setScrollPosition = (key: string, y: number) => {
+		const map = scrollPositionsRef.current
+		if (map.has(key)) {
+			map.delete(key)
+		}
+		map.set(key, y)
+		while (map.size > MAX_SCROLL_POSITIONS) {
+			const oldestKey = map.keys().next().value
+			if (oldestKey === undefined) break
+			map.delete(oldestKey)
+		}
+	}
 
 	const saveCurrentScroll = (pathnameForFallback: string) => {
 		if (typeof window === 'undefined') return
 		const y = typeof window.scrollY === 'number' ? window.scrollY : 0
 		if (currentScrollKeyRef.current) {
-			scrollPositionsRef.current.set(currentScrollKeyRef.current, y)
+			setScrollPosition(currentScrollKeyRef.current, y)
 		}
-		scrollPositionsRef.current.set(pathnameForFallback, y)
+		setScrollPosition(pathnameForFallback, y)
 	}
+
+	useEffect(() => {
+		if (routerLoc.hasNavigated) {
+			clearHydratedLoaderDataScript()
+		}
+	}, [routerLoc.hasNavigated])
 
 	useEffect(() => {
 		if (typeof window === 'undefined') return
@@ -1401,20 +1522,18 @@ export function FileRouter(props: FileRouterProps) {
 				scrollPositionsRef.current.get(nextInternalPath)
 			pendingScrollRef.current = savedY !== undefined ? { type: 'restore', y: savedY } : null
 			currentScrollKeyRef.current = popKey ?? nextInternalPath
-
-			const pathChanged = `${nextInternalPath}${nextSearch}` !== latestPathWithSearchRef.current
-			if (pathChanged) {
-				clearHydratedLoaderDataScript()
-			}
+			latestPathnameRef.current = nextInternalPath
 
 			startTransition(() => {
-				setRouterLoc((prev) => ({
-					pathname: nextInternalPath,
-					search: nextSearch,
-					hash: nextHash,
-					navId: pathChanged ? prev.navId + 1 : prev.navId,
-					hasNavigated: prev.hasNavigated || pathChanged,
-				}))
+				setRouterLoc((prev) => {
+					const pathChanged = `${nextInternalPath}${nextSearch}` !== `${prev.pathname}${prev.search}`
+					return {
+						pathname: nextInternalPath,
+						search: nextSearch,
+						hash: nextHash,
+						hasNavigated: prev.hasNavigated || pathChanged,
+					}
+				})
 			})
 		}
 		window.addEventListener?.('scroll', onScroll, { passive: true })
@@ -1435,12 +1554,18 @@ export function FileRouter(props: FileRouterProps) {
 
 		let url: URL
 		try {
-			url = new URL(to, window.location.origin)
+			url = new URL(to, getWindowBaseUrl())
 		} catch {
 			return
 		}
 
 		if (url.origin !== window.location.origin) {
+			if (!options?.external) {
+				console.warn(
+					`[dex-router] Blocked cross-origin navigation to "${to}". Pass { external: true } to allow external redirects.`
+				)
+				return
+			}
 			if (url.protocol === 'http:' || url.protocol === 'https:') {
 				window.location.assign(url.href)
 			}
@@ -1465,6 +1590,7 @@ export function FileRouter(props: FileRouterProps) {
 		const nextSearch = url.search ?? ''
 		const nextHash = url.hash ?? ''
 		const externalUrl = `${externalPath}${nextSearch}${nextHash}`
+		latestPathnameRef.current = internalPath
 
 		if (options?.replace) {
 			const existingState =
@@ -1486,25 +1612,22 @@ export function FileRouter(props: FileRouterProps) {
 			pendingScrollRef.current = { type: 'top' }
 		}
 
-		const pathChanged = `${internalPath}${nextSearch}` !== latestPathWithSearchRef.current
-		if (pathChanged) {
-			clearHydratedLoaderDataScript()
-		}
-
 		startTransition(() => {
-			setRouterLoc((prev) => ({
-				pathname: internalPath,
-				search: nextSearch,
-				hash: nextHash,
-				navId: pathChanged ? prev.navId + 1 : prev.navId,
-				hasNavigated: prev.hasNavigated || pathChanged,
-			}))
+			setRouterLoc((prev) => {
+				const pathChanged = `${internalPath}${nextSearch}` !== `${prev.pathname}${prev.search}`
+				return {
+					pathname: internalPath,
+					search: nextSearch,
+					hash: nextHash,
+					hasNavigated: prev.hasNavigated || pathChanged,
+				}
+			})
 		})
 	}
 
 	const prefetch = async (to: string): Promise<void> => {
 		try {
-			const url = new URL(to, typeof window !== 'undefined' ? window.location.origin : 'http://localhost')
+			const url = new URL(to, typeof window !== 'undefined' ? getWindowBaseUrl() : 'http://localhost/')
 			const targetPath = toInternalPathname(url.pathname, mountPrefix)
 			const match = findMatchingRoute(props.routes, targetPath)
 			if (!match) return
@@ -1531,12 +1654,30 @@ export function FileRouter(props: FileRouterProps) {
 	const pathWithSearch = `${routerLoc.pathname}${routerLoc.search}`
 	const hasMatch = Boolean(match)
 	const routeHasLoader = match?.route.hasLoader
+	const loaderAbortRef = useRef<AbortController | null>(null)
 	const loaderPromise = useMemo(() => {
+		if (loaderAbortRef.current) {
+			loaderAbortRef.current.abort()
+			loaderAbortRef.current = null
+		}
 		if (!routerLoc.hasNavigated || !hasMatch || routeHasLoader === false) return undefined
-		const p = fetchRouteLoaderData(pathWithSearch).then((res) => (res.hasLoader ? res.data : undefined))
+		const controller = typeof AbortController === 'function' ? new AbortController() : null
+		loaderAbortRef.current = controller
+		const p = fetchRouteLoaderData(pathWithSearch, controller?.signal).then((res) =>
+			res.hasLoader ? res.data : undefined
+		)
 		p.catch(() => {})
 		return p
 	}, [routerLoc.hasNavigated, pathWithSearch, hasMatch, routeHasLoader, retryNonce])
+
+	useEffect(() => {
+		return () => {
+			if (loaderAbortRef.current) {
+				loaderAbortRef.current.abort()
+				loaderAbortRef.current = null
+			}
+		}
+	}, [])
 
 	const loaderContextValue = routerLoc.hasNavigated ? loaderPromise : undefined
 
@@ -1572,19 +1713,21 @@ export function FileRouter(props: FileRouterProps) {
 		window.scrollTo?.(0, 0)
 	}
 
+	const query = useMemo(() => new URLSearchParams(routerLoc.search), [routerLoc.search])
+
 	const ctxValue: RouterState = useMemo(
 		() => ({
 			pathname: routerLoc.pathname,
 			search: routerLoc.search,
 			hash: routerLoc.hash,
 			params: match?.params ?? {},
-			query: new URLSearchParams(routerLoc.search),
+			query,
 			isNavigating: isPending,
 			navigate,
 			prefetch,
 			resolveHref,
 		}),
-		[routerLoc.pathname, routerLoc.search, routerLoc.hash, match?.params, isPending, mountPrefix]
+		[routerLoc.pathname, routerLoc.search, routerLoc.hash, match?.params, query, isPending, mountPrefix]
 	)
 
 	const GlobalLayout = props.GlobalLayout
@@ -1594,6 +1737,11 @@ export function FileRouter(props: FileRouterProps) {
 		if (match) {
 			pageModuleCache.delete(match.route.importPage)
 			lazyRouteViewCache.delete(match.route)
+		}
+		if (props.layouts) {
+			for (const loader of Object.values(props.layouts)) {
+				layoutModuleCache.delete(loader)
+			}
 		}
 		setRetryNonce((n) => n + 1)
 	}

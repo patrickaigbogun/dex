@@ -5,14 +5,22 @@ import type { DexStorage } from "./types.ts";
 export {
   createBrowserStorage,
   type BrowserStorage,
+  type BrowserStorageClearOptions,
   type BrowserStorageConfig,
   type BrowserStorageSetOptions,
 } from "./browser.ts";
 export { createFsStorage, type FsStorageConfig } from "./fs.ts";
-export { createS3Storage, type S3StorageConfig } from "./s3.ts";
+export {
+  createS3Storage,
+  type S3Credentials,
+  type S3StorageConfig,
+} from "./s3.ts";
 export type {
   DexStorage,
+  DexStreamingStorage,
   StorageData,
+  StorageListOptions,
+  StorageListResult,
   StoragePresignOptions,
   StoragePutOptions,
 } from "./types.ts";

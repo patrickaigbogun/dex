@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/patrickaigbogun/dex/cli/internal/core"
 )
 
 func captureStdout(t *testing.T, fn func() error) (string, error) {
@@ -351,6 +353,12 @@ func TestCmdUpdate_FailureCleanupAndNoOp(t *testing.T) {
 		dexHome := t.TempDir()
 		t.Setenv("DEX_HOME", dexHome)
 
+		origSums := fetchReleaseSHA256Sums
+		t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+		fetchReleaseSHA256Sums = func(repo, tag string) (map[string]string, error) {
+			return map[string]string{asset: strings.Repeat("a", 64)}, nil
+		}
+
 		err := CmdUpdate(
 			"v0.5.0",
 			"testowner/dex",
@@ -528,4 +536,122 @@ func TestCmdPrune_SafetyGuards(t *testing.T) {
 			t.Fatalf("expected CmdPrune to fail when versions directory is empty")
 		}
 	})
+}
+
+func TestCmdUpdate_FetchesSHA256SumsBeforeDownloadAndUsesGitHubWebBaseURL(t *testing.T) {
+	dexHome := t.TempDir()
+	t.Setenv("DEX_HOME", dexHome)
+
+	_, _, _, asset, err := GetHostPlatformAsset()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(repo, tag string) (map[string]string, error) {
+		return nil, errors.New("404 missing SHA256SUMS")
+	}
+
+	downloadCalled := false
+	err = CmdUpdate("v0.9.0", "owner/dex", true, "v0.1.0", nil, func(url, dest string) error {
+		downloadCalled = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "SHA256SUMS") {
+		t.Fatalf("expected SHA256SUMS error, got %v", err)
+	}
+	if downloadCalled {
+		t.Fatalf("expected downloadFile NOT to be called when SHA256SUMS fetch fails")
+	}
+
+	// Verify GitHubWebBaseURL is used to construct download URL
+	origWeb := core.GitHubWebBaseURL
+	core.GitHubWebBaseURL = "https://mirror.example.test"
+	t.Cleanup(func() { core.GitHubWebBaseURL = origWeb })
+
+	payload := []byte("#!/bin/sh\necho ok\n")
+	sum := sha256.Sum256(payload)
+	fetchReleaseSHA256Sums = func(repo, tag string) (map[string]string, error) {
+		return map[string]string{asset: hex.EncodeToString(sum[:])}, nil
+	}
+	var gotURL string
+	err = CmdUpdate("v0.9.1", "owner/dex", true, "v0.1.0", nil, func(url, dest string) error {
+		gotURL = url
+		return os.WriteFile(dest, payload, 0o755)
+	})
+	if err != nil {
+		t.Fatalf("CmdUpdate failed: %v", err)
+	}
+	if !strings.HasPrefix(gotURL, "https://mirror.example.test/owner/dex/releases/download/v0.9.1/") {
+		t.Fatalf("expected URL using GitHubWebBaseURL, got %q", gotURL)
+	}
+}
+
+func TestVersionManager_SymlinkValidation(t *testing.T) {
+	outside := t.TempDir()
+	dexHome := t.TempDir()
+	t.Setenv("DEX_HOME", dexHome)
+
+	if err := os.Symlink(outside, filepath.Join(dexHome, "versions")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	if err := CmdVersions(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected CmdVersions to reject symlinked versions dir, got %v", err)
+	}
+	if err := CmdPrune(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected CmdPrune to reject symlinked versions dir, got %v", err)
+	}
+	if err := SetActiveDexVersion(dexHome, "v0.1.0", ""); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected SetActiveDexVersion to reject symlinked versions dir, got %v", err)
+	}
+}
+
+func TestCmdTag_CleanTreeCheckAndNoPush(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return string(out)
+	}
+
+	runGit("init")
+	runGit("config", "user.email", "test@dex.local")
+	runGit("config", "user.name", "Dex Test")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial")
+	// Add unreachable origin remote to prove --no-push does not try to push
+	runGit("remote", "add", "origin", "/nonexistent-remote-repo")
+
+	// Dirty tree must fail
+	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdTagWithOptions("patch", repoDir, true); err == nil || !strings.Contains(err.Error(), "uncommitted") {
+		t.Fatalf("expected dirty tree error, got %v", err)
+	}
+	_ = os.Remove(filepath.Join(repoDir, "dirty.txt"))
+
+	// Clean tree with --no-push succeeds without touching origin
+	out, err := captureStdout(t, func() error {
+		return CmdTagWithOptions("patch", repoDir, true)
+	})
+	if err != nil {
+		t.Fatalf("CmdTagWithOptions(--no-push) failed: %v", err)
+	}
+	if !strings.Contains(out, "--no-push") || !strings.Contains(out, "v0.0.1") {
+		t.Fatalf("unexpected --no-push output: %q", out)
+	}
 }

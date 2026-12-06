@@ -186,7 +186,7 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	if installedRoot != tmpDir {
 		t.Fatalf("installedRoot = %q, want %q", installedRoot, tmpDir)
 	}
-	wantDeps := []string{"drizzle-orm", "better-auth", "bullmq"}
+	wantDeps := []string{"@dex/adapter-db", "drizzle-orm", "better-auth", "bullmq"}
 	if !reflect.DeepEqual(installedDeps, wantDeps) {
 		t.Fatalf("installedDeps = %v, want %v", installedDeps, wantDeps)
 	}
@@ -709,6 +709,63 @@ func TestCmdConstructCombinedAdaptersAndDeploy(t *testing.T) {
 	} {
 		if !fileExists(filepath.Join(tmpDir, rel)) {
 			t.Fatalf("expected %s to be created", rel)
+		}
+	}
+}
+
+func TestCmdConstructMatchesJSConfigExtension(t *testing.T) {
+	tmpDir := t.TempDir()
+	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
+	deployDir := filepath.Join(tmpDir, "config", "deploy")
+	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(deployDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(adaptersDir, "index.js"), []byte("export default { db: true, cache: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "index.js"), []byte("export default { vercel: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmpDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--no-install"})); err != nil {
+		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+
+	for _, rel := range []string{
+		filepath.Join("config", "adapters", "db.js"),
+		filepath.Join("config", "adapters", "cache.js"),
+		"drizzle.config.js",
+		filepath.Join("config", "deploy", "vercel.js"),
+	} {
+		full := filepath.Join(tmpDir, rel)
+		data, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatalf("expected %s to be created: %v", rel, err)
+		}
+		text := string(data)
+		if strings.Contains(text, "import type") || strings.Contains(text, "satisfies") {
+			t.Fatalf("expected JS stub %s not to contain TypeScript syntax, got:\n%s", rel, text)
+		}
+	}
+	for _, tsRel := range []string{
+		filepath.Join("config", "adapters", "db.ts"),
+		"drizzle.config.ts",
+		filepath.Join("config", "deploy", "vercel.ts"),
+	} {
+		if fileExists(filepath.Join(tmpDir, tsRel)) {
+			t.Fatalf("did not expect TS stub %s for .js project config", tsRel)
 		}
 	}
 }

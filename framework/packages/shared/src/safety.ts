@@ -1,3 +1,4 @@
+import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 const UNSAFE_SCHEME_PREFIXES = ['javascript:', 'data:', 'vbscript:'] as const;
@@ -61,11 +62,57 @@ export function isSafeHttpUrl(raw: string): boolean {
 	}
 }
 
+export interface SafeRelativePathOptions {
+	allowRoot?: boolean;
+}
+
+function canonicalizeWithNearestAncestor(targetPath: string): string {
+	const resolved = path.resolve(targetPath);
+	const remainder: string[] = [];
+	let current = resolved;
+
+	while (true) {
+		try {
+			const real = realpathSync(current);
+			return remainder.length > 0 ? path.join(real, ...remainder.reverse()) : real;
+		} catch (err: any) {
+			if (err?.code !== 'ENOENT') {
+				throw err;
+			}
+			// Reject dangling symlinks rather than walking past them to an ancestor
+			try {
+				if (lstatSync(current).isSymbolicLink()) {
+					throw new Error(`Invalid path "${targetPath}": unresolvable symbolic link.`);
+				}
+			} catch (lstatErr: any) {
+				if (lstatErr?.code !== 'ENOENT') {
+					throw lstatErr;
+				}
+			}
+			const parent = path.dirname(current);
+			if (parent === current) {
+				return resolved;
+			}
+			remainder.push(path.basename(current));
+			current = parent;
+		}
+	}
+}
+
 /**
  * Validates that `relPath` is a safe relative path (no null bytes, backslashes,
- * leading `/`, or `..` traversal) and returns the resolved path inside `baseDir`.
+ * leading `/`, `..` traversal, or symlink escapes) and returns the canonicalized
+ * path inside `rootDir`. Rejects paths equal to `rootDir` (such as `.`) unless
+ * `allowRoot` is `true`.
  */
-export function assertSafeRelativePath(baseDir: string, relPath: string): string {
+export function assertSafeRelativePath(
+	rootDir: string,
+	relPath: string,
+	opts?: SafeRelativePathOptions | boolean
+): string {
+	if (typeof rootDir !== 'string' || rootDir.length === 0) {
+		throw new Error('Invalid root directory: path must be a non-empty string.');
+	}
 	if (typeof relPath !== 'string' || relPath.length === 0) {
 		throw new Error('Invalid relative path: path must be a non-empty string.');
 	}
@@ -84,13 +131,24 @@ export function assertSafeRelativePath(baseDir: string, relPath: string): string
 		throw new Error(`Invalid relative path "${relPath}": path traversal ("..") is not allowed.`);
 	}
 
-	const resolvedBase = path.resolve(baseDir);
-	const resolvedTarget = path.resolve(resolvedBase, relPath);
-	const basePrefix = resolvedBase.endsWith(path.sep) ? resolvedBase : `${resolvedBase}${path.sep}`;
+	const allowRoot = typeof opts === 'boolean' ? opts : (opts?.allowRoot ?? false);
+	const canonicalRoot = canonicalizeWithNearestAncestor(rootDir);
+	const resolvedTarget = path.resolve(canonicalRoot, relPath);
+	const canonicalTarget = canonicalizeWithNearestAncestor(resolvedTarget);
 
-	if (!resolvedTarget.startsWith(basePrefix)) {
+	if (canonicalTarget === canonicalRoot) {
+		if (allowRoot) {
+			return canonicalRoot;
+		}
+		throw new Error(
+			`Invalid relative path "${relPath}": resolved path escapes base directory (root path is not allowed).`
+		);
+	}
+
+	const rootPrefix = canonicalRoot.endsWith(path.sep) ? canonicalRoot : `${canonicalRoot}${path.sep}`;
+	if (!canonicalTarget.startsWith(rootPrefix)) {
 		throw new Error(`Invalid relative path "${relPath}": resolved path escapes base directory.`);
 	}
 
-	return resolvedTarget;
+	return canonicalTarget;
 }

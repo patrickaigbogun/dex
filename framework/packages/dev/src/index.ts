@@ -7,12 +7,29 @@ export * from './deploy'
 export type Spawned = { name: string; proc: ReturnType<typeof Bun.spawn> }
 
 /**
+ * Options for `spawnGroup`.
+ */
+export type SpawnGroupOptions = {
+	/** Optional callback invoked instead of `process.exit(code)` when the group shuts down. */
+	onShutdown?: (code: number) => void | Promise<void>
+	/** Milliseconds to wait after `SIGTERM` before escalating to `SIGKILL` (default: 5000). */
+	killTimeoutMs?: number
+}
+
+/**
  * Spawn a set of tasks and terminate the group if any exits non-zero.
  */
-export function spawnGroup(tasks: Array<{ name: string; cmd: string[] }>) {
+export function spawnGroup(
+	tasks: Array<{ name: string; cmd: string[] }>,
+	opts?: SpawnGroupOptions
+) {
 	const processes: Spawned[] = []
 	const raw = process.env.DEX_DEV_RAW === '1' || process.env.DEX_DEV_RAW === 'true'
 	const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR
+	const killTimeoutMs =
+		typeof opts?.killTimeoutMs === 'number' && Number.isFinite(opts.killTimeoutMs) && opts.killTimeoutMs >= 0
+			? opts.killTimeoutMs
+			: 5000
 
 	const tagColors = ['\x1b[36m', '\x1b[35m', '\x1b[34m', '\x1b[32m', '\x1b[33m']
 	const reset = '\x1b[0m'
@@ -48,6 +65,80 @@ export function spawnGroup(tasks: Array<{ name: string; cmd: string[] }>) {
 		if (buf.length) onLine(buf.replace(/\r$/, ''))
 	}
 
+	let listenersDetached = false
+	const onSigint = () => {
+		void shutdown(0)
+	}
+	const onSigterm = () => {
+		void shutdown(0)
+	}
+
+	function detachListeners() {
+		if (listenersDetached) return
+		listenersDetached = true
+		process.off('SIGINT', onSigint)
+		process.off('SIGTERM', onSigterm)
+	}
+
+	let shutdownPromise: Promise<void> | null = null
+
+	function shutdown(code = 0): Promise<void> {
+		if (shutdownPromise) return shutdownPromise
+		detachListeners()
+
+		shutdownPromise = (async () => {
+			for (const { proc } of processes) {
+				if (proc.exitCode !== null || proc.signalCode !== null) continue
+				try {
+					proc.kill('SIGTERM')
+				} catch {
+					// ignore
+				}
+			}
+
+			const allExited = Promise.allSettled(processes.map(({ proc }) => proc.exited))
+			let timer: ReturnType<typeof setTimeout> | undefined
+			let timedOut = false
+
+			try {
+				await Promise.race([
+					allExited,
+					new Promise<void>((resolve) => {
+						timer = setTimeout(() => {
+							timedOut = true
+							resolve()
+						}, killTimeoutMs)
+						if (typeof timer.unref === 'function') timer.unref()
+					}),
+				])
+			} finally {
+				if (timer !== undefined) {
+					clearTimeout(timer)
+				}
+			}
+
+			if (timedOut) {
+				for (const { proc } of processes) {
+					if (proc.exitCode !== null || proc.signalCode !== null) continue
+					try {
+						proc.kill('SIGKILL')
+					} catch {
+						// ignore
+					}
+				}
+				await allExited
+			}
+
+			if (opts?.onShutdown) {
+				await opts.onShutdown(code)
+			} else {
+				process.exit(code)
+			}
+		})()
+
+		return shutdownPromise
+	}
+
 	function spawn(name: string, cmd: string[]) {
 		const proc = Bun.spawn(cmd, {
 			stdout: raw ? 'inherit' : 'pipe',
@@ -74,30 +165,23 @@ export function spawnGroup(tasks: Array<{ name: string; cmd: string[] }>) {
 		}
 
 		proc.exited.then((code) => {
-			if (code !== 0) {
+			if (code !== 0 && !shutdownPromise) {
 				console.error(`[dex-dev] ${name} exited with code ${code}`)
-				shutdown(code)
+				void shutdown(code)
 			}
 		})
 
 		return proc
 	}
 
-	function shutdown(code = 0) {
-		for (const { proc } of processes) {
-			try {
-				proc.kill('SIGTERM')
-			} catch {
-				// ignore
-			}
-		}
-		process.exit(code)
-	}
-
-	process.on('SIGINT', () => shutdown(0))
-	process.on('SIGTERM', () => shutdown(0))
+	process.on('SIGINT', onSigint)
+	process.on('SIGTERM', onSigterm)
 
 	for (const t of tasks) spawn(t.name, t.cmd)
+
+	void Promise.allSettled(processes.map(({ proc }) => proc.exited)).then(() => {
+		detachListeners()
+	})
 
 	return { shutdown, processes }
 }

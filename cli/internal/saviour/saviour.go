@@ -174,6 +174,18 @@ func RunSaviour(w io.Writer, args []string, cliVersion string) error {
 	key := stripFlagPrefix(raw)
 	topic, ok := topicLookup[strings.ToLower(key)]
 	if !ok {
+		candidate := strings.ToLower(key)
+		if validateSafeTopicToken(candidate) == nil {
+			content, err := loadCachedTopicDoc(candidate, ver)
+			if err != nil {
+				return err
+			}
+			if content != "" {
+				trimmed := strings.TrimRight(content, "\n")
+				_, err = fmt.Fprintf(w, "%s\n\n---\nWeb: %s/%s\nDocs version: v%s (cached)\n", trimmed, WebDocsBaseURL, candidate, ver)
+				return err
+			}
+		}
 		return fmt.Errorf("unknown saviour topic %q (available topics: %s)", raw, availableTopicsList())
 	}
 
@@ -244,18 +256,35 @@ func cacheDirForVersion(cliVersion string) (dexHome string, cacheDir string, err
 	return dexHome, cacheDir, nil
 }
 
-func loadTopicDoc(topic Topic, cliVersion string) (content string, source string, err error) {
+func loadCachedTopicDoc(topicName, cliVersion string) (string, error) {
 	dexHome, cacheDir, err := cacheDirForVersion(cliVersion)
-	if err == nil {
-		cachedPath := filepath.Join(cacheDir, topic.Name+".md")
-		if err := assertNoSymlinkPath(dexHome, cachedPath); err != nil {
-			return "", "", err
+	if err != nil {
+		return "", nil
+	}
+	cachedPath, err := core.SafeJoin(cacheDir, topicName+".md")
+	if err != nil {
+		return "", err
+	}
+	if err := core.AssertNoSymlinkPath(dexHome, cachedPath); err != nil {
+		return "", err
+	}
+	data, readErr := readLimitedFile(cachedPath, maxDocBytes)
+	if readErr != nil {
+		if os.IsNotExist(readErr) {
+			return "", nil
 		}
-		if data, readErr := readLimitedFile(cachedPath, maxDocBytes); readErr == nil {
-			return string(data), "cached", nil
-		} else if !os.IsNotExist(readErr) {
-			return "", "", readErr
-		}
+		return "", readErr
+	}
+	return string(data), nil
+}
+
+func loadTopicDoc(topic Topic, cliVersion string) (content string, source string, err error) {
+	cached, err := loadCachedTopicDoc(topic.Name, cliVersion)
+	if err != nil {
+		return "", "", err
+	}
+	if cached != "" {
+		return cached, "cached", nil
 	}
 
 	embeddedBytes, err := embeddedDocs.ReadFile("docs/" + topic.Name + ".md")
@@ -499,17 +528,9 @@ func fetchBytes(reqURL string, maxBytes int64) ([]byte, int, error) {
 	req.Header.Set("User-Agent", "dex-cli-saviour")
 
 	client := &http.Client{
-		Transport: saviourTransport,
-		Timeout:   core.FetchTimeout(),
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if len(via) > 0 && (via[0].URL.Scheme == "https" || via[len(via)-1].URL.Scheme == "https") && r.URL.Scheme != "https" {
-				return fmt.Errorf("refusing insecure redirect from HTTPS to %s", r.URL.Scheme)
-			}
-			return nil
-		},
+		Transport:     saviourTransport,
+		Timeout:       core.FetchTimeout(),
+		CheckRedirect: core.SafeCheckRedirect,
 	}
 
 	resp, err := client.Do(req)
@@ -582,51 +603,12 @@ func ensureSafeCacheDir(dexHome, cacheDir string) error {
 	return nil
 }
 
-func assertNoSymlinkPath(rootDir, targetPath string) error {
-	cleanRoot := filepath.Clean(rootDir)
-	cleanTarget := filepath.Clean(targetPath)
-
-	rel, err := filepath.Rel(cleanRoot, cleanTarget)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("unsafe cache path: %s", targetPath)
-	}
-
-	if info, err := os.Lstat(cleanRoot); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to read through symlinked DEX_HOME: %s", cleanRoot)
-		}
-	} else if os.IsNotExist(err) {
-		return nil
-	} else {
-		return err
-	}
-
-	cur := cleanRoot
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to use symlinked cache path: %s", cur)
-		}
-	}
-	return nil
-}
-
 func writeSafeCachedDoc(dexHome, cacheDir, topicName string, data []byte) error {
 	targetPath, err := core.SafeJoin(cacheDir, topicName+".md")
 	if err != nil {
 		return err
 	}
-	if err := assertNoSymlinkPath(dexHome, targetPath); err != nil {
+	if err := core.AssertNoSymlinkPath(dexHome, targetPath); err != nil {
 		return err
 	}
 
@@ -654,7 +636,7 @@ func writeSafeCachedDoc(dexHome, cacheDir, topicName string, data []byte) error 
 		return err
 	}
 
-	if err := assertNoSymlinkPath(dexHome, targetPath); err != nil {
+	if err := core.AssertNoSymlinkPath(dexHome, targetPath); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {

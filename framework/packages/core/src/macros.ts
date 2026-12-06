@@ -1,4 +1,5 @@
 import { Elysia, StatusMap } from 'elysia'
+import { normalizeApiPrefix } from './server-shared'
 
 export type DexCacheMacroOption =
 	| number
@@ -29,6 +30,16 @@ function resolveResponseStatus(responseValue: unknown, rawStatus: unknown): numb
 	return 200
 }
 
+function hasHeader(headers: Record<string, unknown>, name: string): boolean {
+	const target = name.toLowerCase()
+	for (const [key, value] of Object.entries(headers)) {
+		if (key.toLowerCase() === target && value !== undefined && value !== '') {
+			return true
+		}
+	}
+	return false
+}
+
 /**
  * Elysia plugin providing declarative Dex route macros (e.g. `cache`).
  */
@@ -56,9 +67,25 @@ export function dexMacros() {
 			return {
 				afterHandle({ set, responseValue }) {
 					const status = resolveResponseStatus(responseValue, set.status)
-					if (status >= 200 && status < 300) {
-						set.headers['cache-control'] = cacheControl
+					if (status < 200 || status >= 300) {
+						return
 					}
+					if (hasHeader(set.headers as Record<string, unknown>, 'cache-control')) {
+						return
+					}
+					if (responseValue instanceof Response) {
+						if (responseValue.headers.has('cache-control')) {
+							return
+						}
+						const headers = new Headers(responseValue.headers)
+						headers.set('cache-control', cacheControl)
+						return new Response(responseValue.body, {
+							status: responseValue.status,
+							statusText: responseValue.statusText,
+							headers,
+						})
+					}
+					set.headers['cache-control'] = cacheControl
 				},
 			}
 		},
@@ -74,12 +101,5 @@ export function mountWebHandler(
 	prefix: string,
 	handler: DexWebHandler
 ): any {
-	let normalized = prefix.trim()
-	if (!normalized.startsWith('/')) {
-		normalized = `/${normalized}`
-	}
-	if (normalized.length > 1 && normalized.endsWith('/')) {
-		normalized = normalized.slice(0, -1)
-	}
-	return app.mount(normalized, handler)
+	return app.mount(normalizeApiPrefix(prefix), handler)
 }

@@ -9,7 +9,6 @@ export default function DashboardPage() {
   useEffect(() => {
     api.auth.me.get().then((res) => {
       if (!res.ok) {
-        localStorage.removeItem('auth_token')
         window.location.href = '/login'
         return
       }
@@ -17,8 +16,8 @@ export default function DashboardPage() {
     })
   }, [])
 
-  function logout() {
-    localStorage.removeItem('auth_token')
+  async function logout() {
+    await api.auth.logout.post()
     window.location.href = '/login'
   }
 

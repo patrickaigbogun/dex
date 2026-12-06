@@ -8,5 +8,6 @@ export interface DexCache {
     ttlSeconds: number,
     fn: () => Promise<T> | T,
   ): Promise<T>;
+  ping?(): Promise<string>;
   close?(): Promise<void> | void;
 }

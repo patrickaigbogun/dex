@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -901,7 +903,7 @@ func TestDownloadToFile_CleansUpPartialOnError(t *testing.T) {
 		}
 	})
 
-	t.Run("truncated response removes partial file", func(t *testing.T) {
+		t.Run("truncated response removes partial file", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Length", "1024")
 			w.WriteHeader(http.StatusOK)
@@ -926,4 +928,83 @@ func TestDownloadToFile_CleansUpPartialOnError(t *testing.T) {
 			t.Fatalf("expected partial dest file %s to be removed on error, stat err=%v", dest, err)
 		}
 	})
+}
+
+func TestParseArgs_DoubleDashAndIndices(t *testing.T) {
+	args := ParseArgs([]string{"--tag", "db", "db", "generate", "--", "--help", "-v", "extra"})
+	wantPos := []string{"db", "generate", "--help", "-v", "extra"}
+	if !reflect.DeepEqual(args.Positional, wantPos) {
+		t.Fatalf("Positional = %v, want %v", args.Positional, wantPos)
+	}
+	if args.HasFlag("help") || args.HasFlag("v") {
+		t.Fatalf("expected flags after -- not to be parsed as flags")
+	}
+	if args.PositionalIndex(0) != 2 || args.PositionalIndex(1) != 3 {
+		t.Fatalf("unexpected positional indices: pos0=%d pos1=%d", args.PositionalIndex(0), args.PositionalIndex(1))
+	}
+}
+
+func TestGetTemplateTgzPathFromURL_SecurityAndCache(t *testing.T) {
+	t.Setenv("DEX_CACHE_DIR", t.TempDir())
+
+	// 1. Reject non-HTTPS non-loopback URLs
+	if _, _, err := GetTemplateTgzPathFromURL("http://example.com/template.tgz", false); err == nil {
+		t.Fatalf("expected non-loopback http:// URL to be rejected")
+	}
+	if _, _, err := GetTemplateTgzPathFromURL("file:///tmp/template.tgz", false); err == nil {
+		t.Fatalf("expected file:// URL to be rejected")
+	}
+
+	payload := []byte("fake-tgz-payload")
+	sum := sha256.Sum256(payload)
+	validHash := hex.EncodeToString(sum[:])
+
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	// 2. Loopback 127.0.0.1 works and rejects mismatched --template-sha256
+	if _, _, err := GetTemplateTgzPathFromURLWithSHA256(srv.URL+"/t.tgz", strings.Repeat("0", 64), true); err == nil {
+		t.Fatalf("expected mismatched template-sha256 to fail")
+	}
+
+	// 3. Matching --template-sha256 succeeds and writes .sha256 sidecar
+	p, cacheState, err := GetTemplateTgzPathFromURLWithSHA256(srv.URL+"/t.tgz", validHash, false)
+	if err != nil {
+		t.Fatalf("expected valid template URL fetch to succeed: %v", err)
+	}
+	if cacheState != "miss" {
+		t.Fatalf("expected miss on first fetch, got %q", cacheState)
+	}
+	sidecar, err := ReadCacheSHA256(p)
+	if err != nil || sidecar != validHash {
+		t.Fatalf("expected sidecar %s, got %q err=%v", validHash, sidecar, err)
+	}
+
+	// 4. Valid cache hit within TTL succeeds without network hit
+	prevHits := hits
+	_, cacheState, err = GetTemplateTgzPathFromURLWithSHA256(srv.URL+"/t.tgz", validHash, false)
+	if err != nil || cacheState != "hit" || hits != prevHits {
+		t.Fatalf("expected cache hit without download, got state=%q err=%v hits=%d/%d", cacheState, err, hits, prevHits)
+	}
+
+	// 5. Missing/tampered sidecar invalidates cache hit and re-downloads
+	if err := os.Remove(CacheSHA256SidecarPath(p)); err != nil {
+		t.Fatal(err)
+	}
+	_, cacheState, err = GetTemplateTgzPathFromURLWithSHA256(srv.URL+"/t.tgz", "", false)
+	if err != nil || cacheState != "miss" || hits != prevHits+1 {
+		t.Fatalf("expected missing sidecar to force re-download, got state=%q err=%v hits=%d", cacheState, err, hits)
+	}
+
+	// 6. Expired TTL does not serve indefinite cache hit
+	t.Setenv("DEX_TEMPLATE_CACHE_TTL_MS", "1")
+	time.Sleep(10 * time.Millisecond)
+	_, cacheState, err = GetTemplateTgzPathFromURL(srv.URL+"/t.tgz", false)
+	if err != nil || cacheState != "miss" {
+		t.Fatalf("expected expired TTL to re-download, got state=%q err=%v", cacheState, err)
+	}
 }

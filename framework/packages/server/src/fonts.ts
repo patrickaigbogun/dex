@@ -73,7 +73,7 @@ function normalizeFonts(fonts?: DexFontsConfig): NormalizedFontSpec[] {
 			const candidateVar = rawVar ? (rawVar.startsWith('--') ? rawVar : `--${rawVar}`) : `--font-${key}`
 			const variable = /^--[a-zA-Z0-9_-]+$/.test(candidateVar) ? candidateVar : `--font-${key}`
 			const rawWeights = spec.weights !== undefined ? spec.weights.trim() : '100..900'
-			const weights = /^[0-9.;]+$/.test(rawWeights) ? rawWeights : '100..900'
+			const weights = /^(?:\d+\.\.\d+|\d+(?:;\d+)*)$/.test(rawWeights) ? rawWeights : '100..900'
 			const display = (spec.display && VALID_DISPLAYS.has(spec.display) ? spec.display : 'swap') as NormalizedFontSpec['display']
 			result.push({
 				key,
@@ -90,42 +90,62 @@ function normalizeFonts(fonts?: DexFontsConfig): NormalizedFontSpec[] {
 	return result
 }
 
+function buildFamilyParam(entry: NormalizedFontSpec): string {
+	const encodedFamily = encodeURIComponent(entry.family).replace(/%20/g, '+')
+	if (entry.ital) {
+		if (entry.weights.includes('..')) {
+			return `family=${encodedFamily}:ital,wght@0,${entry.weights};1,${entry.weights}`
+		}
+		if (entry.weights) {
+			const weights = entry.weights
+				.split(';')
+				.map((w) => w.trim())
+				.filter(Boolean)
+			const tuples = [
+				...weights.map((w) => `0,${w}`),
+				...weights.map((w) => `1,${w}`),
+			]
+			return `family=${encodedFamily}:ital,wght@${tuples.join(';')}`
+		}
+		return `family=${encodedFamily}:ital@0;1`
+	}
+	if (entry.weights) {
+		return `family=${encodedFamily}:wght@${entry.weights}`
+	}
+	return `family=${encodedFamily}`
+}
+
+/**
+ * Build Google Fonts CSS2 stylesheet URLs grouped by `display` strategy.
+ * Returns an empty array when no Google-hosted fonts are configured.
+ */
+export function buildGoogleFontsUrls(fonts: DexFontsConfig): string[] {
+	const entries = normalizeFonts(fonts).filter((f) => f.provider !== 'none')
+	if (entries.length === 0) return []
+
+	const groups = new Map<NormalizedFontSpec['display'], string[]>()
+	for (const entry of entries) {
+		let params = groups.get(entry.display)
+		if (!params) {
+			params = []
+			groups.set(entry.display, params)
+		}
+		params.push(buildFamilyParam(entry))
+	}
+
+	const urls: string[] = []
+	for (const [display, familyParams] of groups.entries()) {
+		urls.push(`https://fonts.googleapis.com/css2?${familyParams.join('&')}&display=${display}`)
+	}
+	return urls
+}
+
 /**
  * Build a Google Fonts CSS2 stylesheet URL from a Dex fonts config.
  * Returns null when no Google-hosted fonts are configured.
  */
 export function buildGoogleFontsUrl(fonts: DexFontsConfig): string | null {
-	const entries = normalizeFonts(fonts).filter((f) => f.provider !== 'none')
-	if (entries.length === 0) return null
-
-	const familyParams: string[] = []
-	for (const entry of entries) {
-		const encodedFamily = encodeURIComponent(entry.family).replace(/%20/g, '+')
-		if (entry.ital) {
-			if (entry.weights.includes('..')) {
-				familyParams.push(`family=${encodedFamily}:ital,wght@0,${entry.weights};1,${entry.weights}`)
-			} else if (entry.weights) {
-				const weights = entry.weights
-					.split(';')
-					.map((w) => w.trim())
-					.filter(Boolean)
-				const tuples = [
-					...weights.map((w) => `0,${w}`),
-					...weights.map((w) => `1,${w}`),
-				]
-				familyParams.push(`family=${encodedFamily}:ital,wght@${tuples.join(';')}`)
-			} else {
-				familyParams.push(`family=${encodedFamily}:ital@0;1`)
-			}
-		} else if (entry.weights) {
-			familyParams.push(`family=${encodedFamily}:wght@${entry.weights}`)
-		} else {
-			familyParams.push(`family=${encodedFamily}`)
-		}
-	}
-
-	const display = entries[0]?.display ?? 'swap'
-	return `https://fonts.googleapis.com/css2?${familyParams.join('&')}&display=${display}`
+	return buildGoogleFontsUrls(fonts)[0] ?? null
 }
 
 /**
@@ -134,18 +154,39 @@ export function buildGoogleFontsUrl(fonts: DexFontsConfig): string | null {
 export function injectGoogleFonts(html: string, fonts?: DexFontsConfig): string {
 	const entries = normalizeFonts(fonts)
 	if (entries.length === 0) return html
-	if (html.includes('id="dex-fonts-theme"')) return html
+
+	let hasThemeStyle = false
+	let hasPreconnectApi = false
+	let hasPreconnectStatic = false
+	new HTMLRewriter()
+		.on('#dex-fonts-theme', {
+			element() {
+				hasThemeStyle = true
+			},
+		})
+		.on('link[rel="preconnect"]', {
+			element(el) {
+				const href = el.getAttribute('href')
+				if (href === 'https://fonts.googleapis.com') hasPreconnectApi = true
+				if (href === 'https://fonts.gstatic.com') hasPreconnectStatic = true
+			},
+		})
+		.transform(html)
+
+	if (hasThemeStyle) return html
 
 	const tags: string[] = []
-	const url = buildGoogleFontsUrl(fonts!)
-	if (url) {
-		if (!html.includes('https://fonts.googleapis.com')) {
+	const urls = buildGoogleFontsUrls(fonts!)
+	if (urls.length > 0) {
+		if (!hasPreconnectApi) {
 			tags.push('<link rel="preconnect" href="https://fonts.googleapis.com">')
 		}
-		if (!html.includes('https://fonts.gstatic.com')) {
+		if (!hasPreconnectStatic) {
 			tags.push('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>')
 		}
-		tags.push(`<link rel="stylesheet" href="${escapeHtmlAttr(url)}">`)
+		for (const url of urls) {
+			tags.push(`<link rel="stylesheet" href="${escapeHtmlAttr(url)}">`)
+		}
 	}
 
 	const rootVars = entries

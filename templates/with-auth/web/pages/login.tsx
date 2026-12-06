@@ -2,15 +2,15 @@ import React, { useState } from 'react'
 import { api } from '../../lib/auth'
 
 export default function LoginPage() {
-  const [username, setUsername] = useState('admin')
-  const [password, setPassword] = useState('password')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
   const [error, setError] = useState('')
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
+    setError('')
     const res = await api.auth.login.post({ body: { username, password } })
-    if (res.data && (res.data as any).token) {
-      localStorage.setItem('auth_token', (res.data as any).token)
+    if (res.ok) {
       window.location.href = '/dashboard'
     } else {
       setError('Invalid username or password')

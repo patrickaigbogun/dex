@@ -30,6 +30,7 @@ export declare function detectLoaderExport(src: string, filePath: string): boole
 export declare function generateLayouts(opts?: {
     layoutsDir?: string;
     outTs?: string;
+    bypassConfigCache?: boolean;
 }): Promise<void>;
 /**
  * Generate file-system based routes from the pages directory.
@@ -40,6 +41,7 @@ export declare function generateFsRoutes(opts?: {
     outJson?: string;
     cache?: boolean;
     cacheFile?: string;
+    bypassConfigCache?: boolean;
 }): Promise<void>;
 export type WatchFsRoutesOptions = {
     pagesDir?: string;

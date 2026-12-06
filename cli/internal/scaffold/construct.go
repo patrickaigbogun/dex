@@ -21,19 +21,22 @@ type envVarEntry struct {
 }
 
 type adapterSpec struct {
-	deps     []string
-	devDeps  []string
-	envVars  []envVarEntry
-	stubBody string
+	deps    []string
+	devDeps []string
+	envVars []envVarEntry
+	body    string
 }
 
-const drizzleConfigBody = `import { createDrizzleConfig } from '@dex/adapter-db'
+func drizzleConfigStub(ext string) string {
+	schemaPath := "./db/schema" + ext
+	return fmt.Sprintf(`import { createDrizzleConfig } from '@dex/adapter-db'
 import dbConfig from './config/adapters/db'
 
 export default createDrizzleConfig(
-	typeof dbConfig === 'object' && dbConfig !== null ? dbConfig : { schema: './db/schema.ts' },
+	typeof dbConfig === 'object' && dbConfig !== null ? dbConfig : { schema: '%s' },
 )
-`
+`, schemaPath)
+}
 
 var knownAdapters = []string{"db", "auth", "storage", "mail", "cache", "queue"}
 
@@ -53,25 +56,48 @@ var deployConfigCandidates = []string{
 	filepath.Join("config", "deploy", "index.json"),
 }
 
-func deployStubBody(target string) string {
-	return fmt.Sprintf("import type { DexDeployConfig } from '@dex/core'\n\nexport default {\n\t// Override %s deployment options here\n} satisfies NonNullable<DexDeployConfig['%s']>\n", target, target)
+func resolveStubExt(cfgPath, projectRoot string) string {
+	for _, p := range []string{cfgPath} {
+		if ext := filepath.Ext(p); ext == ".ts" || ext == ".js" || ext == ".mjs" {
+			return ext
+		}
+	}
+	if proj, err := core.FindProjectRoot(projectRoot); err == nil && proj != nil {
+		if ext := filepath.Ext(proj.ConfigPath); ext == ".ts" || ext == ".js" || ext == ".mjs" {
+			return ext
+		}
+	}
+	return ".ts"
+}
+
+func deployStubBody(target, ext string) string {
+	if ext == ".ts" {
+		return fmt.Sprintf("import type { DexDeployConfig } from '@dex/core'\n\nexport default {\n\t// Override %s deployment options here\n} satisfies NonNullable<DexDeployConfig['%s']>\n", target, target)
+	}
+	return fmt.Sprintf("export default {\n\t// Override %s deployment options here\n}\n", target)
+}
+
+func adapterStubBody(name string, spec adapterSpec, ext string) string {
+	body := spec.body
+	if ext != ".ts" {
+		body = strings.ReplaceAll(body, "./db/schema.ts", "./db/schema"+ext)
+		return fmt.Sprintf("export default %s\n", body)
+	}
+	return fmt.Sprintf("import type { DexAdaptersConfig } from '@dex/core'\n\nexport default %s satisfies DexAdaptersConfig['%s']\n", body, name)
 }
 
 var adapterSpecs = map[string]adapterSpec{
 	"db": {
-		deps:    []string{"drizzle-orm"},
+		deps:    []string{"@dex/adapter-db", "drizzle-orm"},
 		devDeps: []string{"drizzle-kit"},
 		envVars: []envVarEntry{
 			{Key: "DATABASE_URL", DefaultVal: "file:./dex.db"},
 		},
-		stubBody: `import type { DexAdaptersConfig } from '@dex/core'
-
-export default {
+		body: `{
 	driver: 'sqlite',
 	url: () => process.env.DATABASE_URL,
 	schema: './db/schema.ts',
-} satisfies DexAdaptersConfig['db']
-`,
+}`,
 	},
 	"auth": {
 		deps: []string{"better-auth"},
@@ -79,14 +105,11 @@ export default {
 			{Key: "BETTER_AUTH_SECRET", DefaultVal: ""},
 			{Key: "BETTER_AUTH_URL", DefaultVal: "http://localhost:7990"},
 		},
-		stubBody: `import type { DexAdaptersConfig } from '@dex/core'
-
-export default {
+		body: `{
 	provider: 'better-auth',
 	basePath: '/api/auth',
 	secret: () => process.env.BETTER_AUTH_SECRET,
-} satisfies DexAdaptersConfig['auth']
-`,
+}`,
 	},
 	"storage": {
 		deps: nil,
@@ -96,14 +119,11 @@ export default {
 			{Key: "S3_ACCESS_KEY_ID", DefaultVal: ""},
 			{Key: "S3_SECRET_ACCESS_KEY", DefaultVal: ""},
 		},
-		stubBody: `import type { DexAdaptersConfig } from '@dex/core'
-
-export default {
+		body: `{
 	driver: 's3',
 	bucket: process.env.S3_BUCKET,
 	endpoint: process.env.S3_ENDPOINT,
-} satisfies DexAdaptersConfig['storage']
-`,
+}`,
 	},
 	"mail": {
 		deps: nil,
@@ -114,39 +134,30 @@ export default {
 			{Key: "SMTP_PASS", DefaultVal: ""},
 			{Key: "MAIL_FROM", DefaultVal: ""},
 		},
-		stubBody: `import type { DexAdaptersConfig } from '@dex/core'
-
-export default {
+		body: `{
 	transport: 'smtp',
 	host: process.env.SMTP_HOST,
-} satisfies DexAdaptersConfig['mail']
-`,
+}`,
 	},
 	"cache": {
 		deps: nil,
 		envVars: []envVarEntry{
 			{Key: "REDIS_URL", DefaultVal: "redis://localhost:6379"},
 		},
-		stubBody: `import type { DexAdaptersConfig } from '@dex/core'
-
-export default {
+		body: `{
 	driver: 'redis',
 	url: () => process.env.REDIS_URL,
-} satisfies DexAdaptersConfig['cache']
-`,
+}`,
 	},
 	"queue": {
 		deps: []string{"bullmq"},
 		envVars: []envVarEntry{
 			{Key: "REDIS_URL", DefaultVal: "redis://localhost:6379"},
 		},
-		stubBody: `import type { DexAdaptersConfig } from '@dex/core'
-
-export default {
+		body: `{
 	driver: 'bullmq',
 	url: () => process.env.REDIS_URL,
-} satisfies DexAdaptersConfig['queue']
-`,
+}`,
 	},
 }
 
@@ -400,10 +411,6 @@ func findExportedObjectStart(s string) int {
 		}
 	}
 	return -1
-}
-
-func findKeywordOutsideStrings(s, kw string) int {
-	return findKeywordOutsideStringsFrom(s, kw, 0)
 }
 
 func findKeywordOutsideStringsFrom(s, kw string, start int) int {
@@ -733,38 +740,42 @@ Options:
 		content string
 	}
 
+	adapterExt := resolveStubExt(adaptersCfgPath, root)
+	deployExt := resolveStubExt(deployCfgPath, root)
+
 	files := make([]fileAction, 0, len(enabledAdapters)+len(enabledDeploy)+1)
 	for _, name := range enabledAdapters {
 		spec, ok := adapterSpecs[name]
 		if !ok {
 			continue
 		}
-		rel := filepath.Join("config", "adapters", name+".ts")
+		rel := filepath.Join("config", "adapters", name+adapterExt)
 		full := filepath.Join(root, rel)
 		files = append(files, fileAction{
 			path:    full,
 			relPath: rel,
 			exists:  fileExists(full),
-			content: spec.stubBody,
+			content: adapterStubBody(name, spec, adapterExt),
 		})
 	}
 	if slices.Contains(enabledAdapters, "db") {
-		drizzlePath := filepath.Join(root, "drizzle.config.ts")
+		drizzleRel := "drizzle.config" + adapterExt
+		drizzlePath := filepath.Join(root, drizzleRel)
 		files = append(files, fileAction{
 			path:    drizzlePath,
-			relPath: "drizzle.config.ts",
+			relPath: drizzleRel,
 			exists:  fileExists(drizzlePath),
-			content: drizzleConfigBody,
+			content: drizzleConfigStub(adapterExt),
 		})
 	}
 	for _, target := range enabledDeploy {
-		rel := filepath.Join("config", "deploy", target+".ts")
+		rel := filepath.Join("config", "deploy", target+deployExt)
 		full := filepath.Join(root, rel)
 		files = append(files, fileAction{
 			path:    full,
 			relPath: rel,
 			exists:  fileExists(full),
-			content: deployStubBody(target),
+			content: deployStubBody(target, deployExt),
 		})
 	}
 
@@ -835,7 +846,7 @@ Options:
 	}
 
 	if len(missingEnv) > 0 {
-		if err := rejectSymlinksUnderRoot(root, envExamplePath); err != nil {
+		if err := core.AssertNoSymlinkPath(root, envExamplePath); err != nil {
 			return fmt.Errorf("failed to inspect .env.example: %w", err)
 		}
 		if err := core.StepRun("Update root .env.example", func() error {

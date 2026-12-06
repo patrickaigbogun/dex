@@ -148,6 +148,28 @@ function isPromiseLike(val: unknown): val is PromiseLike<unknown> {
 	return (typeof val === 'object' || typeof val === 'function') && val !== null && 'then' in val && typeof (val as any).then === 'function'
 }
 
+function suppressUnhandledRejection(val: PromiseLike<unknown>): void {
+	if (typeof (val as Promise<unknown>).catch === 'function') {
+		;(val as Promise<unknown>).catch(() => {})
+	} else {
+		val.then(undefined, () => {})
+	}
+}
+
+function cloneDefaultValue<T>(value: T): T {
+	if (typeof value !== 'object' || value === null) {
+		return value
+	}
+	try {
+		return structuredClone(value)
+	} catch (err) {
+		throw new TypeError(
+			'Invalid schema default() value: object defaults must be cloneable with structuredClone.',
+			{ cause: err }
+		)
+	}
+}
+
 function normalizeZodError(err: unknown): ValidationIssue[] {
 	if (err && typeof err === 'object') {
 		const rawIssues = (err as any).issues ?? (err as any).errors
@@ -175,13 +197,22 @@ export function safeValidate<S extends Schema<any>>(schema: S, input: unknown): 
 	if ('~standard' in schema && schema['~standard']?.version === 1) {
 		const res = schema['~standard'].validate(input)
 		if (isPromiseLike(res)) {
-			throw new Error('Async schema validation is not supported in synchronous safeValidate()')
+			suppressUnhandledRejection(res)
+			throw new Error(
+				'Async schema validation is not supported in synchronous safeValidate(); use safeValidateAsync() instead.'
+			)
 		}
 		return normalizeStandardResult(res) as ValidationResult<Infer<S>>
 	}
 
 	if ('safeParse' in schema && typeof schema.safeParse === 'function') {
 		const res = schema.safeParse(input)
+		if (isPromiseLike(res)) {
+			suppressUnhandledRejection(res)
+			throw new Error(
+				'Async schema validation is not supported in synchronous safeValidate(); use safeValidateAsync() instead.'
+			)
+		}
 		if (res.success) {
 			return { ok: true, data: res.data }
 		}
@@ -189,22 +220,33 @@ export function safeValidate<S extends Schema<any>>(schema: S, input: unknown): 
 	}
 
 	if ('parse' in schema && typeof schema.parse === 'function') {
+		let res: unknown
 		try {
-			return { ok: true, data: schema.parse(input) }
+			res = schema.parse(input)
 		} catch (err) {
 			return { ok: false, issues: normalizeZodError(err) }
 		}
+		if (isPromiseLike(res)) {
+			suppressUnhandledRejection(res)
+			throw new Error(
+				'Async schema validation is not supported in synchronous safeValidate(); use safeValidateAsync() instead.'
+			)
+		}
+		return { ok: true, data: res as Infer<S> }
 	}
 
 	throw new TypeError('Unsupported schema: expected Standard Schema v1, Zod-like safeParse/parse, or v.* schema')
 }
 
-async function safeValidateAsync<S extends Schema<any>>(
+/**
+ * Validate `input` against `schema` asynchronously without throwing validation failures.
+ */
+export async function safeValidateAsync<S extends Schema<any>>(
 	schema: S,
 	input: unknown
 ): Promise<ValidationResult<Infer<S>>> {
 	if (!schema || typeof schema !== 'object') {
-		throw new TypeError('Invalid schema passed to validate')
+		throw new TypeError('Invalid schema passed to safeValidateAsync')
 	}
 
 	if ('~standard' in schema && schema['~standard']?.version === 1) {
@@ -212,7 +254,24 @@ async function safeValidateAsync<S extends Schema<any>>(
 		return normalizeStandardResult(res) as ValidationResult<Infer<S>>
 	}
 
-	return safeValidate(schema, input)
+	if ('safeParse' in schema && typeof schema.safeParse === 'function') {
+		const res = await schema.safeParse(input)
+		if (res.success) {
+			return { ok: true, data: res.data as Infer<S> }
+		}
+		return { ok: false, issues: normalizeZodError(res.error) }
+	}
+
+	if ('parse' in schema && typeof schema.parse === 'function') {
+		try {
+			const data = await schema.parse(input)
+			return { ok: true, data: data as Infer<S> }
+		} catch (err) {
+			return { ok: false, issues: normalizeZodError(err) }
+		}
+	}
+
+	throw new TypeError('Unsupported schema: expected Standard Schema v1, Zod-like safeParse/parse, or v.* schema')
 }
 
 /**
@@ -227,7 +286,8 @@ export function validate<S extends Schema<any>>(schema: S, input: unknown): Infe
 }
 
 function createSchema<TOutput>(
-	run: (input: unknown) => ValidationResult<TOutput>
+	run: (input: unknown) => ValidationResult<TOutput>,
+	hasDefault = false
 ): DexSchema<TOutput> {
 	const schema: DexSchema<TOutput> = {
 		'~standard': {
@@ -256,26 +316,27 @@ function createSchema<TOutput>(
 			return res.data
 		},
 		optional(): DexSchema<TOutput | undefined> {
+			if (hasDefault) {
+				return createSchema<TOutput | undefined>((input) => run(input), true)
+			}
 			return createSchema<TOutput | undefined>((input) => {
 				if (input === undefined) {
 					return { ok: true, data: undefined }
 				}
 				return run(input)
-			})
+			}, false)
 		},
 		default(defaultValue: Exclude<TOutput, undefined>): DexSchema<Exclude<TOutput, undefined>> {
+			cloneDefaultValue(defaultValue)
 			return createSchema<Exclude<TOutput, undefined>>((input) => {
 				if (input === undefined) {
 					return {
 						ok: true,
-						data:
-							typeof defaultValue === 'object' && defaultValue !== null
-								? structuredClone(defaultValue)
-								: defaultValue,
+						data: cloneDefaultValue(defaultValue),
 					}
 				}
 				return run(input) as ValidationResult<Exclude<TOutput, undefined>>
-			})
+			}, true)
 		},
 	}
 
@@ -469,6 +530,11 @@ export const v = {
 	object<Shape extends Record<string, Schema<any>>>(
 		shape: Shape
 	): DexSchema<ObjectOutput<Shape>> {
+		for (const key of Object.getOwnPropertyNames(shape)) {
+			if (DANGEROUS_KEYS.has(key)) {
+				throw new TypeError(`Unsafe key "${key}" is not allowed in v.object() schema`)
+			}
+		}
 		const entries = Object.entries(shape)
 		return createSchema<ObjectOutput<Shape>>((input) => {
 			if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -641,24 +707,7 @@ function extractElysiaValidationIssues(error: unknown): ValidationIssue[] {
 				return parsed.errors.map((issue: any) => normalizeElysiaIssue(issue))
 			}
 		} catch {
-			// Fall through to validator / error.all inspection
-		}
-	}
-
-	// In production mode, re-run synchronous Standard Schema validators to preserve `{ key }` paths and all issues
-	const std = err.validator?.['~standard'] ?? err.validator?.schema?.['~standard']
-	if (std && std.version === 1 && typeof std.validate === 'function') {
-		try {
-			const res = std.validate(err.value)
-			if (!isPromiseLike(res) && res && Array.isArray(res.issues) && res.issues.length > 0) {
-				return res.issues.map((issue: StandardSchemaV1Issue) => ({
-					path: normalizePath(issue.path),
-					message:
-						typeof issue.message === 'string' && issue.message.length > 0 ? issue.message : 'Validation failed',
-				}))
-			}
-		} catch {
-			// Fall through to error.all / error.valueError
+			// Fall through to error.all / error.valueError inspection
 		}
 	}
 
@@ -699,10 +748,8 @@ export function dexValidationErrorHandler() {
 			}
 			if (code === 'VALIDATION') {
 				if ((error as any)?.type === 'response') {
-					if (error && typeof error === 'object') {
-						;(error as { status?: number }).status = 500
-					}
-					return undefined
+					set.status = 500
+					return { error: 'Internal Server Error' }
 				}
 				set.status = 422
 				return { error: 'Validation failed', issues: extractElysiaValidationIssues(error) }

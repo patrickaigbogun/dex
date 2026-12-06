@@ -1,11 +1,10 @@
 import type {
 	PieClient,
-	PieMethod,
 	PieOptions,
 	PieRequestOptions,
 	PieResponse,
 } from './types'
-import { computeDelayMs, normalizeRetryOptions, shouldRetryAttempt, sleep } from './retry'
+import { computeDelayMs, createAbortError, normalizeRetryOptions, shouldRetryAttempt, sleep } from './retry'
 
 const HTTP_VERBS = new Set(['get', 'post', 'put', 'delete', 'patch', 'head', 'options'])
 
@@ -17,14 +16,16 @@ async function resolveHeaders(
 
 	if (globalHeaders) {
 		const resolved = typeof globalHeaders === 'function' ? await globalHeaders() : globalHeaders
-		for (const [k, v] of Object.entries(resolved)) {
-			if (v !== undefined && v !== null) headers.set(k, v)
+		if (resolved && typeof resolved === 'object') {
+			for (const [k, v] of Object.entries(resolved)) {
+				if (v !== undefined && v !== null) headers.set(k, String(v))
+			}
 		}
 	}
 
-	if (callHeaders) {
+	if (callHeaders && typeof callHeaders === 'object') {
 		for (const [k, v] of Object.entries(callHeaders)) {
-			if (v !== undefined && v !== null) headers.set(k, v)
+			if (v !== undefined && v !== null) headers.set(k, String(v))
 		}
 	}
 
@@ -62,54 +63,105 @@ function formatQueryString(query?: Record<string, any>): string {
 	return qs ? `?${qs}` : ''
 }
 
-function isAbsoluteUrl(val: string): boolean {
-	return /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(val.replace(/^[\x00-\x1f\s]+/, '').trim())
+function validateBaseUrl(rawBase: string, isExplicitOverride: boolean): string {
+	if (rawBase === '') {
+		if (isExplicitOverride) {
+			throw new Error('[dex-pie] Invalid baseUrl override: cannot be empty')
+		}
+		return ''
+	}
+
+	if (/[\x00-\x1f\x7f]/.test(rawBase)) {
+		throw new Error('[dex-pie] Invalid baseUrl: control characters are not allowed')
+	}
+
+	const trimmed = rawBase.trim()
+	if (!trimmed) {
+		throw new Error('[dex-pie] Invalid baseUrl: cannot be empty or whitespace')
+	}
+
+	if (trimmed.includes('\\')) {
+		throw new Error('[dex-pie] Invalid baseUrl: backslashes are not allowed')
+	}
+
+	if (/^\/{2,}/.test(trimmed)) {
+		throw new Error('[dex-pie] Invalid baseUrl: protocol-relative URLs are not allowed')
+	}
+
+	if (trimmed.startsWith('/')) {
+		return trimmed.replace(/\/+$/, '')
+	}
+
+	let parsed: URL
+	try {
+		parsed = new URL(trimmed)
+	} catch {
+		throw new Error(`[dex-pie] Invalid baseUrl: ${rawBase}`)
+	}
+
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+		throw new Error(`[dex-pie] Unsupported baseUrl protocol: ${parsed.protocol}`)
+	}
+
+	return trimmed.replace(/\/+$/, '')
 }
 
-function isCrossOriginOverride(clientBaseUrl: string | undefined, overrideBaseUrl: string | undefined): boolean {
-	if (!overrideBaseUrl) return false
-	const trimmedOverride = overrideBaseUrl.replace(/^[\x00-\x1f\s]+|[\x00-\x1f\s]+$/g, '')
-	if (!trimmedOverride) return false
-	const normalizedOverride = trimmedOverride.replace(/[\x00-\x1f\x7f\s]+/g, '')
-	if (
-		normalizedOverride.startsWith('//') ||
-		normalizedOverride.startsWith('/\\') ||
-		normalizedOverride.startsWith('\\/') ||
-		normalizedOverride.startsWith('\\\\')
-	) {
+function getOverrideCrossOriginState(
+	effectiveClientBase: string,
+	validatedOverride: string
+): { isCrossOrigin: boolean; overrideOrigin: string | null } {
+	const browserOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : null
+	const isRelativeOverride = validatedOverride === '' || validatedOverride.startsWith('/')
+
+	if (!isRelativeOverride) {
+		const overrideOrigin = new URL(validatedOverride).origin
+		if (effectiveClientBase && !effectiveClientBase.startsWith('/')) {
+			return {
+				isCrossOrigin: overrideOrigin !== new URL(effectiveClientBase).origin,
+				overrideOrigin,
+			}
+		}
+		if (browserOrigin) {
+			return {
+				isCrossOrigin: overrideOrigin !== browserOrigin,
+				overrideOrigin,
+			}
+		}
+		return { isCrossOrigin: true, overrideOrigin }
+	}
+
+	if (effectiveClientBase && !effectiveClientBase.startsWith('/')) {
+		const clientOrigin = new URL(effectiveClientBase).origin
+		if (browserOrigin) {
+			return {
+				isCrossOrigin: new URL(validatedOverride || '/', browserOrigin).origin !== clientOrigin,
+				overrideOrigin: browserOrigin,
+			}
+		}
+		return { isCrossOrigin: true, overrideOrigin: null }
+	}
+
+	return { isCrossOrigin: false, overrideOrigin: browserOrigin }
+}
+
+function isAllowedCrossOrigin(clientOptions: PieOptions, overrideOrigin: string | null): boolean {
+	if (clientOptions.allowCrossOriginBaseUrl === true) {
 		return true
 	}
-
-	const effectiveClientBase = (clientBaseUrl ?? getDefaultBaseUrl()).replace(/^[\x00-\x1f\s]+|[\x00-\x1f\s]+$/g, '')
-	const browserOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : null
-
-	if (isAbsoluteUrl(normalizedOverride)) {
+	if (!overrideOrigin || !Array.isArray(clientOptions.allowedOrigins)) {
+		return false
+	}
+	for (const entry of clientOptions.allowedOrigins) {
+		if (typeof entry !== 'string') continue
 		try {
-			const overrideOrigin = new URL(normalizedOverride).origin
-			if (effectiveClientBase && isAbsoluteUrl(effectiveClientBase)) {
-				return overrideOrigin !== new URL(effectiveClientBase).origin
+			const parsed = new URL(entry.trim())
+			if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin === overrideOrigin) {
+				return true
 			}
-			if (browserOrigin) {
-				return overrideOrigin !== browserOrigin
-			}
-			return true
 		} catch {
-			return true
+			continue
 		}
 	}
-
-	if (effectiveClientBase && isAbsoluteUrl(effectiveClientBase)) {
-		try {
-			const clientOrigin = new URL(effectiveClientBase).origin
-			if (browserOrigin) {
-				return new URL(trimmedOverride, browserOrigin).origin !== clientOrigin
-			}
-			return true
-		} catch {
-			return true
-		}
-	}
-
 	return false
 }
 
@@ -117,16 +169,42 @@ async function executeRequest<TData, TError>(
 	method: string,
 	segments: string[],
 	options: PieRequestOptions | undefined,
-	clientOptions: PieOptions
+	clientOptions: PieOptions,
+	segmentError?: string | null
 ): Promise<PieResponse<TData, TError>> {
-	const base = (options?.baseUrl ?? clientOptions.baseUrl ?? getDefaultBaseUrl()).replace(/\/+$/, '')
+	if (segmentError) {
+		throw new Error(segmentError)
+	}
+
+	const rawClientBase = clientOptions.baseUrl ?? getDefaultBaseUrl()
+	const effectiveClientBase = validateBaseUrl(rawClientBase, false)
+
+	let base = effectiveClientBase
+	let skipGlobalHeaders = false
+
+	if (options?.baseUrl !== undefined) {
+		const validatedOverride = validateBaseUrl(options.baseUrl, true)
+		const { isCrossOrigin, overrideOrigin } = getOverrideCrossOriginState(effectiveClientBase, validatedOverride)
+		if (isCrossOrigin) {
+			if (!isAllowedCrossOrigin(clientOptions, overrideOrigin)) {
+				throw new Error(`[dex-pie] Cross-origin baseUrl override is not allowed: ${options.baseUrl}`)
+			}
+			skipGlobalHeaders = true
+		}
+		base = validatedOverride
+	}
+
 	const prefix = (clientOptions.prefix ?? '').replace(/^\/+|\/+$/g, '')
 
 	const normalizedSegments: string[] = []
 	for (const s of segments) {
-		if (!s) continue
+		if (s === undefined || s === null) {
+			throw new Error('[dex-pie] Invalid path segment: dynamic path segment cannot be empty')
+		}
 		const trimmed = String(s).trim()
-		if (!trimmed) continue
+		if (!trimmed) {
+			throw new Error('[dex-pie] Invalid path segment: dynamic path segment cannot be empty')
+		}
 		if (trimmed === '.' || trimmed === '..' || trimmed.includes('/') || trimmed.includes('\\')) {
 			throw new Error(`[dex-pie] Invalid path segment: ${s}`)
 		}
@@ -137,40 +215,46 @@ async function executeRequest<TData, TError>(
 	const qs = formatQueryString(options?.query)
 	const fullUrl = `${base}${path}${qs}`
 
-	const skipGlobalHeaders = isCrossOriginOverride(clientOptions.baseUrl, options?.baseUrl)
-	const headers = await resolveHeaders(skipGlobalHeaders ? undefined : clientOptions.headers, options?.headers)
-
 	let body: BodyInit | undefined = undefined
+	let needsJsonContentType = false
+	let isUnbufferedStream = false
 	if (options?.body !== undefined) {
 		const rawBody = options.body
-		if (
+		if (typeof ReadableStream !== 'undefined' && rawBody instanceof ReadableStream) {
+			body = rawBody as BodyInit
+			isUnbufferedStream = true
+		} else if (
 			typeof rawBody === 'string' ||
 			rawBody instanceof FormData ||
 			rawBody instanceof Blob ||
 			rawBody instanceof URLSearchParams ||
 			rawBody instanceof ArrayBuffer ||
-			rawBody instanceof Uint8Array
+			ArrayBuffer.isView(rawBody)
 		) {
 			body = rawBody as BodyInit
 		} else {
 			body = JSON.stringify(rawBody)
-			if (!headers.has('content-type')) {
-				headers.set('content-type', 'application/json')
-			}
+			needsJsonContentType = true
 		}
 	}
 
 	const fetchFn = clientOptions.fetch ?? globalThis.fetch
 	const retry = normalizeRetryOptions(clientOptions.retry)
-	const retries = Math.max(0, Number.isFinite(retry.retries) ? Math.floor(retry.retries) : 0)
+	const effectiveRetries = isUnbufferedStream ? 0 : retry.retries
+	const effectiveRetry = effectiveRetries === retry.retries ? retry : { ...retry, retries: effectiveRetries }
 	const upperMethod = method.toUpperCase()
 
 	let lastResponse: Response | null = null
 	let lastError: unknown | null = null
 
-	for (let attempt = 1; attempt <= retries + 1; attempt++) {
+	for (let attempt = 1; attempt <= effectiveRetries + 1; attempt++) {
 		lastError = null
 		lastResponse = null
+
+		const headers = await resolveHeaders(skipGlobalHeaders ? undefined : clientOptions.headers, options?.headers)
+		if (needsJsonContentType && !headers.has('content-type')) {
+			headers.set('content-type', 'application/json')
+		}
 
 		const timeoutSignal =
 			options?.timeoutMs && options.timeoutMs > 0
@@ -200,14 +284,17 @@ async function executeRequest<TData, TError>(
 				await clientOptions.onResponse({ response: res, url: fullUrl })
 			}
 
-			const shouldRetry = shouldRetryAttempt(retry, {
+			if (attempt > effectiveRetries) {
+				break
+			}
+			const shouldRetry = shouldRetryAttempt(effectiveRetry, {
 				attempt,
 				method: upperMethod,
 				response: res,
 				error: null,
 				signal: options?.signal,
 			})
-			if (!shouldRetry || attempt > retries) {
+			if (!shouldRetry) {
 				break
 			}
 		} catch (err) {
@@ -216,21 +303,32 @@ async function executeRequest<TData, TError>(
 				await clientOptions.onError({ error: err, url: fullUrl })
 			}
 
-			const shouldRetry = shouldRetryAttempt(retry, {
+			if (attempt > effectiveRetries) {
+				break
+			}
+			const shouldRetry = shouldRetryAttempt(effectiveRetry, {
 				attempt,
 				method: upperMethod,
 				response: null,
 				error: err,
 				signal: options?.signal,
 			})
-			if (!shouldRetry || attempt > retries) {
+			if (!shouldRetry) {
 				break
 			}
 		}
 
-		if (attempt <= retries) {
-			await sleep(computeDelayMs(retry, attempt))
+		if (attempt <= effectiveRetries) {
+			try {
+				await sleep(computeDelayMs(effectiveRetry, attempt), options?.signal)
+			} catch (abortErr) {
+				lastError = abortErr
+				lastResponse = null
+				break
+			}
 			if (options?.signal?.aborted) {
+				lastError = createAbortError(options.signal.reason)
+				lastResponse = null
 				break
 			}
 		}
@@ -248,19 +346,30 @@ async function executeRequest<TData, TError>(
 	}
 
 	const res = lastResponse!
-	const contentType = res.headers.get('content-type') ?? ''
+	const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
 	let parsedBody: any = null
 
-	if (res.status !== 204 && res.status !== 205 && res.body) {
+	if (res.status !== 204 && res.status !== 205 && upperMethod !== 'HEAD') {
 		try {
 			if (contentType.includes('application/json') || contentType.includes('+json')) {
-				parsedBody = await res.json()
+				if (typeof res.text === 'function') {
+					const rawText = await res.text()
+					if (rawText.length > 0) {
+						try {
+							parsedBody = JSON.parse(rawText)
+						} catch {
+							parsedBody = res.ok ? null : rawText
+						}
+					}
+				} else if (typeof res.json === 'function') {
+					parsedBody = await res.json()
+				}
 			} else if (contentType.includes('text/')) {
 				parsedBody = await res.text()
 			} else {
 				parsedBody = await res.blob()
 			}
-		} catch (err) {
+		} catch {
 			parsedBody = null
 		}
 	}
@@ -289,25 +398,55 @@ async function executeRequest<TData, TError>(
 /**
  * Creates a recursive proxy that builds the typed route tree.
  */
-function createRouteProxy(segments: string[], clientOptions: PieOptions): any {
+function createRouteProxy(segments: string[], clientOptions: PieOptions, segmentError: string | null = null): any {
 	const proxyTarget = (...args: any[]) => {
 		// Calling segment as function: e.g. api.guilds('123') or api.guilds({ id: '123' })
 		const newSegments = [...segments]
+		let nextError = segmentError
+
+		if (!nextError && args.length === 0) {
+			nextError = '[dex-pie] Invalid path segment: dynamic path segment cannot be empty'
+		}
+
 		for (const arg of args) {
-			if (arg !== undefined && arg !== null) {
-				if (typeof arg === 'object' && !Array.isArray(arg)) {
-					const vals = Object.values(arg)
-					if (vals.length === 1) {
-						newSegments.push(String(vals[0]))
-					} else {
-						newSegments.push(String(arg))
-					}
+			if (nextError) break
+
+			if (arg === undefined || arg === null) {
+				nextError = '[dex-pie] Invalid path segment: dynamic path segment cannot be empty'
+			} else if (typeof arg === 'object') {
+				if (Array.isArray(arg)) {
+					nextError = '[dex-pie] Invalid path segment: expected a scalar value or single-key object'
 				} else {
-					newSegments.push(String(arg))
+					const vals = Object.values(arg)
+					if (vals.length !== 1) {
+						nextError = '[dex-pie] Invalid path segment: expected a single-key object'
+					} else {
+						const val = vals[0]
+						if (val === undefined || val === null || typeof val === 'object' || typeof val === 'symbol') {
+							nextError = '[dex-pie] Invalid path segment: dynamic path segment cannot be empty'
+						} else {
+							const str = String(val)
+							if (!str.trim()) {
+								nextError = '[dex-pie] Invalid path segment: dynamic path segment cannot be empty'
+							} else {
+								newSegments.push(str)
+							}
+						}
+					}
+				}
+			} else if (typeof arg === 'symbol') {
+				nextError = '[dex-pie] Invalid path segment: symbol cannot be used as a path segment'
+			} else {
+				const str = String(arg)
+				if (!str.trim()) {
+					nextError = '[dex-pie] Invalid path segment: dynamic path segment cannot be empty'
+				} else {
+					newSegments.push(str)
 				}
 			}
 		}
-		return createRouteProxy(newSegments, clientOptions)
+
+		return createRouteProxy(newSegments, clientOptions, nextError)
 	}
 
 	return new Proxy(proxyTarget, {
@@ -318,16 +457,31 @@ function createRouteProxy(segments: string[], clientOptions: PieOptions): any {
 
 			const propStr = String(prop)
 
-			// If prop is an HTTP verb, return the callable method
+			// If prop is an HTTP verb, return a callable Proxy that also supports collided child segments
 			if (HTTP_VERBS.has(propStr.toLowerCase())) {
 				const verb = propStr.toLowerCase()
-				return (requestOptions?: PieRequestOptions) => {
-					return executeRequest(verb, segments, requestOptions, clientOptions)
+				const verbHandler = (requestOptions?: PieRequestOptions) => {
+					return executeRequest(verb, segments, requestOptions, clientOptions, segmentError)
 				}
+				return new Proxy(verbHandler, {
+					get(_verbTarget, childProp: string | symbol) {
+						if (
+							typeof childProp === 'symbol' ||
+							childProp === 'then' ||
+							childProp === 'catch' ||
+							childProp === 'finally'
+						) {
+							return undefined
+						}
+						return (createRouteProxy([...segments, propStr], clientOptions, segmentError) as Record<string, unknown>)[
+							String(childProp)
+						]
+					},
+				})
 			}
 
 			// Otherwise, append property name as a static segment in the path tree
-			return createRouteProxy([...segments, propStr], clientOptions)
+			return createRouteProxy([...segments, propStr], clientOptions, segmentError)
 		},
 	})
 }

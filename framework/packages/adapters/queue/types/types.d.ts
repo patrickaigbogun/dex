@@ -24,5 +24,6 @@ export interface QueueJobRef {
 export interface DexQueueDriver {
     enqueue<T = unknown>(queueName: string, jobName: string, payload: T, opts?: QueueJobOptions): Promise<QueueJobRef | void>;
     registerProcessor<T = unknown>(queueName: string, procName: string, fn: QueueProcessor<T>, opts?: QueueProcessorOptions): Promise<void> | void;
+    start?(): Promise<void> | void;
     close(): Promise<void>;
 }

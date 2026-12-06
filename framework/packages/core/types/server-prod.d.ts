@@ -12,6 +12,6 @@ export type ProdServerOptions = {
  */
 export declare function createProdServer(rootDirOrOpts?: string | ProdServerOptions): Promise<any>;
 /**
- * Create and start listening with the Dex production server on an available port.
+ * Create and start listening with the Dex production server strictly on the configured port.
  */
 export declare function startProdServer(rootDirOrOpts?: string | ProdServerOptions): Promise<any>;

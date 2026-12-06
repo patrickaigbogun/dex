@@ -82,4 +82,53 @@ describe('getPublicEnvDefineMap', () => {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}
 	})
+
+	it('strips unquoted inline # comments, handles escaped quotes/newlines, and does not let CWD .env override explicit envFile', () => {
+		const tmpDir = path.join(os.tmpdir(), `dex-test-env-hardening-${Date.now()}`)
+		mkdirSync(tmpDir, { recursive: true })
+		writeFileSync(
+			path.join(tmpDir, '.env'),
+			[
+				'PUBLIC_API_URL=http://cwd-default.local # inline comment',
+				'PUBLIC_OS_OVERRIDE=cwd_default',
+				'PUBLIC_CWD_ONLY=from-cwd-only',
+			].join('\n')
+		)
+		writeFileSync(
+			path.join(tmpDir, '.env.prod'),
+			[
+				'PUBLIC_API_URL=https://prod.example.com # prod comment',
+				'PUBLIC_OS_OVERRIDE=prod_file',
+				'PUBLIC_QUOTED="line1\\n\\"quoted\\"#kept" # trailing comment',
+				"PUBLIC_SINGLE='single # kept' # trailing",
+			].join('\r\n')
+		)
+
+		const envSrcPath = path.resolve(import.meta.dir, '../src/env.ts')
+		try {
+			const proc = Bun.spawnSync(
+				[
+					'bun',
+					'-e',
+					`import { getPublicEnvDefineMap } from ${JSON.stringify(envSrcPath)}; console.log(JSON.stringify(getPublicEnvDefineMap({ envFile: '.env.prod' })));`,
+				],
+				{
+					cwd: tmpDir,
+					env: {
+						...process.env,
+						PUBLIC_OS_OVERRIDE: 'from-real-os',
+					},
+				}
+			)
+			expect(proc.exitCode).toBe(0)
+			const map = JSON.parse(proc.stdout.toString().trim()) as Record<string, string>
+			expect(map['process.env.PUBLIC_API_URL']).toBe('"https://prod.example.com"')
+			expect(map['process.env.PUBLIC_OS_OVERRIDE']).toBe('"from-real-os"')
+			expect(map['process.env.PUBLIC_CWD_ONLY']).toBeUndefined()
+			expect(map['process.env.PUBLIC_QUOTED']).toBe(JSON.stringify('line1\n"quoted"#kept'))
+			expect(map['process.env.PUBLIC_SINGLE']).toBe('"single # kept"')
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
 })

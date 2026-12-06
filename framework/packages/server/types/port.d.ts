@@ -13,12 +13,16 @@ export declare function listenOnAvailablePort<T extends {
         port?: number;
     } | null;
 }>(app: T, basePort: number, maxAttempts?: number): number;
+export interface GracefulShutdownOptions {
+    timeoutMs?: number;
+    exit?: boolean;
+}
 /**
  * Register `SIGINT` and `SIGTERM` handlers that gracefully stop the Elysia app
- * and detach themselves once the app stops.
+ * (draining active requests with a timeout before forcing close) and detach themselves once stopped.
  */
 export declare function registerGracefulShutdown(app: {
     stop: (closeActiveConnections?: boolean) => Promise<unknown>;
     onStop?: (callback: () => unknown) => unknown;
     server?: unknown;
-}): () => void;
+}, opts?: GracefulShutdownOptions): () => void;

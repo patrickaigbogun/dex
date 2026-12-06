@@ -5,6 +5,7 @@ export interface RedisCacheConfig {
     prefix?: string;
     options?: RedisOptions;
 }
+export declare function coalesceInFlight<T>(inFlight: Map<string, Promise<unknown>>, key: string, loader: () => Promise<T>): Promise<T>;
 /**
  * Creates a Redis-backed DexCache using Bun's native RedisClient.
  * Connection and REDIS_URL resolution are deferred until the first cache call.

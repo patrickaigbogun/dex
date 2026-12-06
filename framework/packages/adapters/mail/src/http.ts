@@ -14,6 +14,17 @@ export interface HttpMailConfig {
   headers?: Record<string, string>;
   formatPayload?: (msg: DexMailMessage & { from?: string }) => unknown;
   fetch?: MailFetch;
+  /** Request timeout in milliseconds (default 15_000). */
+  timeoutMs?: number;
+}
+
+const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
+const MAX_ERROR_BODY_LENGTH = 512;
+
+function sanitizeErrorBody(raw: string, maxLen = MAX_ERROR_BODY_LENGTH): string {
+  const clean = raw.replace(/[\x00-\x1F\x7F]+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen)}...`;
 }
 
 function defaultFormatPayload(
@@ -24,10 +35,23 @@ function defaultFormatPayload(
     subject: msg.subject,
   };
   if (msg.from !== undefined) payload.from = msg.from;
+  if (msg.cc !== undefined) payload.cc = msg.cc;
+  if (msg.bcc !== undefined) payload.bcc = msg.bcc;
   if (msg.html !== undefined) payload.html = msg.html;
   if (msg.text !== undefined) payload.text = msg.text;
   if (msg.replyTo !== undefined) payload.reply_to = msg.replyTo;
   if (msg.headers !== undefined) payload.headers = msg.headers;
+  if (msg.attachments !== undefined) {
+    payload.attachments = msg.attachments.map((att) =>
+      att.content instanceof Uint8Array
+        ? {
+            ...att,
+            content: Buffer.from(att.content).toString("base64"),
+            encoding: "base64" as const,
+          }
+        : att,
+    );
+  }
   return payload;
 }
 
@@ -46,6 +70,23 @@ export function createHttpMailTransport(
         throw new Error(
           "Missing mail API URL: set MAIL_API_URL or pass { url } to createHttpMailTransport()",
         );
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(url);
+      } catch {
+        throw new Error(`Invalid mail API URL: ${url}`);
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new Error(
+          `Unsupported mail API URL scheme "${parsedUrl.protocol}": only http: and https: are allowed`,
+        );
+      }
+
+      const timeoutMs = cfg.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+        throw new Error(`Invalid HTTP mail timeoutMs: ${String(cfg.timeoutMs)}`);
       }
 
       const apiKey = cfg.apiKey ?? Bun.env.MAIL_API_KEY;
@@ -72,12 +113,13 @@ export function createHttpMailTransport(
         method: "POST",
         headers,
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       const text = await res.text();
       if (!res.ok) {
         throw new Error(
-          `Mail HTTP API failed (${res.status} ${res.statusText}): ${text}`,
+          `Mail HTTP API failed (${res.status} ${res.statusText}): ${sanitizeErrorBody(text)}`,
         );
       }
 

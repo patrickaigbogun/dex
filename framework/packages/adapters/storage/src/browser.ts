@@ -2,10 +2,15 @@ export interface BrowserStorageConfig {
   area?: "local" | "session";
   prefix?: string;
   storage?: Storage;
+  allowUnprefixedClear?: boolean;
 }
 
 export interface BrowserStorageSetOptions {
   ttlMs?: number;
+}
+
+export interface BrowserStorageClearOptions {
+  force?: boolean;
 }
 
 export interface BrowserStorage {
@@ -13,8 +18,21 @@ export interface BrowserStorage {
   get<T = unknown>(key: string): T | null;
   has(key: string): boolean;
   delete(key: string): void;
-  clear(): void;
+  clear(opts?: BrowserStorageClearOptions): void;
   keys(): string[];
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const e = err as { name?: unknown; code?: unknown };
+  return (
+    e.name === "QuotaExceededError" ||
+    e.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    e.code === 22 ||
+    e.code === 1014
+  );
 }
 
 interface StoredEntry<T = unknown> {
@@ -91,7 +109,7 @@ export function createBrowserStorage(
         throw new Error(`Invalid ttlMs: ${String(opts.ttlMs)}`);
       }
       const store = getStore();
-      if (value === undefined) {
+      if (value === undefined || (opts?.ttlMs !== undefined && opts.ttlMs <= 0)) {
         store.removeItem(fullKey(key));
         return;
       }
@@ -99,7 +117,17 @@ export function createBrowserStorage(
       if (opts?.ttlMs !== undefined) {
         entry.exp = Date.now() + opts.ttlMs;
       }
-      store.setItem(fullKey(key), JSON.stringify(entry));
+      try {
+        store.setItem(fullKey(key), JSON.stringify(entry));
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          throw new Error(
+            `Browser storage quota exceeded while setting key "${key}"`,
+            { cause: err },
+          );
+        }
+        throw err;
+      }
     },
 
     get<T = unknown>(key: string): T | null {
@@ -115,9 +143,14 @@ export function createBrowserStorage(
       getStore().removeItem(fullKey(key));
     },
 
-    clear(): void {
+    clear(opts?: BrowserStorageClearOptions): void {
       const store = getStore();
       if (!prefix) {
+        if (!cfg.allowUnprefixedClear && !opts?.force) {
+          throw new Error(
+            "Refusing to clear unprefixed browser storage: configure a non-empty { prefix } or pass { allowUnprefixedClear: true } / clear({ force: true }).",
+          );
+        }
         store.clear();
         return;
       }

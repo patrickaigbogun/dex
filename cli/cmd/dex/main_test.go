@@ -95,4 +95,60 @@ func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 	if err := run([]string{"db", "--help"}); err != nil {
 		t.Fatalf("expected `dex db --help` to return nil, got %v", err)
 	}
+
+	// `dex db <subcmd> --help` must forward --help to drizzle-kit
+	_ = os.Remove(logFile)
+	if err := run([]string{"db", "generate", "--help"}); err != nil {
+		t.Fatalf("expected `dex db generate --help` to succeed, got %v", err)
+	}
+	raw, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("expected drizzle-kit to be invoked for `dex db generate --help`: %v", err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if !reflect.DeepEqual(lines[1:], []string{"drizzle-kit", "generate", "--help"}) {
+		t.Fatalf("expected drizzle-kit generate --help passthrough, got %v", lines[1:])
+	}
+
+	// Flag value equal to "db" before the subcommand must not confuse dbPassthroughArgs
+	_ = os.Remove(logFile)
+	if err := run([]string{"--tag", "db", "db", "push", "--force"}); err != nil {
+		t.Fatalf("expected `--tag db db push --force` to succeed, got %v", err)
+	}
+	raw, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if !reflect.DeepEqual(lines[1:], []string{"drizzle-kit", "push", "--force"}) {
+		t.Fatalf("expected drizzle-kit push --force passthrough, got %v", lines[1:])
+	}
+}
+
+func TestPiePositionalSpecDispatch(t *testing.T) {
+	projectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := `{"openapi":"3.0.3","info":{"title":"Test","version":"1.0.0"},"paths":{"/api/ping":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
+	if err := os.WriteFile(filepath.Join(projectDir, "openapi.json"), []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	if err := run([]string{"pie", "openapi.json"}); err != nil {
+		t.Fatalf("expected `dex pie openapi.json` to succeed, got %v", err)
+	}
+	defaultOut := filepath.Join(projectDir, ".dex", "generated", "api.ts")
+	if _, err := os.Stat(defaultOut); err != nil {
+		t.Fatalf("expected generated API at %s, got %v", defaultOut, err)
+	}
 }

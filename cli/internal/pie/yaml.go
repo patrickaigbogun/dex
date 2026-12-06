@@ -597,10 +597,6 @@ type flowParser struct {
 	pos int
 }
 
-func parseFlowValue(s string) (any, error) {
-	return parseFlowValueDepth(s, 0)
-}
-
 func parseFlowValueDepth(s string, depth int) (any, error) {
 	p := &flowParser{s: strings.TrimSpace(s)}
 	val, err := p.parseValue(depth)

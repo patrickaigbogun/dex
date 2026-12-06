@@ -11,6 +11,8 @@ export interface HttpMailConfig {
         from?: string;
     }) => unknown;
     fetch?: MailFetch;
+    /** Request timeout in milliseconds (default 15_000). */
+    timeoutMs?: number;
 }
 /**
  * Creates a provider-agnostic HTTP mail transport compatible with Resend,

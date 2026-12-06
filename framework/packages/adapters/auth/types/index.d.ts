@@ -3,6 +3,44 @@ export interface DexAuthProvider {
     handler: (req: Request) => Promise<Response> | Response;
     getSession: (req: Request) => Promise<unknown | null>;
 }
+export interface DexAuthSessionConfig {
+    expiresIn?: number;
+    updateAge?: number;
+    freshAge?: number;
+    disableSessionRefresh?: boolean;
+    cookieCache?: {
+        enabled?: boolean;
+        maxAge?: number;
+        strategy?: 'compact' | 'jwt' | 'jwe';
+        [key: string]: unknown;
+    };
+    [key: string]: unknown;
+}
+export interface DexAuthCookieAttributes {
+    httpOnly?: boolean;
+    secure?: boolean;
+    sameSite?: 'strict' | 'lax' | 'none' | boolean;
+    path?: string;
+    domain?: string;
+    maxAge?: number;
+    [key: string]: unknown;
+}
+export interface DexAuthAdvancedConfig {
+    cookiePrefix?: string;
+    useSecureCookies?: boolean;
+    disableCSRFCheck?: boolean;
+    crossSubDomainCookies?: {
+        enabled: boolean;
+        domain?: string;
+        additionalCookies?: string[];
+    };
+    defaultCookieAttributes?: DexAuthCookieAttributes;
+    cookies?: Record<string, {
+        name?: string;
+        attributes?: DexAuthCookieAttributes;
+    }>;
+    [key: string]: unknown;
+}
 export interface DexAuthConfig {
     basePath?: string;
     secret?: string | (() => string | undefined);
@@ -10,7 +48,12 @@ export interface DexAuthConfig {
     database?: unknown;
     emailAndPassword?: {
         enabled?: boolean;
+        [key: string]: unknown;
     };
+    trustedOrigins?: string[] | ((request: Request) => string[] | Promise<string[]>);
+    session?: DexAuthSessionConfig;
+    advanced?: DexAuthAdvancedConfig;
+    socialProviders?: Record<string, Record<string, unknown>>;
     plugins?: unknown[];
     provider?: DexAuthProvider | string;
 }
@@ -30,7 +73,7 @@ export declare function resolveAuthSecret(cfg?: Pick<DexAuthConfig, 'secret'>): 
  * or `Bun.env.BETTER_AUTH_URL`.
  */
 export declare function resolveAuthBaseURL(cfg?: Pick<DexAuthConfig, 'baseURL'>): string | undefined;
-declare function buildElysiaAuthPlugin(basePath: string, handler: (req: Request) => Promise<Response>, getSession: (req: Request) => Promise<unknown | null>): Elysia<"", {
+declare function buildElysiaAuthPlugin(basePath: string, mountHandler: (req: Request) => Promise<Response>, getSession: (req: Request) => Promise<unknown | null>): Elysia<"", {
     decorator: {};
     store: {};
     derive: {

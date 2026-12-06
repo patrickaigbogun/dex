@@ -42,6 +42,10 @@ export function parseSegment(seg: string): RouteSegment {
 	return { kind: 'static', value: seg }
 }
 
+function compareCodePoints(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0
+}
+
 export function fileToRoute(relPosixNoExt: string) {
 	// Nuxt-like: folder/index => /folder, and root index => /
 	let p = relPosixNoExt
@@ -51,6 +55,13 @@ export function fileToRoute(relPosixNoExt: string) {
 	const urlPath = '/' + p
 	const segs = p === '' ? [] : p.split('/').filter(Boolean)
 	const segments = segs.map(parseSegment)
+
+	const catchAllIndex = segments.findIndex((s) => s.kind === 'catchAll')
+	if (catchAllIndex !== -1 && catchAllIndex !== segments.length - 1) {
+		throw new Error(
+			`[dex-router] Invalid route "${relPosixNoExt}": catch-all segment must be the final segment.`
+		)
+	}
 
 	return { path: urlPath === '/' ? '/' : urlPath.replace(/\/+$/g, ''), segments }
 }
@@ -82,15 +93,22 @@ export function compareRouteSegments(a: RouteSegment[], b: RouteSegment[]): numb
 
 		// Same kind
 		if (segA.kind === 'static' && segB.kind === 'static') {
-			const cmp = segA.value.localeCompare(segB.value)
+			const cmp = compareCodePoints(segA.value, segB.value)
 			if (cmp !== 0) return cmp
 		} else if (segA.kind === 'param' && segB.kind === 'param') {
-			const cmp = segA.name.localeCompare(segB.name)
+			const cmp = compareCodePoints(segA.name, segB.name)
 			if (cmp !== 0) return cmp
 		} else if (segA.kind === 'catchAll' && segB.kind === 'catchAll') {
-			const cmp = segA.name.localeCompare(segB.name)
+			const cmp = compareCodePoints(segA.name, segB.name)
 			if (cmp !== 0) return cmp
 		}
+	}
+
+	// Fixed-length routes must precede catch-all siblings sharing the same prefix
+	const aHasCatchAll = a.some((s) => s.kind === 'catchAll')
+	const bHasCatchAll = b.some((s) => s.kind === 'catchAll')
+	if (aHasCatchAll !== bHasCatchAll) {
+		return aHasCatchAll ? 1 : -1
 	}
 
 	// More specific route (more segments) comes first
@@ -105,7 +123,7 @@ export function sortRoutesByPrecedence<T extends { segments: RouteSegment[]; pat
 	return routes.sort((a, b) => {
 		const cmp = compareRouteSegments(a.segments, b.segments)
 		if (cmp !== 0) return cmp
-		return a.path.localeCompare(b.path)
+		return compareCodePoints(a.path, b.path)
 	})
 }
 
@@ -293,8 +311,9 @@ function warnWatchError(err: any, dirAbs: string) {
 export async function generateLayouts(opts?: {
 	layoutsDir?: string
 	outTs?: string
+	bypassConfigCache?: boolean
 }) {
-	const { config, root } = await loadDexConfig()
+	const { config, root } = await loadDexConfig(undefined, { bypassCache: opts?.bypassConfigCache })
 
 	const layoutsDirInput = opts?.layoutsDir ?? config.layoutsDir ?? DEFAULT_PATHS.layoutsDir
 	const outTsInput = opts?.outTs ?? config.outLayoutsTs ?? DEFAULT_PATHS.outLayoutsTs
@@ -319,7 +338,7 @@ export async function generateLayouts(opts?: {
 		layouts.push({ name, file: rel, importPath: importPathNormalized })
 	}
 
-	layouts.sort((a, b) => a.name.localeCompare(b.name))
+	layouts.sort((a, b) => compareCodePoints(a.name, b.name))
 
 	const ts = `/* eslint-disable */\n// AUTO-GENERATED. DO NOT EDIT.\n// Source: ${toPosix(path.relative(root, layoutsDirAbs))}\n\nimport type { LayoutModule } from '@dex/router'\n\nexport const layouts: Record<string, () => Promise<LayoutModule>> = {\n${layouts
 		.map((l) => `  ${JSON.stringify(l.name)}: () => import(${JSON.stringify(l.importPath)}),`)
@@ -337,8 +356,9 @@ export async function generateFsRoutes(opts?: {
 	outJson?: string
 	cache?: boolean
 	cacheFile?: string
+	bypassConfigCache?: boolean
 }) {
-	const { config, root } = await loadDexConfig()
+	const { config, root } = await loadDexConfig(undefined, { bypassCache: opts?.bypassConfigCache })
 
 	const pagesDirInput = opts?.pagesDir ?? config.pagesDir ?? DEFAULT_PATHS.pagesDir
 	const outTsInput = opts?.outTs ?? config.outRoutesTs ?? DEFAULT_PATHS.outRoutesTs
@@ -351,7 +371,7 @@ export async function generateFsRoutes(opts?: {
 	const cacheEnabled = opts?.cache !== false
 	const cachePathAbs = cacheEnabled ? resolveRouteCachePath(root, outTsAbs, opts?.cacheFile) : undefined
 
-	const filesAbs = (await walk(pagesDirAbs)).filter((f) => f.endsWith('.tsx'))
+	const filesAbs = (await walkIfExists(pagesDirAbs)).filter((f) => f.endsWith('.tsx'))
 	const prevCache = cachePathAbs ? await loadRouteCache(cachePathAbs, pagesDirAbs, outTsDirAbs) : undefined
 
 	const candidateFiles: Array<{ abs: string; rel: string }> = []
@@ -456,6 +476,16 @@ export type WatchFsRoutesOptions = {
 	signal?: AbortSignal
 }
 
+function findNearestExistingAncestor(dirAbs: string): string | null {
+	let cur = path.dirname(dirAbs)
+	while (true) {
+		if (fs.existsSync(cur)) return cur
+		const parent = path.dirname(cur)
+		if (parent === cur) return null
+		cur = parent
+	}
+}
+
 /**
  * Watch pages/layouts and regenerate routes on change.
  */
@@ -469,10 +499,11 @@ export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ s
 	let needsRerun = false
 	let pendingRescan = false
 	let stopped = false
+	let warnedMissingPages = false
 	const watchers = new Map<string, fs.FSWatcher>()
 	const fallbackRoots = new Set<string>()
 
-	const { config, root } = await loadDexConfig()
+	const { config, root } = await loadDexConfig(undefined, { bypassCache: true })
 	if (opts?.signal?.aborted) {
 		return { stop: () => {} }
 	}
@@ -578,9 +609,40 @@ export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ s
 			if (stopped) return
 			if (!fs.existsSync(rootDir)) {
 				if (rootDir === pagesRoot) {
-					console.warn(`[dex-router] watch warning: pages directory does not exist: ${rootDir}`)
+					if (!warnedMissingPages) {
+						console.warn(`[dex-router] watch warning: pages directory does not exist: ${rootDir}`)
+						warnedMissingPages = true
+					}
+					const ancestor = findNearestExistingAncestor(rootDir)
+					if (ancestor) {
+						seen.add(ancestor)
+						if (!watchers.has(ancestor)) {
+							const relFromAncestor = toPosix(path.relative(ancestor, rootDir))
+							const expectedChild = relFromAncestor.split('/')[0]
+							try {
+								const w = fs.watch(ancestor, (_event, filename) => {
+									if (stopped) return
+									if (
+										filename == null ||
+										typeof filename !== 'string' ||
+										toPosix(filename).split('/')[0] === expectedChild ||
+										fs.existsSync(rootDir)
+									) {
+										schedule(true)
+									}
+								})
+								attachWatcher(ancestor, w)
+							} catch (err: any) {
+								warnWatchError(err, ancestor)
+							}
+						}
+					}
 				}
 				continue
+			}
+
+			if (rootDir === pagesRoot) {
+				warnedMissingPages = false
 			}
 
 			if (fallbackRoots.has(rootDir)) {
@@ -648,12 +710,14 @@ export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ s
 						outJson: outRoutesJson,
 						cache: opts?.cache,
 						cacheFile: opts?.cacheFile,
+						bypassConfigCache: true,
 					})
 				}
 				if (stopped) return
 				await generateLayouts({
 					layoutsDir: opts?.layoutsDir,
 					outTs: opts?.outLayoutsTs,
+					bypassConfigCache: true,
 				})
 				console.log('[dex-router] regenerated routes/layouts')
 			} catch (err) {
@@ -681,9 +745,14 @@ export async function watchAndGenerate(opts?: WatchFsRoutesOptions): Promise<{ s
 				outJson: outRoutesJson,
 				cache: opts?.cache,
 				cacheFile: opts?.cacheFile,
+				bypassConfigCache: true,
 			})
 		}
-		await generateLayouts({ layoutsDir: opts?.layoutsDir, outTs: opts?.outLayoutsTs })
+		await generateLayouts({
+			layoutsDir: opts?.layoutsDir,
+			outTs: opts?.outLayoutsTs,
+			bypassConfigCache: true,
+		})
 		if (stopped) {
 			stop()
 			return { stop }

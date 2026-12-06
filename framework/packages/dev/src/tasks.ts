@@ -1,4 +1,16 @@
 import { spawnGroup } from './index'
+import {
+	CLOUDFLARE_ASSETSIGNORE_CONTENT,
+	CONFIG_CANDIDATES,
+	computeShortHash,
+	ensureTailwindAvailable,
+	formatBuildLogs,
+	loadDevProjectConfig,
+	resolveApiEntryRel,
+	resolveSafeBuildDir,
+	resolveSafeSubdir,
+	updateBuildHtmlCacheBusting,
+} from './internal'
 import type { BunPlugin } from 'bun'
 import { existsSync, readdirSync, realpathSync, watch as fsWatch, type FSWatcher } from 'node:fs'
 import { mkdir, rm, readFile, writeFile, cp as fsCp } from 'node:fs/promises'
@@ -6,62 +18,17 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import React from 'react'
 import { prerender } from 'react-dom/static'
-import { getPublicEnvDefines, injectHeadMeta, injectGoogleFonts, type DexFontsConfig } from '@dex/server'
-import { loadConfigFile } from '@dex/shared'
+import {
+	escapeJsonForScript,
+	getPublicEnvDefines,
+	injectGoogleFonts,
+	injectHeadMeta,
+	type DexFontsConfig,
+} from '@dex/server'
 import type { RenderStrategy } from '@dex/router'
+import { LoaderDataContext, RouterContext, createStaticRouterState } from '@dex/router/client'
 import { generateFsRoutes, generateLayouts, watchFsRoutes } from '@dex/router/generate'
 import ts from 'typescript'
-
-async function computeShortHash(filePath: string): Promise<string | null> {
-	if (!existsSync(filePath)) return null
-	const content = await readFile(filePath)
-	return new Bun.CryptoHasher('sha256').update(content).digest('hex').slice(0, 8)
-}
-
-function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHash: string | null): string {
-	let out = html
-	if (clientHash) {
-		out = out.replace(
-			/<script\b([^>]*?)\bsrc=["']\/assets\/client\.js(?:\?v=[^"']*)?["']([^>]*)>/gi,
-			(_match, before: string, after: string) => {
-				const attrs = `${before}${after}`
-				const hasType = /\btype\s*=/i.test(attrs)
-				const normalizedBefore = hasType ? before : `${before} type="module"`
-				return `<script${normalizedBefore} src="/assets/client.js?v=${clientHash}"${after}>`
-			}
-		)
-	}
-	if (cssHash) {
-		out = out.replace(
-			/\bhref=["']\/assets\/styles\.css(?:\?v=[^"']*)?["']/gi,
-			`href="/assets/styles.css?v=${cssHash}"`
-		)
-	}
-	return out
-}
-
-async function collectHtmlFiles(dir: string): Promise<string[]> {
-	const files: string[] = []
-	const glob = new Bun.Glob('**/*.html')
-	for await (const rel of glob.scan({ cwd: dir, onlyFiles: true })) {
-		const norm = rel.split(path.sep).join('/')
-		if (norm.startsWith('assets/')) continue
-		files.push(path.join(dir, rel))
-	}
-	return files
-}
-
-async function updateBuildHtmlCacheBusting(buildDir: string, clientHash: string | null, cssHash: string | null) {
-	if (!clientHash && !cssHash) return
-	const htmlFiles = await collectHtmlFiles(buildDir)
-	for (const htmlFile of htmlFiles) {
-		const raw = await readFile(htmlFile, 'utf8')
-		const updated = applyCacheBustingToHtml(raw, clientHash, cssHash)
-		if (updated !== raw) {
-			await writeFile(htmlFile, updated, 'utf8')
-		}
-	}
-}
 
 export type DexTaskOptions = {
 	rootDir: string
@@ -71,10 +38,14 @@ export type DexTaskOptions = {
 	noWatch?: boolean
 	outdir?: string
 	minify?: boolean
+	splitting?: boolean
+	sourcemap?: boolean | 'inline' | 'external' | 'linked' | 'none'
 }
 
 export type ResolvedProjectPaths = {
 	isLegacy: boolean
+	pagesDir: string
+	layoutsDir: string
 	clientEntry: string
 	outRoutesTs: string
 	outRoutesJson: string
@@ -83,34 +54,18 @@ export type ResolvedProjectPaths = {
 	serverProdEntry: string
 }
 
-const CONFIG_CANDIDATES = [
-	'config/core/index.ts',
-	'config/core/index.js',
-	'config/core/index.mjs',
-	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
-] as const
-
-async function loadDevProjectConfig(rootDir: string): Promise<Record<string, any>> {
-	const loaded = await loadConfigFile<Record<string, any>>(rootDir, CONFIG_CANDIDATES, {
-		docsPath: '/configuration',
-	})
-	return loaded?.config ?? {}
-}
-
-function resolveBuildOutDirRel(cfg: Record<string, any>): string {
-	const raw = typeof cfg?.build?.outDir === 'string' ? cfg.build.outDir.trim() : ''
-	const cleaned = raw.replace(/^\/+|\/+$/g, '')
-	return cleaned || 'build'
+function resolveBuildSourcemap(
+	raw: unknown
+): 'none' | 'inline' | 'external' | 'linked' | undefined {
+	if (raw === undefined) return undefined
+	if (raw === true) return 'linked'
+	if (raw === false) return 'none'
+	if (raw === 'none' || raw === 'inline' || raw === 'external' || raw === 'linked') {
+		return raw
+	}
+	throw new Error(
+		`Invalid build.sourcemap "${String(raw)}": expected boolean or one of 'none', 'inline', 'external', 'linked'.`
+	)
 }
 
 async function runOnGeneratePlugins(rootDir: string, cfg: Record<string, any>): Promise<void> {
@@ -123,35 +78,54 @@ async function runOnGeneratePlugins(rootDir: string, cfg: Record<string, any>): 
 }
 
 function resolveCoreServerEntry(rootDir: string, filename: 'server-dev.ts' | 'server-prod.ts'): string {
+	const specifier = `@dex/core/${filename.replace(/\.ts$/, '')}`
+	try {
+		return Bun.resolveSync(specifier, rootDir)
+	} catch {
+		// fall back to direct filesystem probes or package-relative resolution
+	}
 	const nodeModulesCandidate = path.join(rootDir, 'node_modules', '@dex', 'core', 'src', filename)
 	if (existsSync(nodeModulesCandidate)) {
-		return path.posix.join('node_modules', '@dex', 'core', 'src', filename)
+		return nodeModulesCandidate
 	}
 	const workspaceCandidate = path.join(rootDir, 'packages', 'core', 'src', filename)
 	if (existsSync(workspaceCandidate)) {
-		return path.posix.join('packages', 'core', 'src', filename)
+		return workspaceCandidate
 	}
 	const monorepoCandidate = path.resolve(import.meta.dir, '../../core/src', filename)
 	if (existsSync(monorepoCandidate)) {
 		return monorepoCandidate
 	}
-	return `@dex/core/${filename.replace(/\.ts$/, '')}`
+	try {
+		return Bun.resolveSync(specifier, import.meta.dir)
+	} catch (err) {
+		throw new Error(
+			`Failed to resolve ${specifier} from "${rootDir}". Ensure @dex/core is installed.`,
+			{ cause: err }
+		)
+	}
 }
 
 /**
- * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility.
+ * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility
+ * while honoring `config.router.*` overrides.
  */
-export function resolveProjectPaths(rootDir: string): ResolvedProjectPaths {
+export function resolveProjectPaths(rootDir: string, cfg?: Record<string, any>): ResolvedProjectPaths {
 	const resolvedRoot = path.resolve(rootDir)
 	const isLegacy = existsSync(path.join(resolvedRoot, 'core', 'bootstrap', 'web.tsx'))
+
+	const pagesDir = cfg?.pagesDir ?? cfg?.router?.pagesDir ?? 'web/pages'
+	const layoutsDir = cfg?.layoutsDir ?? cfg?.router?.layoutsDir ?? 'web/layouts'
 
 	if (isLegacy) {
 		return {
 			isLegacy: true,
+			pagesDir,
+			layoutsDir,
 			clientEntry: 'core/bootstrap/web.tsx',
-			outRoutesTs: 'core/router/.generated/routes.ts',
-			outRoutesJson: 'core/router/.generated/manifest.json',
-			outLayoutsTs: 'core/router/.generated/layouts.ts',
+			outRoutesTs: cfg?.outRoutesTs ?? cfg?.router?.outRoutesTs ?? 'core/router/.generated/routes.ts',
+			outRoutesJson: cfg?.outRoutesJson ?? cfg?.router?.outRoutesJson ?? 'core/router/.generated/manifest.json',
+			outLayoutsTs: cfg?.outLayoutsTs ?? cfg?.router?.outLayoutsTs ?? 'core/router/.generated/layouts.ts',
 			serverDevEntry: 'core/runtime/app/index.ts',
 			serverProdEntry: 'core/runtime/server/prod.ts',
 		}
@@ -159,10 +133,12 @@ export function resolveProjectPaths(rootDir: string): ResolvedProjectPaths {
 
 	return {
 		isLegacy: false,
+		pagesDir,
+		layoutsDir,
 		clientEntry: '.dex/generated/client-entry.tsx',
-		outRoutesTs: '.dex/generated/routes.ts',
-		outRoutesJson: '.dex/generated/manifest.json',
-		outLayoutsTs: '.dex/generated/layouts.ts',
+		outRoutesTs: cfg?.outRoutesTs ?? cfg?.router?.outRoutesTs ?? '.dex/generated/routes.ts',
+		outRoutesJson: cfg?.outRoutesJson ?? cfg?.router?.outRoutesJson ?? '.dex/generated/manifest.json',
+		outLayoutsTs: cfg?.outLayoutsTs ?? cfg?.router?.outLayoutsTs ?? '.dex/generated/layouts.ts',
 		serverDevEntry: resolveCoreServerEntry(resolvedRoot, 'server-dev.ts'),
 		serverProdEntry: resolveCoreServerEntry(resolvedRoot, 'server-prod.ts'),
 	}
@@ -181,13 +157,6 @@ function resolveCoreWebSpecifier(rootDir: string): string {
 	}
 }
 
-const API_ENTRY_CANDIDATES = [
-	'routes/api/index.ts',
-	'routes/api/index.js',
-	'routes/api.ts',
-	'routes/api.js',
-] as const
-
 function resolveCoreServerProdSpecifier(rootDir: string, fromDir: string): string {
 	try {
 		Bun.resolveSync('@dex/core/server-prod', rootDir)
@@ -202,20 +171,46 @@ function resolveCoreServerProdSpecifier(rootDir: string, fromDir: string): strin
 	}
 }
 
-async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> {
+function toRelativeImportSpecifier(fromDir: string, targetAbs: string, stripTsExt = false): string {
+	let rel = path.relative(fromDir, targetAbs).split(path.sep).join('/')
+	if (stripTsExt) {
+		rel = rel.replace(/\.(tsx|ts|mts|cts)$/i, '')
+	}
+	return rel.startsWith('.') ? rel : `./${rel}`
+}
+
+function resolveGlobalLayoutPath(rootDir: string, layoutsDirRel: string): string | null {
+	const searchDirs = [layoutsDirRel]
+	if (layoutsDirRel !== 'web/layouts') {
+		searchDirs.push('web/layouts')
+	}
+	for (const dirRel of searchDirs) {
+		for (const file of ['global.tsx', 'global.ts']) {
+			const rel = path.posix.join(dirRel.split(path.sep).join('/'), file)
+			if (existsSync(path.join(rootDir, rel))) {
+				return rel
+			}
+		}
+	}
+	return null
+}
+
+async function ensureGeneratedProdServerEntry(
+	rootDir: string,
+	cfg?: Record<string, any>,
+	paths?: ResolvedProjectPaths
+): Promise<string> {
 	const entryRel = '.dex/generated/prod-server-entry.ts'
 	const entryAbs = path.join(rootDir, entryRel)
 	const entryDir = path.dirname(entryAbs)
 	await mkdir(entryDir, { recursive: true })
 
-	const cfg = await loadDevProjectConfig(rootDir)
-	const paths = resolveProjectPaths(rootDir)
+	const resolvedCfg = cfg ?? (await loadDevProjectConfig(rootDir))
+	const resolvedPaths = paths ?? resolveProjectPaths(rootDir, resolvedCfg)
 	const serverProdSpecifier = resolveCoreServerProdSpecifier(rootDir, entryDir)
 
-	const toRelImport = (relFromRoot: string): string => {
-		const rel = path.relative(entryDir, path.join(rootDir, relFromRoot)).split(path.sep).join('/')
-		return rel.startsWith('.') ? rel : `./${rel}`
-	}
+	const toRelImport = (relFromRoot: string): string =>
+		toRelativeImportSpecifier(entryDir, path.join(rootDir, relFromRoot))
 
 	let configRel: string | null = null
 	for (const rel of CONFIG_CANDIDATES) {
@@ -225,26 +220,18 @@ async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> 
 		}
 	}
 
-	let apiRel: string | null = null
-	for (const rel of API_ENTRY_CANDIDATES) {
-		if (existsSync(path.join(rootDir, rel))) {
-			apiRel = toRelImport(rel)
-			break
-		}
-	}
+	const apiEntryRel = resolveApiEntryRel(rootDir)
+	const apiRel = apiEntryRel ? toRelImport(apiEntryRel) : null
 
-	const outRoutesTs = cfg?.outRoutesTs ?? cfg?.router?.outRoutesTs ?? paths.outRoutesTs
-	const outLayoutsTs = cfg?.outLayoutsTs ?? cfg?.router?.outLayoutsTs ?? paths.outLayoutsTs
-	const routesRel = existsSync(path.join(rootDir, outRoutesTs)) ? toRelImport(outRoutesTs) : null
-	const layoutsRel = existsSync(path.join(rootDir, outLayoutsTs)) ? toRelImport(outLayoutsTs) : null
+	const routesRel = existsSync(path.join(rootDir, resolvedPaths.outRoutesTs))
+		? toRelImport(resolvedPaths.outRoutesTs)
+		: null
+	const layoutsRel = existsSync(path.join(rootDir, resolvedPaths.outLayoutsTs))
+		? toRelImport(resolvedPaths.outLayoutsTs)
+		: null
 
-	let globalLayoutRel: string | null = null
-	for (const rel of ['web/layouts/global.tsx', 'web/layouts/global.ts']) {
-		if (existsSync(path.join(rootDir, rel))) {
-			globalLayoutRel = toRelImport(rel)
-			break
-		}
-	}
+	const globalLayoutPathRel = resolveGlobalLayoutPath(rootDir, resolvedPaths.layoutsDir)
+	const globalLayoutRel = globalLayoutPathRel ? toRelImport(globalLayoutPathRel) : null
 
 	const lines: string[] = [
 		`/* eslint-disable */`,
@@ -300,30 +287,48 @@ async function ensureGeneratedProdServerEntry(rootDir: string): Promise<string> 
 
 export async function ensureGeneratedClientEntry(
 	rootDir: string,
-	paths: { isLegacy: boolean; clientEntry: string } = resolveProjectPaths(rootDir)
+	paths: ResolvedProjectPaths = resolveProjectPaths(rootDir),
+	cfg?: Record<string, any>
 ): Promise<void> {
 	if (paths.isLegacy) return
 
 	const entryAbs = path.join(rootDir, paths.clientEntry)
-	await mkdir(path.dirname(entryAbs), { recursive: true })
+	const entryDir = path.dirname(entryAbs)
+	await mkdir(entryDir, { recursive: true })
 
+	const resolvedCfg = cfg ?? (await loadDevProjectConfig(rootDir))
 	const webImport = resolveCoreWebSpecifier(rootDir)
+
 	const resolveOptionalWebImport = (relSegments: string[], identifier: string): string => {
 		const tsxPath = path.join(rootDir, 'web', ...relSegments) + '.tsx'
 		const tsPath = path.join(rootDir, 'web', ...relSegments) + '.ts'
 		if (existsSync(tsxPath) || existsSync(tsPath)) {
-			return `import ${identifier} from '../../web/${relSegments.join('/')}'`
+			const spec = toRelativeImportSpecifier(entryDir, path.join(rootDir, 'web', ...relSegments))
+			return `import ${identifier} from ${JSON.stringify(spec)}`
 		}
 		return `const ${identifier} = undefined`
 	}
 
-	const globalImportLine = resolveOptionalWebImport(['layouts', 'global'], 'GlobalLayout')
+	const globalLayoutPathRel = resolveGlobalLayoutPath(rootDir, paths.layoutsDir)
+	const globalImportLine = globalLayoutPathRel
+		? `import GlobalLayout from ${JSON.stringify(toRelativeImportSpecifier(entryDir, path.join(rootDir, globalLayoutPathRel), true))}`
+		: `const GlobalLayout = undefined`
 	const loadingImportLine = resolveOptionalWebImport(['loading'], 'Loading')
 	const errorImportLine = resolveOptionalWebImport(['error'], 'ErrorComponent')
 	const notFoundImportLine = resolveOptionalWebImport(['not-found'], 'NotFound')
 
-	const cfg = await loadDevProjectConfig(rootDir)
-	const rawSubdomains = cfg?.subdomains ?? cfg?.server?.subdomains
+	const routesImportSpec = toRelativeImportSpecifier(
+		entryDir,
+		path.join(rootDir, paths.outRoutesTs),
+		true
+	)
+	const layoutsImportSpec = toRelativeImportSpecifier(
+		entryDir,
+		path.join(rootDir, paths.outLayoutsTs),
+		true
+	)
+
+	const rawSubdomains = resolvedCfg?.subdomains ?? resolvedCfg?.server?.subdomains
 	const subdomains = rawSubdomains && typeof rawSubdomains === 'object' ? rawSubdomains : undefined
 
 	const mountOpts = subdomains
@@ -334,8 +339,8 @@ export async function ensureGeneratedClientEntry(
 		`/* eslint-disable */`,
 		`// AUTO-GENERATED BY @dex/dev. DO NOT EDIT.`,
 		`import { mountApp } from ${JSON.stringify(webImport)}`,
-		`import { routes } from './routes'`,
-		`import { layouts } from './layouts'`,
+		`import { routes } from ${JSON.stringify(routesImportSpec)}`,
+		`import { layouts } from ${JSON.stringify(layoutsImportSpec)}`,
 		globalImportLine,
 		loadingImportLine,
 		errorImportLine,
@@ -386,17 +391,6 @@ function parseDefineArgs(defineArgs: string[]): Record<string, string> {
 	return define
 }
 
-function formatBuildLogs(logs: Array<{ message: string; position?: { file?: string; line?: number; column?: number } | null }>): string {
-	return logs
-		.map((log) => {
-			const pos = log.position
-			const loc = pos?.file ? `${pos.file}:${pos.line ?? 0}:${pos.column ?? 0}: ` : ''
-			return `${loc}${log.message}`
-		})
-		.join('\n')
-}
-
-
 type TextEdit = {
 	start: number
 	end: number
@@ -407,9 +401,18 @@ function getScriptKind(filePath: string): ts.ScriptKind {
 	const ext = path.extname(filePath).toLowerCase()
 	if (ext === '.tsx') return ts.ScriptKind.TSX
 	if (ext === '.jsx') return ts.ScriptKind.JSX
-	if (ext === '.ts') return ts.ScriptKind.TS
-	if (ext === '.js') return ts.ScriptKind.JS
+	if (ext === '.ts' || ext === '.mts' || ext === '.cts') return ts.ScriptKind.TS
+	if (ext === '.js' || ext === '.mjs' || ext === '.cjs') return ts.ScriptKind.JS
 	return ts.ScriptKind.TSX
+}
+
+function getBunLoaderForExt(filePath: string): 'tsx' | 'ts' | 'jsx' | 'js' {
+	const ext = path.extname(filePath).slice(1).toLowerCase()
+	if (ext === 'tsx') return 'tsx'
+	if (ext === 'jsx') return 'jsx'
+	if (ext === 'ts' || ext === 'mts' || ext === 'cts') return 'ts'
+	if (ext === 'js' || ext === 'mjs' || ext === 'cjs') return 'js'
+	return 'tsx'
 }
 
 function hasNamedExportModifier(node: ts.Node): boolean {
@@ -429,8 +432,156 @@ function blankPreservingNewlines(source: string, start: number, end: number): st
 	return source.slice(start, end).replace(/[^\r\n]/g, '')
 }
 
-function isLoaderDeclarator(decl: ts.VariableDeclaration): boolean {
-	return ts.isIdentifier(decl.name) && decl.name.text === 'loader'
+function collectBindingNames(name: ts.BindingName, out: string[] = []): string[] {
+	if (ts.isIdentifier(name)) {
+		out.push(name.text)
+		return out
+	}
+	for (const elem of name.elements) {
+		if (ts.isBindingElement(elem)) {
+			collectBindingNames(elem.name, out)
+		}
+	}
+	return out
+}
+
+function bindingContainsLoader(name: ts.BindingName): boolean {
+	return collectBindingNames(name).includes('loader')
+}
+
+function bindingContainsOnlyLoader(name: ts.BindingName): boolean {
+	const names = collectBindingNames(name)
+	return names.length > 0 && names.every((n) => n === 'loader')
+}
+
+function renderStrippedBindingPattern(
+	pattern: ts.ObjectBindingPattern | ts.ArrayBindingPattern,
+	source: string,
+	sf: ts.SourceFile
+): string {
+	const origNewlines = source.slice(pattern.getStart(sf), pattern.getEnd()).replace(/[^\n]/g, '')
+	if (ts.isObjectBindingPattern(pattern)) {
+		const kept: string[] = []
+		for (const elem of pattern.elements) {
+			if (!bindingContainsLoader(elem.name)) {
+				kept.push(source.slice(elem.getStart(sf), elem.getEnd()))
+				continue
+			}
+			if (bindingContainsOnlyLoader(elem.name)) {
+				continue
+			}
+			// Mixed nested binding pattern (e.g. `{ nested: { a, loader } }`)
+			const nestedPattern = elem.name as ts.ObjectBindingPattern | ts.ArrayBindingPattern
+			const nestedStart = nestedPattern.getStart(sf)
+			const nestedEnd = nestedPattern.getEnd()
+			const elemStart = elem.getStart(sf)
+			const elemEnd = elem.getEnd()
+			const replacedNested = renderStrippedBindingPattern(nestedPattern, source, sf)
+			kept.push(
+				source.slice(elemStart, nestedStart) + replacedNested + source.slice(nestedEnd, elemEnd)
+			)
+		}
+		return `{ ${kept.join(', ')}${origNewlines} }`
+	}
+
+	const parts: string[] = []
+	for (const elem of pattern.elements) {
+		if (ts.isOmittedExpression(elem)) {
+			parts.push('')
+			continue
+		}
+		if (!bindingContainsLoader(elem.name)) {
+			parts.push(source.slice(elem.getStart(sf), elem.getEnd()))
+			continue
+		}
+		if (bindingContainsOnlyLoader(elem.name)) {
+			parts.push('')
+			continue
+		}
+		const nestedPattern = elem.name as ts.ObjectBindingPattern | ts.ArrayBindingPattern
+		const nestedStart = nestedPattern.getStart(sf)
+		const nestedEnd = nestedPattern.getEnd()
+		const elemStart = elem.getStart(sf)
+		const elemEnd = elem.getEnd()
+		const replacedNested = renderStrippedBindingPattern(nestedPattern, source, sf)
+		parts.push(
+			source.slice(elemStart, nestedStart) + replacedNested + source.slice(nestedEnd, elemEnd)
+		)
+	}
+	return `[${parts.join(', ')}${origNewlines}]`
+}
+
+function isPropertyNameLoader(name: ts.PropertyName): boolean {
+	if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) {
+		return name.text === 'loader'
+	}
+	if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) {
+		return name.expression.text === 'loader'
+	}
+	return false
+}
+
+function isCommonJsExportsRoot(node: ts.Expression): boolean {
+	const unwrapped = ts.isParenthesizedExpression(node) ? node.expression : node
+	if (ts.isIdentifier(unwrapped) && unwrapped.text === 'exports') {
+		return true
+	}
+	if (
+		ts.isPropertyAccessExpression(unwrapped) &&
+		ts.isIdentifier(unwrapped.expression) &&
+		unwrapped.expression.text === 'module' &&
+		unwrapped.name.text === 'exports'
+	) {
+		return true
+	}
+	if (
+		ts.isElementAccessExpression(unwrapped) &&
+		ts.isIdentifier(unwrapped.expression) &&
+		unwrapped.expression.text === 'module' &&
+		ts.isStringLiteralLike(unwrapped.argumentExpression) &&
+		unwrapped.argumentExpression.text === 'exports'
+	) {
+		return true
+	}
+	return false
+}
+
+function isCommonJsLoaderTarget(node: ts.Expression): boolean {
+	const unwrapped = ts.isParenthesizedExpression(node) ? node.expression : node
+	if (
+		ts.isPropertyAccessExpression(unwrapped) &&
+		unwrapped.name.text === 'loader' &&
+		isCommonJsExportsRoot(unwrapped.expression)
+	) {
+		return true
+	}
+	if (
+		ts.isElementAccessExpression(unwrapped) &&
+		ts.isStringLiteralLike(unwrapped.argumentExpression) &&
+		unwrapped.argumentExpression.text === 'loader' &&
+		isCommonJsExportsRoot(unwrapped.expression)
+	) {
+		return true
+	}
+	return false
+}
+
+function isDefinePropertyLoaderCall(node: ts.CallExpression): boolean {
+	if (!ts.isPropertyAccessExpression(node.expression)) return false
+	if (
+		!ts.isIdentifier(node.expression.expression) ||
+		node.expression.expression.text !== 'Object' ||
+		node.expression.name.text !== 'defineProperty'
+	) {
+		return false
+	}
+	const [targetArg, propArg] = node.arguments
+	if (!targetArg || !propArg) return false
+	return (
+		isCommonJsExportsRoot(targetArg) &&
+		ts.isStringLiteralLike(propArg) &&
+		propArg.text === 'loader'
+	)
 }
 
 function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
@@ -444,7 +595,7 @@ function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
 	}
 
 	for (const stmt of sf.statements) {
-		if (ts.isFunctionDeclaration(stmt)) {
+		if (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) {
 			if (hasNamedExportModifier(stmt) && stmt.name?.text === 'loader') {
 				addBlank(stmt.getStart(sf), stmt.getEnd())
 			}
@@ -456,45 +607,74 @@ function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
 			const decls = stmt.declarationList.declarations
 			if (decls.length === 0) continue
 
-			const isLoaderList = decls.map(isLoaderDeclarator)
-			if (!isLoaderList.some(Boolean)) continue
-
-			if (isLoaderList.every(Boolean)) {
+			const removeWholeDecl = decls.map((d) => bindingContainsOnlyLoader(d.name))
+			if (removeWholeDecl.every(Boolean)) {
 				addBlank(stmt.getStart(sf), stmt.getEnd())
 				continue
 			}
 
-			// Mixed declarations (e.g. `export const a = 1, loader = ...`):
-			// Remove only the `loader` declarator(s) while preserving surrounding declarators.
-			const firstKeptIdx = isLoaderList.indexOf(false)
-			if (firstKeptIdx > 0) {
-				addBlank(decls[0]!.getStart(sf), decls[firstKeptIdx]!.getStart(sf))
+			// Handle mixed declarators where some declarators export only `loader`,
+			// and/or mixed binding patterns like `export const { a, loader } = ...`.
+			if (removeWholeDecl.some(Boolean)) {
+				const firstKeptIdx = removeWholeDecl.indexOf(false)
+				if (firstKeptIdx > 0) {
+					addBlank(decls[0]!.getStart(sf), decls[firstKeptIdx]!.getStart(sf))
+				}
+
+				let i = firstKeptIdx + 1
+				let lastKeptIdx = firstKeptIdx
+				while (i < decls.length) {
+					if (!removeWholeDecl[i]) {
+						lastKeptIdx = i
+						i++
+						continue
+					}
+					let runEnd = i
+					while (runEnd + 1 < decls.length && removeWholeDecl[runEnd + 1]) {
+						runEnd++
+					}
+					addBlank(decls[lastKeptIdx]!.getEnd(), decls[runEnd]!.getEnd())
+					i = runEnd + 1
+				}
 			}
 
-			let i = firstKeptIdx + 1
-			let lastKeptIdx = firstKeptIdx
-			while (i < decls.length) {
-				if (!isLoaderList[i]) {
-					lastKeptIdx = i
-					i++
-					continue
+			for (let idx = 0; idx < decls.length; idx++) {
+				if (removeWholeDecl[idx]) continue
+				const decl = decls[idx]!
+				if (
+					(ts.isObjectBindingPattern(decl.name) || ts.isArrayBindingPattern(decl.name)) &&
+					bindingContainsLoader(decl.name)
+				) {
+					edits.push({
+						start: decl.name.getStart(sf),
+						end: decl.name.getEnd(),
+						replacement: renderStrippedBindingPattern(decl.name, source, sf),
+					})
 				}
-				let runEnd = i
-				while (runEnd + 1 < decls.length && isLoaderList[runEnd + 1]) {
-					runEnd++
-				}
-				addBlank(decls[lastKeptIdx]!.getEnd(), decls[runEnd]!.getEnd())
-				i = runEnd + 1
 			}
 			continue
 		}
 
-		if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+		if (ts.isExportDeclaration(stmt) && stmt.exportClause) {
 			if (stmt.isTypeOnly) continue
+
+			if (ts.isNamespaceExport(stmt.exportClause)) {
+				if (stmt.exportClause.name.text === 'loader') {
+					addBlank(stmt.getStart(sf), stmt.getEnd())
+				}
+				continue
+			}
+
+			if (!ts.isNamedExports(stmt.exportClause)) continue
 			const elements = stmt.exportClause.elements
 			if (elements.length === 0) continue
 
-			const isRemoved = elements.map((spec) => !spec.isTypeOnly && spec.name.text === 'loader')
+			const isRemoved = elements.map(
+				(spec) =>
+					!spec.isTypeOnly &&
+					(ts.isIdentifier(spec.name) || ts.isStringLiteral(spec.name)) &&
+					spec.name.text === 'loader'
+			)
 			if (!isRemoved.some(Boolean)) continue
 
 			if (isRemoved.every(Boolean)) {
@@ -515,6 +695,84 @@ function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
 			})
 		}
 	}
+
+	// Strip CommonJS `exports.loader = ...`, `module.exports.loader = ...`,
+	// `module.exports = { ..., loader: ... }`, and `Object.defineProperty(exports, 'loader', ...)`.
+	const stripCjsNode = (node: ts.Expression): void => {
+		if (ts.isExpressionStatement(node.parent)) {
+			const stmt = node.parent
+			const stmtParent = stmt.parent
+			const start = stmt.getStart(sf)
+			const end = stmt.getEnd()
+			if (
+				stmtParent &&
+				(ts.isSourceFile(stmtParent) || ts.isBlock(stmtParent) || ts.isModuleBlock(stmtParent))
+			) {
+				addBlank(start, end)
+			} else {
+				edits.push({
+					start,
+					end,
+					replacement: `;${blankPreservingNewlines(source, start, end)}`,
+				})
+			}
+		} else {
+			edits.push({
+				start: node.getStart(sf),
+				end: node.getEnd(),
+				replacement: 'undefined',
+			})
+		}
+	}
+
+	const isLoaderObjectProp = (p: ts.ObjectLiteralElementLike): boolean => {
+		if (
+			ts.isPropertyAssignment(p) ||
+			ts.isShorthandPropertyAssignment(p) ||
+			ts.isMethodDeclaration(p) ||
+			ts.isGetAccessorDeclaration(p)
+		) {
+			return isPropertyNameLoader(p.name)
+		}
+		return false
+	}
+
+	const visitCjs = (node: ts.Node): void => {
+		if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+			if (isCommonJsLoaderTarget(node.left)) {
+				stripCjsNode(node)
+				return
+			}
+
+			if (isCommonJsExportsRoot(node.left) && ts.isObjectLiteralExpression(node.right)) {
+				const props = node.right.properties
+				const hasLoaderProp = props.some(isLoaderObjectProp)
+				if (hasLoaderProp) {
+					const kept = props
+						.filter((p) => !isLoaderObjectProp(p))
+						.map((p) => source.slice(p.getStart(sf), p.getEnd()))
+					const objStart = node.right.getStart(sf)
+					const objEnd = node.right.getEnd()
+					const origNewlines = source.slice(objStart, objEnd).replace(/[^\n]/g, '')
+					edits.push({
+						start: objStart,
+						end: objEnd,
+						replacement: `{ ${kept.join(', ')}${origNewlines} }`,
+					})
+					return
+				}
+			}
+		}
+
+		if (ts.isCallExpression(node) && isDefinePropertyLoaderCall(node)) {
+			stripCjsNode(node)
+			return
+		}
+
+		ts.forEachChild(node, visitCjs)
+	}
+
+	visitCjs(sf)
 
 	if (edits.length === 0) return source
 
@@ -537,37 +795,43 @@ function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
  */
 export function createStripLoaderPlugin(pagesDirAbs: string): BunPlugin {
 	const resolvedPagesDir = path.resolve(pagesDirAbs)
-	let realPagesDir = resolvedPagesDir
-	try {
-		realPagesDir = realpathSync(resolvedPagesDir)
-	} catch {
-		// ignore if pagesDir does not exist yet
+	let cachedRealPagesDir: string | null = null
+	const getRealPagesDir = (): string => {
+		if (cachedRealPagesDir) return cachedRealPagesDir
+		try {
+			cachedRealPagesDir = realpathSync(resolvedPagesDir)
+			return cachedRealPagesDir
+		} catch {
+			return resolvedPagesDir
+		}
+	}
+
+	const isInside = (baseDir: string, candidate: string): boolean => {
+		const rel = path.relative(baseDir, candidate)
+		return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 	}
 
 	const isInsidePagesDir = (targetPath: string): boolean => {
 		const resolvedTarget = path.resolve(targetPath)
-		const relResolved = path.relative(resolvedPagesDir, resolvedTarget)
-		if (relResolved !== '' && !relResolved.startsWith('..') && !path.isAbsolute(relResolved)) {
-			return true
+		let realTarget = resolvedTarget
+		try {
+			realTarget = realpathSync(resolvedTarget)
+		} catch {
+			// keep resolvedTarget if realpathSync fails
 		}
-		const relReal = path.relative(realPagesDir, resolvedTarget)
-		return relReal !== '' && !relReal.startsWith('..') && !path.isAbsolute(relReal)
+		return isInside(resolvedPagesDir, resolvedTarget) || isInside(getRealPagesDir(), realTarget)
 	}
 
 	return {
 		name: 'dex-strip-loader',
 		setup(build) {
-			build.onLoad({ filter: /\.(tsx|ts|jsx|js)$/ }, async (args) => {
+			build.onLoad({ filter: /\.(tsx|ts|mts|cts|jsx|js|mjs|cjs)$/ }, async (args) => {
 				if (!isInsidePagesDir(args.path)) return undefined
 				const source = await Bun.file(args.path).text()
-				if (!/\bloader\b/.test(source)) return undefined
-
 				const stripped = stripLoaderExports(source, args.path)
 				if (stripped === source) return undefined
 
-				const ext = path.extname(args.path).slice(1).toLowerCase()
-				const loader = ext === 'tsx' || ext === 'ts' || ext === 'jsx' || ext === 'js' ? ext : 'tsx'
-				return { contents: stripped, loader }
+				return { contents: stripped, loader: getBunLoaderForExt(args.path) }
 			})
 		},
 	}
@@ -575,19 +839,19 @@ export function createStripLoaderPlugin(pagesDirAbs: string): BunPlugin {
 
 async function generateProjectRoutes(rootDir: string, paths: ResolvedProjectPaths): Promise<void> {
 	await generateFsRoutes({
-		pagesDir: path.join(rootDir, 'web/pages'),
+		pagesDir: path.join(rootDir, paths.pagesDir),
 		outTs: path.join(rootDir, paths.outRoutesTs),
 		outJson: path.join(rootDir, paths.outRoutesJson),
 	})
 	await generateLayouts({
-		layoutsDir: path.join(rootDir, 'web/layouts'),
+		layoutsDir: path.join(rootDir, paths.layoutsDir),
 		outTs: path.join(rootDir, paths.outLayoutsTs),
 	})
 }
 
 export async function dexPrepareBuild({ rootDir }: DexTaskOptions) {
 	const cfg = await loadDevProjectConfig(rootDir)
-	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(cfg))
+	const { buildDir } = resolveSafeBuildDir(rootDir, cfg)
 	await rm(buildDir, { recursive: true, force: true })
 	await mkdir(path.join(buildDir, 'assets'), { recursive: true })
 	const rawHtml = await readFile(path.join(rootDir, 'web/public/index.html'), 'utf8')
@@ -600,24 +864,40 @@ export async function dexBuildClient({
 	define,
 	plugins,
 	outdir,
-	minify = true,
+	minify,
+	splitting,
+	sourcemap,
 }: DexTaskOptions) {
-	const paths = resolveProjectPaths(rootDir)
 	const cfg = await loadDevProjectConfig(rootDir)
-	const outDirRel = resolveBuildOutDirRel(cfg)
+	const paths = resolveProjectPaths(rootDir, cfg)
+	const { buildDir } = resolveSafeBuildDir(rootDir, cfg)
 	const resolvedDefineArgs = defineArgs && defineArgs.length > 0 ? defineArgs : getPublicEnvDefines(rootDir)
 	const mergedDefine: Record<string, string> = {
 		...parseDefineArgs(resolvedDefineArgs),
 		...(define ?? {}),
 	}
-	const pagesDirRel = cfg?.pagesDir ?? cfg?.router?.pagesDir ?? 'web/pages'
-	const pagesDirAbs = path.resolve(rootDir, pagesDirRel)
+	const pagesDirAbs = path.resolve(rootDir, paths.pagesDir)
 	const cfgPlugins = Array.isArray(cfg?.build?.plugins) ? (cfg.build.plugins as BunPlugin[]) : []
 	const extraPlugins = Array.isArray(plugins) ? plugins : []
 	const allPlugins: BunPlugin[] = [createStripLoaderPlugin(pagesDirAbs), ...cfgPlugins, ...extraPlugins]
-	const resolvedOutdir = outdir ? path.resolve(rootDir, outdir) : path.resolve(rootDir, outDirRel, 'assets')
+	const resolvedOutdir =
+		outdir !== undefined
+			? resolveSafeSubdir(rootDir, outdir, 'outdir')
+			: path.join(buildDir, 'assets')
 
-	await ensureGeneratedClientEntry(rootDir, paths)
+	const resolvedMinify =
+		minify !== undefined ? minify : typeof cfg?.build?.minify === 'boolean' ? cfg.build.minify : true
+	const resolvedSplitting =
+		splitting !== undefined
+			? splitting
+			: typeof cfg?.build?.splitting === 'boolean'
+				? cfg.build.splitting
+				: true
+	const resolvedSourcemap = resolveBuildSourcemap(
+		sourcemap !== undefined ? sourcemap : cfg?.build?.sourcemap
+	)
+
+	await ensureGeneratedClientEntry(rootDir, paths, cfg)
 
 	let buildResult: Bun.BuildOutput
 	try {
@@ -626,8 +906,9 @@ export async function dexBuildClient({
 			outdir: resolvedOutdir,
 			target: 'browser',
 			format: 'esm',
-			splitting: true,
-			minify,
+			splitting: resolvedSplitting,
+			minify: resolvedMinify,
+			...(resolvedSourcemap !== undefined ? { sourcemap: resolvedSourcemap } : {}),
 			naming: {
 				entry: 'client.js',
 				chunk: 'chunks/[name]-[hash].[ext]',
@@ -652,22 +933,31 @@ export async function dexBuildClient({
 /**
  * Compile the standalone production server binary in-process using `Bun.build({ compile })`.
  */
-export async function dexBuildServer({ rootDir }: DexTaskOptions): Promise<void> {
-	const paths = resolveProjectPaths(rootDir)
+export async function dexBuildServer({ rootDir, minify, sourcemap }: DexTaskOptions): Promise<void> {
 	const cfg = await loadDevProjectConfig(rootDir)
-	const outDirRel = resolveBuildOutDirRel(cfg)
-	const outBin = path.resolve(rootDir, outDirRel, 'server')
+	const paths = resolveProjectPaths(rootDir, cfg)
+	const { buildDir } = resolveSafeBuildDir(rootDir, cfg)
+	const outBin = path.join(buildDir, 'server')
 	await mkdir(path.dirname(outBin), { recursive: true })
 
-	const serverEntryRel = paths.isLegacy ? paths.serverProdEntry : await ensureGeneratedProdServerEntry(rootDir)
+	const serverEntryRel = paths.isLegacy
+		? paths.serverProdEntry
+		: await ensureGeneratedProdServerEntry(rootDir, cfg, paths)
 	const serverEntry = path.resolve(rootDir, serverEntryRel)
+
+	const resolvedMinify =
+		minify !== undefined ? minify : typeof cfg?.build?.minify === 'boolean' ? cfg.build.minify : true
+	const resolvedSourcemap = resolveBuildSourcemap(
+		sourcemap !== undefined ? sourcemap : cfg?.build?.sourcemap
+	)
 
 	let buildResult: Bun.BuildOutput
 	try {
 		buildResult = await Bun.build({
 			entrypoints: [serverEntry],
 			compile: { outfile: outBin },
-			minify: true,
+			minify: resolvedMinify,
+			...(resolvedSourcemap !== undefined ? { sourcemap: resolvedSourcemap } : {}),
 		})
 	} catch (err: any) {
 		const logs = Array.isArray(err?.errors) ? err.errors : []
@@ -682,13 +972,42 @@ export async function dexBuildServer({ rootDir }: DexTaskOptions): Promise<void>
 	}
 }
 
-export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
-	const paths = resolveProjectPaths(rootDir)
+async function runTailwindBuild(
+	rootDir: string,
+	outFilePosix: string,
+	opts: { minify?: boolean; watch?: boolean } = {}
+): Promise<void> {
+	ensureTailwindAvailable(rootDir)
+	const args = ['bun', 'tailwindcss', '-i', 'web/styles/index.css', '-o', outFilePosix]
+	if (opts.minify) args.push('--minify')
+	if (opts.watch) args.push('--watch')
+
+	const cssProc = Bun.spawn(args, {
+		cwd: rootDir,
+		stdout: 'inherit',
+		stderr: 'inherit',
+		stdin: 'inherit',
+	})
+	const cssCode = await cssProc.exited
+	if (cssCode !== 0) {
+		throw new Error(
+			`Tailwind CSS compilation failed with exit code ${cssCode} while compiling "web/styles/index.css" to "${outFilePosix}".`
+		)
+	}
+}
+
+export async function dexBuild({
+	rootDir,
+	defineArgs = [],
+	minify,
+	splitting,
+	sourcemap,
+}: DexTaskOptions) {
 	const cfg = await loadDevProjectConfig(rootDir)
-	const outDirRel = resolveBuildOutDirRel(cfg)
-	const buildDir = path.resolve(rootDir, outDirRel)
+	const paths = resolveProjectPaths(rootDir, cfg)
+	const { outDirRel, buildDir } = resolveSafeBuildDir(rootDir, cfg)
 	const resolvedDefineArgs = defineArgs && defineArgs.length > 0 ? defineArgs : getPublicEnvDefines(rootDir)
-	const hasPages = existsSync(path.join(rootDir, 'web', 'pages'))
+	const hasPages = existsSync(path.join(rootDir, paths.pagesDir))
 	const hasWebHtml = existsSync(path.join(rootDir, 'web', 'public', 'index.html'))
 	const hasStyles = existsSync(path.join(rootDir, 'web', 'styles', 'index.css'))
 
@@ -708,37 +1027,45 @@ export async function dexBuild({ rootDir, defineArgs = [] }: DexTaskOptions) {
 		}
 
 		// 4. Build CSS
-		if (paths.isLegacy || hasStyles) {
-			const cssProc = Bun.spawn(
-				['bun', 'tailwindcss', '-i', 'web/styles/index.css', '-o', path.posix.join(outDirRel, 'assets/styles.css'), '--minify'],
-				{ 
-					cwd: rootDir, 
-					stdout: 'inherit', 
-					stderr: 'inherit', 
-					stdin: 'inherit' 
-				}
-			)
-			if ((await cssProc.exited) !== 0) process.exit(1)
+		if (hasStyles) {
+			await runTailwindBuild(rootDir, path.posix.join(outDirRel, 'assets/styles.css'), {
+				minify: minify !== undefined ? minify : typeof cfg?.build?.minify === 'boolean' ? cfg.build.minify : true,
+			})
 		}
 
 		// 5. Build client bundle
-		await dexBuildClient({ rootDir, defineArgs: resolvedDefineArgs })
+		await dexBuildClient({
+			rootDir,
+			defineArgs: resolvedDefineArgs,
+			minify,
+			splitting,
+			sourcemap,
+		})
 
 		// 5b. Cache-bust asset references in <outDir>/index.html and prerendered HTML files
 		const clientHash = await computeShortHash(path.join(buildDir, 'assets', 'client.js'))
 		const cssHash = await computeShortHash(path.join(buildDir, 'assets', 'styles.css'))
-		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash)
+		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash, {
+			excludePrefixes: ['assets/', '__ppr/'],
+		})
 	} else {
 		await rm(buildDir, { recursive: true, force: true })
 		await mkdir(buildDir, { recursive: true })
 	}
 
 	// 6. Build standalone server binary
-	await dexBuildServer({ rootDir })
+	await dexBuildServer({ rootDir, minify, sourcemap })
+
+	// 7. Preserve Cloudflare Workers/Assets exclusion rules so compiled server/PPR/sourcemaps are never exposed
+	if (existsSync(path.join(rootDir, 'wrangler.toml'))) {
+		await writeFile(path.join(buildDir, '.assetsignore'), CLOUDFLARE_ASSETSIGNORE_CONTENT, 'utf8')
+	}
 }
 
 function startDevClientWatcher(opts: {
 	rootDir: string
+	pagesDir: string
+	layoutsDir: string
 	generatedDirs: string[]
 	signal: AbortSignal
 	onRebuild: () => Promise<void>
@@ -848,15 +1175,28 @@ function startDevClientWatcher(opts: {
 		}
 	}
 
-	watchTree(path.join(opts.rootDir, 'web'), (relPosix) => {
+	const webDirAbs = path.resolve(opts.rootDir, 'web')
+	const isHiddenSegment = (relPosix: string) =>
+		relPosix.split('/').some((part) => part.startsWith('.'))
+
+	watchTree(webDirAbs, (relPosix) => {
 		if (relPosix === 'public/assets' || relPosix.startsWith('public/assets/')) return true
-		return relPosix.split('/').some((part) => part.startsWith('.'))
+		return isHiddenSegment(relPosix)
 	})
+
+	for (const customRel of [opts.pagesDir, opts.layoutsDir]) {
+		const abs = path.resolve(opts.rootDir, customRel)
+		const relToWeb = path.relative(webDirAbs, abs)
+		if (relToWeb === '' || (!relToWeb.startsWith('..') && !path.isAbsolute(relToWeb))) {
+			continue
+		}
+		watchTree(abs, isHiddenSegment)
+	}
 
 	for (const genDir of opts.generatedDirs) {
 		watchTree(genDir, (relPosix) => {
 			if (relPosix === 'client-entry.tsx' || relPosix === 'prod-server-entry.ts') return true
-			return relPosix.split('/').some((part) => part.startsWith('.'))
+			return isHiddenSegment(relPosix)
 		})
 	}
 
@@ -864,10 +1204,11 @@ function startDevClientWatcher(opts: {
 }
 
 export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
-	const paths = resolveProjectPaths(rootDir)
+	const devCfg = await loadDevProjectConfig(rootDir)
+	const paths = resolveProjectPaths(rootDir, devCfg)
 	const resolvedDefineArgs = defineArgs && defineArgs.length > 0 ? defineArgs : getPublicEnvDefines(rootDir)
 	const disableWatch = Boolean(noWatch || process.argv.includes('--no-watch') || process.env.DEX_NO_WATCH === '1')
-	const hasPages = existsSync(path.join(rootDir, 'web', 'pages'))
+	const hasPages = existsSync(path.join(rootDir, paths.pagesDir))
 	const hasWebHtml = existsSync(path.join(rootDir, 'web', 'public', 'index.html'))
 	const hasStyles = existsSync(path.join(rootDir, 'web', 'styles', 'index.css'))
 
@@ -875,26 +1216,15 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 	if (paths.isLegacy || hasPages) {
 		await generateProjectRoutes(rootDir, paths)
 	}
-	const devCfg = await loadDevProjectConfig(rootDir)
 	await runOnGeneratePlugins(rootDir, devCfg)
 
 	if (paths.isLegacy || hasWebHtml) {
-		await ensureGeneratedClientEntry(rootDir, paths)
+		await ensureGeneratedClientEntry(rootDir, paths, devCfg)
 	}
 
 	if (disableWatch) {
-		if (paths.isLegacy || hasStyles) {
-			const cssProc = Bun.spawn(
-				['bun', 'tailwindcss', '-i', 'web/styles/index.css', '-o', 'web/public/assets/styles.css'],
-				{
-					cwd: rootDir,
-					stdout: 'inherit',
-					stderr: 'inherit',
-					stdin: 'inherit',
-				}
-			)
-			const cssCode = await cssProc.exited
-			if (cssCode !== 0) process.exit(cssCode)
+		if (hasStyles) {
+			await runTailwindBuild(rootDir, 'web/public/assets/styles.css')
 		}
 
 		if (paths.isLegacy || hasWebHtml) {
@@ -924,7 +1254,9 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 		const srvCode = await srvProc.exited
 		process.off('SIGINT', forwardSignal)
 		process.off('SIGTERM', forwardSignal)
-		if (srvCode !== 0) process.exit(srvCode)
+		if (srvCode !== 0) {
+			throw new Error(`Dev server exited with code ${srvCode}`)
+		}
 		return
 	}
 
@@ -948,8 +1280,8 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 	try {
 		if (paths.isLegacy || hasPages) {
 			await watchFsRoutes({
-				pagesDir: path.join(rootDir, 'web/pages'),
-				layoutsDir: path.join(rootDir, 'web/layouts'),
+				pagesDir: path.join(rootDir, paths.pagesDir),
+				layoutsDir: path.join(rootDir, paths.layoutsDir),
 				outRoutesTs: path.join(rootDir, paths.outRoutesTs),
 				outRoutesJson: path.join(rootDir, paths.outRoutesJson),
 				outLayoutsTs: path.join(rootDir, paths.outLayoutsTs),
@@ -986,6 +1318,8 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 
 			startDevClientWatcher({
 				rootDir,
+				pagesDir: paths.pagesDir,
+				layoutsDir: paths.layoutsDir,
 				generatedDirs,
 				signal: abortController.signal,
 				onRebuild: () => buildDevClientSafe(false),
@@ -998,7 +1332,8 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 
 	const tasks: Array<{ name: string; cmd: string[] }> = []
 
-	if (paths.isLegacy || hasStyles) {
+	if (hasStyles) {
+		ensureTailwindAvailable(rootDir)
 		tasks.push({
 			name: 'styles:watch',
 			cmd: [
@@ -1025,6 +1360,7 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 type DexConfig = {
 	renderStrategy?: RenderStrategy
 	fonts?: DexFontsConfig
+	pprAbortDelayMs?: number
 }
 
 function resolveLayoutName(sel: unknown): string | undefined {
@@ -1066,18 +1402,35 @@ async function injectIntoIndexHtml(indexHtml: string, rendered: string): Promise
 	return rewritten
 }
 
-export type DexPrerenderOptions = DexTaskOptions & {
-    // allowing passing modules explicitly or falling back to path resolution
+function injectLoaderDataScript(html: string, loaderData: unknown): string {
+	if (loaderData === undefined) return html
+	const loaderScript = `<script id="__dex-loader-data" type="application/json">${escapeJsonForScript(loaderData)}</script>`
+	if (/<\/body>/i.test(html)) {
+		return html.replace(/<\/body>/i, () => `\t${loaderScript}\n\t</body>`)
+	}
+	return `${html}${loaderScript}`
 }
 
-export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
-	const paths = resolveProjectPaths(rootDir)
+export type DexPrerenderOptions = DexTaskOptions & {
+	/** Optional delay in milliseconds after React's initial shell flush before aborting PPR boundaries. */
+	pprAbortDelayMs?: number
+}
+
+export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOptions) {
 	const rawCfg: Record<string, any> = await loadDevProjectConfig(rootDir)
+	const paths = resolveProjectPaths(rootDir, rawCfg)
 	const cfg: DexConfig = {
 		renderStrategy: (rawCfg?.renderStrategy ?? rawCfg?.build?.renderStrategy) as RenderStrategy | undefined,
 		fonts: (rawCfg?.fonts ?? rawCfg?.server?.fonts) as DexFontsConfig | undefined,
+		pprAbortDelayMs:
+			pprAbortDelayMs ??
+			(typeof rawCfg?.build?.pprAbortDelayMs === 'number'
+				? rawCfg.build.pprAbortDelayMs
+				: typeof rawCfg?.pprAbortDelayMs === 'number'
+					? rawCfg.pprAbortDelayMs
+					: undefined),
 	}
-	const buildDir = path.resolve(rootDir, resolveBuildOutDirRel(rawCfg))
+	const { buildDir } = resolveSafeBuildDir(rootDir, rawCfg)
 	const ssgDir = path.join(buildDir, '__ssg')
 	const pprDir = path.join(buildDir, '__ppr')
 	const VALID_STRATEGIES = new Set<string>(['spa', 'ssg', 'ssr', 'isr', 'ppr'])
@@ -1126,47 +1479,20 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 	}
 
 	let GlobalLayout: any
-	for (const rel of ['web/layouts/global.tsx', 'web/layouts/global.ts']) {
-		const glPath = path.join(rootDir, rel)
-		if (existsSync(glPath)) {
-			try {
-				const glMod: any = await import(pathToFileURL(glPath).href + `?t=${Date.now()}`)
-				GlobalLayout = getDefaultExport(glMod)
-			} catch (err) {
-				const cause = err instanceof Error ? err.message : String(err)
-				throw new Error(
-					`Prerender error: failed to import global layout at ${glPath}: ${cause}\n` +
-						`Fix: Check ${rel} for syntax or import errors.\n` +
-						`Docs: https://framework.dexx.systems/docs/routing`,
-					{ cause: err }
-				)
-			}
-			break
-		}
-	}
-
-	let RouterContext: any
-	let LoaderDataContext: any
-	let createStaticRouterState: any
-	const routerCandidates = [
-		path.join(rootDir, 'packages/router/src/client/router.tsx'),
-		path.join(rootDir, 'node_modules/@dex/router/src/client/router.tsx'),
-		'@dex/router/client',
-	]
-	for (const candidate of routerCandidates) {
+	const globalLayoutRel = resolveGlobalLayoutPath(rootDir, paths.layoutsDir)
+	if (globalLayoutRel) {
+		const glPath = path.join(rootDir, globalLayoutRel)
 		try {
-			const isFsPath = path.isAbsolute(candidate)
-			if (isFsPath && !existsSync(candidate)) continue
-			const modPath: string = isFsPath ? pathToFileURL(candidate).href + `?t=${Date.now()}` : candidate
-			const routerMod: any = await import(modPath)
-			if (routerMod?.RouterContext) {
-				RouterContext = routerMod.RouterContext
-				LoaderDataContext = routerMod.LoaderDataContext
-				createStaticRouterState = routerMod.createStaticRouterState
-				break
-			}
-		} catch {
-			// try next candidate
+			const glMod: any = await import(pathToFileURL(glPath).href + `?t=${Date.now()}`)
+			GlobalLayout = getDefaultExport(glMod)
+		} catch (err) {
+			const cause = err instanceof Error ? err.message : String(err)
+			throw new Error(
+				`Prerender error: failed to import global layout at ${glPath}: ${cause}\n` +
+					`Fix: Check ${globalLayoutRel} for syntax or import errors.\n` +
+					`Docs: https://framework.dexx.systems/docs/routing`,
+				{ cause: err }
+			)
 		}
 	}
 
@@ -1229,6 +1555,28 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			)
 		}
 
+		let ssgLoaderData: unknown = undefined
+		if (strategy === 'ssg' && typeof pageMod?.loader === 'function') {
+			const ssgUrl = new URL(routePath, 'http://localhost')
+			const ssgRequest = new Request(ssgUrl.toString())
+			const ssgCookies = new Bun.CookieMap('')
+			try {
+				ssgLoaderData = await pageMod.loader({
+					params: {},
+					query: ssgUrl.searchParams,
+					request: ssgRequest,
+					url: ssgUrl,
+					cookies: ssgCookies,
+				})
+			} catch (err) {
+				const cause = err instanceof Error ? err.message : String(err)
+				throw new Error(
+					`Prerender error: loader() failed for SSG route '${routePath}' (${r?.file ?? 'unknown'}): ${cause}`,
+					{ cause: err }
+				)
+			}
+		}
+
 		let PageLayout: any = undefined
 		const layoutName = resolveLayoutName(pageMod?.layout)
 		if (layoutName && layouts[layoutName]) {
@@ -1247,6 +1595,8 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 
 		if (strategy === 'ppr' && typeof pageMod?.loader === 'function' && LoaderDataContext) {
 			content = React.createElement(LoaderDataContext.Provider, { value: new Promise(() => {}) }, content)
+		} else if (strategy === 'ssg' && ssgLoaderData !== undefined && LoaderDataContext) {
+			content = React.createElement(LoaderDataContext.Provider, { value: ssgLoaderData }, content)
 		}
 
 		if (RouterContext) {
@@ -1262,11 +1612,12 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 							isNavigating: false,
 							navigate: () => {},
 							prefetch: async () => {},
+							resolveHref: (to: string) => to,
 						}
 			content = React.createElement(RouterContext.Provider, { value: staticState }, content)
 		}
 
-		const finalizeHtml = async (renderedBody: string): Promise<string> => {
+		const finalizeHtml = async (renderedBody: string, loaderData?: unknown): Promise<string> => {
 			let cleanHtml = await injectIntoIndexHtml(indexHtml, renderedBody)
 			const hasHeadMeta = Boolean(
 				pageMeta.title ||
@@ -1285,26 +1636,43 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			if (cfg.fonts) {
 				cleanHtml = injectGoogleFonts(cleanHtml, cfg.fonts)
 			}
+			if (loaderData !== undefined) {
+				cleanHtml = injectLoaderDataScript(cleanHtml, loaderData)
+			}
 			return cleanHtml
 		}
 
 		if (strategy === 'ppr') {
 			const controller = new AbortController()
-			const abortTimer = setTimeout(() => controller.abort(), 25)
+			let abortImmediate: ReturnType<typeof setImmediate> | undefined
+			let abortTimer: ReturnType<typeof setTimeout> | undefined
+			const delayMs =
+				typeof cfg.pprAbortDelayMs === 'number' &&
+				Number.isFinite(cfg.pprAbortDelayMs) &&
+				cfg.pprAbortDelayMs > 0
+					? cfg.pprAbortDelayMs
+					: 0
+
 			let prelude: ReadableStream<Uint8Array>
 			let postponed: unknown
 			try {
-				const result = await prerender(content, {
+				const prerenderPromise = prerender(content, {
 					signal: controller.signal,
 					onError(err) {
 						if (controller.signal.aborted) return
 						console.error(`[dex-prerender] PPR error for route '${routePath}':`, err)
 					},
 				})
+				// Wait for React's initial shell microtask + setImmediate flush before aborting suspended holes.
+				abortImmediate = setImmediate(() => {
+					abortTimer = setTimeout(() => controller.abort(), delayMs)
+				})
+				const result = await prerenderPromise
 				prelude = result.prelude
 				postponed = result.postponed
 			} finally {
-				clearTimeout(abortTimer)
+				if (abortImmediate !== undefined) clearImmediate(abortImmediate)
+				if (abortTimer !== undefined) clearTimeout(abortTimer)
 			}
 
 			const preludeBody = await new Response(prelude).text()
@@ -1326,9 +1694,14 @@ export async function dexPrerender({ rootDir }: DexPrerenderOptions) {
 			},
 		})
 		const html = await new Response(prelude).text()
-		const cleanHtml = await finalizeHtml(html)
+		const cleanHtml = await finalizeHtml(html, ssgLoaderData)
 
-		const outPath = routePath === '/' ? 'index.html' : routePath.endsWith('/') ? routePath + 'index.html' : routePath + '/index.html'
+		const outPath =
+			routePath === '/'
+				? 'index.html'
+				: routePath.endsWith('/')
+					? routePath + 'index.html'
+					: routePath + '/index.html'
 		const fullOutPath = path.join(ssgDir, outPath)
 		await mkdir(path.dirname(fullOutPath), { recursive: true })
 		await writeFile(fullOutPath, cleanHtml, 'utf8')

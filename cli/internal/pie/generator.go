@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/patrickaigbogun/dex/cli/internal/core"
 )
 
 // GenerateOptions configures OpenAPI to TypeScript client generation.
@@ -93,7 +95,10 @@ func fetchOrReadSpec(specStr string, root string) (map[string]any, error) {
 	}
 
 	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
-		client := &http.Client{Timeout: 30 * time.Second}
+		client := &http.Client{
+			Timeout:       core.FetchTimeout(),
+			CheckRedirect: core.SafeCheckRedirect,
+		}
 		req, err := http.NewRequest(http.MethodGet, trimmed, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build request for %s: %w", trimmed, err)
@@ -124,9 +129,21 @@ func fetchOrReadSpec(specStr string, root string) (map[string]any, error) {
 	if !filepath.IsAbs(trimmed) {
 		fileAbs = filepath.Join(root, trimmed)
 	}
-	content, err := os.ReadFile(fileAbs)
+	f, err := os.Open(fileAbs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read OpenAPI spec %s: %w", fileAbs, err)
+	}
+	defer f.Close()
+
+	if info, statErr := f.Stat(); statErr == nil && info.Size() > maxSpecBytes {
+		return nil, fmt.Errorf("OpenAPI spec %s exceeds maximum size of %d bytes", fileAbs, maxSpecBytes)
+	}
+	content, err := io.ReadAll(io.LimitReader(f, maxSpecBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read OpenAPI spec %s: %w", fileAbs, err)
+	}
+	if len(content) > maxSpecBytes {
+		return nil, fmt.Errorf("OpenAPI spec %s exceeds maximum size of %d bytes", fileAbs, maxSpecBytes)
 	}
 	return ParseYAMLOrJSON(string(content))
 }
@@ -575,7 +592,7 @@ func GenerateAPI(opts GenerateOptions) (string, error) {
 
 	outTS := opts.OutTS
 	if outTS == "" {
-		outTS = filepath.Join(root, "core/api/generated.ts")
+		outTS = filepath.Join(root, ".dex", "generated", "api.ts")
 	} else if !filepath.IsAbs(outTS) {
 		outTS = filepath.Join(root, outTS)
 	}

@@ -14,12 +14,20 @@ export interface BullMQConnectionOptions {
   password?: string;
   db?: number;
   tls?: Record<string, unknown>;
+  maxRetriesPerRequest?: number | null;
 }
 
 export interface BullMQDriverConfig {
   url?: string | (() => string | undefined);
   connection?: BullMQConnectionOptions;
   defaultJobOptions?: QueueJobOptions;
+  /** Automatically start workers after registration turn (default true; set false to require explicit start()). */
+  autorun?: boolean;
+  /** Optional error callback for Queue and Worker error events. */
+  onError?: (
+    err: Error,
+    context: { source: "queue" | "worker"; queueName: string },
+  ) => void;
 }
 
 interface BullMQJobLike {
@@ -35,10 +43,13 @@ interface BullMQQueueLike {
     data: unknown,
     opts?: Record<string, unknown>,
   ): Promise<{ id?: string; name?: string }>;
+  on?(event: string, listener: (err: unknown) => void): unknown;
   close(): Promise<void>;
 }
 
 interface BullMQWorkerLike {
+  run?(): Promise<void>;
+  on?(event: string, listener: (err: unknown) => void): unknown;
   close(): Promise<void>;
 }
 
@@ -50,12 +61,21 @@ interface BullMQModuleLike {
   Worker: new (
     name: string,
     processor: (job: BullMQJobLike) => Promise<unknown>,
-    opts: { connection: BullMQConnectionOptions; concurrency?: number },
+    opts: {
+      connection: BullMQConnectionOptions;
+      concurrency?: number;
+      autorun?: boolean;
+    },
   ) => BullMQWorkerLike;
 }
 
 export function parseRedisUrl(rawUrl: string): BullMQConnectionOptions {
   const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "redis:" && parsed.protocol !== "rediss:") {
+    throw new Error(
+      `Invalid Redis URL scheme "${parsed.protocol}": expected "redis:" or "rediss:"`,
+    );
+  }
   const rawHost = parsed.hostname || "127.0.0.1";
   const host =
     rawHost.startsWith("[") && rawHost.endsWith("]")
@@ -129,6 +149,14 @@ async function importBullMQ(): Promise<BullMQModuleLike> {
   }
 }
 
+interface WorkerEntry {
+  worker: BullMQWorkerLike;
+  processors: Map<string, QueueProcessor<unknown>>;
+  concurrency: number | undefined;
+  started: boolean;
+  startTimer: ReturnType<typeof setTimeout> | null;
+}
+
 /**
  * Creates a BullMQ-backed DexQueueDriver.
  * Lazily imports 'bullmq' and resolves REDIS_URL on first queue operation.
@@ -138,17 +166,31 @@ export function createBullMQDriver(
 ): DexQueueDriver {
   let bullmqPromise: Promise<BullMQModuleLike> | null = null;
   let resolvedConnection: BullMQConnectionOptions | null = null;
+  let closing = false;
+  let closed = false;
+  let closePromise: Promise<void> | null = null;
 
   const queues = new Map<string, BullMQQueueLike>();
-  const workers = new Map<
-    string,
-    {
-      worker: BullMQWorkerLike;
-      processors: Map<string, QueueProcessor<unknown>>;
+  const workers = new Map<string, WorkerEntry>();
+
+  const assertOpen = () => {
+    if (closing || closed) {
+      throw new Error("Queue driver is closed");
     }
-  >();
+  };
+
+  const makeErrorListener =
+    (source: "queue" | "worker", queueName: string) => (err: unknown) => {
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (cfg.onError) {
+        cfg.onError(error, { source, queueName });
+      } else {
+        console.error(`[dex-queue:${source}:${queueName}]`, error);
+      }
+    };
 
   const getBullMQ = (): Promise<BullMQModuleLike> => {
+    assertOpen();
     if (!bullmqPromise) {
       bullmqPromise = importBullMQ().catch((err) => {
         bullmqPromise = null;
@@ -164,10 +206,26 @@ export function createBullMQDriver(
     return resolvedConnection;
   };
 
+  const startWorker = (queueName: string, entry: WorkerEntry): void => {
+    if (closing || closed || entry.started) return;
+    if (entry.startTimer !== null) {
+      clearTimeout(entry.startTimer);
+      entry.startTimer = null;
+    }
+    entry.started = true;
+    if (typeof entry.worker.run === "function") {
+      void Promise.resolve(entry.worker.run()).catch(
+        makeErrorListener("worker", queueName),
+      );
+    }
+  };
+
   const getOrCreateQueue = async (
     queueName: string,
   ): Promise<BullMQQueueLike> => {
+    assertOpen();
     const mod = await getBullMQ();
+    assertOpen();
     const connection = getConnection();
     let queue = queues.get(queueName);
     if (!queue) {
@@ -177,6 +235,7 @@ export function createBullMQDriver(
           ? { defaultJobOptions: mapJobOptions(cfg.defaultJobOptions) }
           : {}),
       });
+      queue.on?.("error", makeErrorListener("queue", queueName));
       queues.set(queueName, queue);
     }
     return queue;
@@ -190,6 +249,7 @@ export function createBullMQDriver(
       opts?: QueueJobOptions,
     ): Promise<QueueJobRef> {
       const queue = await getOrCreateQueue(queueName);
+      assertOpen();
       const job = await queue.add(jobName, payload, mapJobOptions(opts));
       return { id: job.id, name: job.name ?? jobName };
     },
@@ -200,55 +260,138 @@ export function createBullMQDriver(
       fn: QueueProcessor<T>,
       opts?: QueueProcessorOptions,
     ): Promise<void> {
+      assertOpen();
+      if (
+        opts?.concurrency !== undefined &&
+        (!Number.isInteger(opts.concurrency) || opts.concurrency < 1)
+      ) {
+        throw new Error(
+          `Invalid concurrency "${String(opts.concurrency)}": must be a positive integer`,
+        );
+      }
+
       const mod = await getBullMQ();
+      assertOpen();
       const connection = getConnection();
 
       let entry = workers.get(queueName);
-      if (!entry) {
-        const processors = new Map<string, QueueProcessor<unknown>>();
-        const worker = new mod.Worker(
-          queueName,
-          async (bullJob: BullMQJobLike) => {
-            const handler =
-              processors.get(bullJob.name) ?? processors.get("*");
-            if (!handler) {
-              throw new Error(
-                `No processor registered for job "${bullJob.name}" on queue "${queueName}"`,
-              );
-            }
-            const job: QueueJob = {
-              id: bullJob.id,
-              name: bullJob.name,
-              data: bullJob.data,
-              attemptsMade: bullJob.attemptsMade,
-            };
-            return await handler(job);
-          },
-          {
-            connection,
-            ...(opts?.concurrency !== undefined
-              ? { concurrency: opts.concurrency }
-              : {}),
-          },
-        );
-        entry = { worker, processors };
-        workers.set(queueName, entry);
+      if (entry) {
+        if (
+          opts?.concurrency !== undefined &&
+          opts.concurrency !== (entry.concurrency ?? 1)
+        ) {
+          throw new Error(
+            `Conflicting concurrency (${opts.concurrency}) for queue "${queueName}": worker already registered with concurrency ${entry.concurrency ?? 1}`,
+          );
+        }
+        entry.processors.set(procName, fn as QueueProcessor<unknown>);
+        return;
       }
 
-      entry.processors.set(procName, fn as QueueProcessor<unknown>);
+      const processors = new Map<string, QueueProcessor<unknown>>();
+      processors.set(procName, fn as QueueProcessor<unknown>);
+
+      const workerConnection: BullMQConnectionOptions = {
+        ...connection,
+        maxRetriesPerRequest:
+          connection.maxRetriesPerRequest !== undefined
+            ? connection.maxRetriesPerRequest
+            : null,
+      };
+
+      const worker = new mod.Worker(
+        queueName,
+        async (bullJob: BullMQJobLike) => {
+          const handler =
+            processors.get(bullJob.name) ?? processors.get("*");
+          if (!handler) {
+            throw new Error(
+              `No processor registered for job "${bullJob.name}" on queue "${queueName}"`,
+            );
+          }
+          const job: QueueJob = {
+            id: bullJob.id,
+            name: bullJob.name,
+            data: bullJob.data,
+            attemptsMade: bullJob.attemptsMade,
+          };
+          return await handler(job);
+        },
+        {
+          connection: workerConnection,
+          autorun: false,
+          ...(opts?.concurrency !== undefined
+            ? { concurrency: opts.concurrency }
+            : {}),
+        },
+      );
+      worker.on?.("error", makeErrorListener("worker", queueName));
+
+      entry = {
+        worker,
+        processors,
+        concurrency: opts?.concurrency,
+        started: false,
+        startTimer: null,
+      };
+      workers.set(queueName, entry);
+
+      if (cfg.autorun !== false) {
+        // Defer start to the next tick so multiple synchronous/await registrations
+        // on the same queue all attach before the worker begins polling Redis.
+        entry.startTimer = setTimeout(() => {
+          if (entry) {
+            entry.startTimer = null;
+            startWorker(queueName, entry);
+          }
+        }, 0);
+      }
+    },
+
+    start(): void {
+      assertOpen();
+      for (const [queueName, entry] of workers) {
+        startWorker(queueName, entry);
+      }
     },
 
     async close(): Promise<void> {
-      const closings: Promise<void>[] = [];
-      for (const entry of workers.values()) {
-        closings.push(entry.worker.close());
+      if (closePromise) {
+        return closePromise;
       }
-      for (const queue of queues.values()) {
-        closings.push(queue.close());
-      }
-      workers.clear();
-      queues.clear();
-      await Promise.all(closings);
+      closing = true;
+      closePromise = (async () => {
+        const closings: Promise<void>[] = [];
+        for (const entry of workers.values()) {
+          if (entry.startTimer !== null) {
+            clearTimeout(entry.startTimer);
+            entry.startTimer = null;
+          }
+          closings.push(entry.worker.close());
+        }
+        for (const queue of queues.values()) {
+          closings.push(queue.close());
+        }
+        const results = await Promise.allSettled(closings);
+        workers.clear();
+        queues.clear();
+        closing = false;
+        closed = true;
+
+        const failures = results
+          .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+          .map((r) => r.reason);
+        if (failures.length === 1) {
+          throw failures[0];
+        }
+        if (failures.length > 1) {
+          throw new AggregateError(
+            failures,
+            `Failed to close ${failures.length} BullMQ resources`,
+          );
+        }
+      })();
+      return closePromise;
     },
   };
 }

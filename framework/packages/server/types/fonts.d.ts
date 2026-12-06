@@ -8,6 +8,11 @@ export type DexFontSpec = {
 };
 export type DexFontsConfig = Record<string, string | DexFontSpec>;
 /**
+ * Build Google Fonts CSS2 stylesheet URLs grouped by `display` strategy.
+ * Returns an empty array when no Google-hosted fonts are configured.
+ */
+export declare function buildGoogleFontsUrls(fonts: DexFontsConfig): string[];
+/**
  * Build a Google Fonts CSS2 stylesheet URL from a Dex fonts config.
  * Returns null when no Google-hosted fonts are configured.
  */

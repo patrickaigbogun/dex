@@ -4,5 +4,6 @@ export interface DexCache {
     del(key: string): Promise<void>;
     has(key: string): Promise<boolean>;
     remember<T>(key: string, ttlSeconds: number, fn: () => Promise<T> | T): Promise<T>;
+    ping?(): Promise<string>;
     close?(): Promise<void> | void;
 }

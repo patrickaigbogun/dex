@@ -61,11 +61,21 @@ function normalizeRouterConfig(raw: any): DexConfig {
 }
 
 const cachedConfigs = new Map<string, { config: DexConfig; root: string }>()
+let bypassCacheSeq = 0
 
-export async function loadDexConfig(startDir = process.cwd()): Promise<{ config: DexConfig; root: string }> {
+export type LoadDexConfigOptions = {
+	bypassCache?: boolean
+}
+
+export async function loadDexConfig(
+	startDir = process.cwd(),
+	options?: LoadDexConfigOptions
+): Promise<{ config: DexConfig; root: string }> {
 	const resolvedStartDir = path.resolve(startDir)
-	const cached = cachedConfigs.get(resolvedStartDir)
-	if (cached) return cached
+	if (!options?.bypassCache) {
+		const cached = cachedConfigs.get(resolvedStartDir)
+		if (cached) return cached
+	}
 
 	let dir = resolvedStartDir
 	const seen = new Set<string>()
@@ -81,7 +91,11 @@ export async function loadDexConfig(startDir = process.cwd()): Promise<{ config:
 					if (candidate.endsWith('.json')) {
 						raw = JSON.parse(readFileSync(candidate, 'utf8'))
 					} else {
-						const mod: any = await import(pathToFileURL(candidate).href)
+						const importUrl = pathToFileURL(candidate)
+						if (options?.bypassCache) {
+							importUrl.searchParams.set('t', `${Date.now()}-${++bypassCacheSeq}`)
+						}
+						const mod: any = await import(importUrl.href)
 						raw = mod?.default ?? mod?.dexConfig ?? mod?.config ?? mod ?? {}
 					}
 					const config: DexConfig = normalizeRouterConfig(raw)

@@ -79,6 +79,8 @@ export type NavigateOptions = {
 	replace?: boolean
 	/** Scroll to top (or #hash) after navigation completes. Defaults to `true`. */
 	scroll?: boolean
+	/** Allow cross-origin full-page redirects. Defaults to `false`. */
+	external?: boolean
 }
 
 /**

@@ -1,5 +1,4 @@
 import path from 'node:path'
-import { types } from 'node:util'
 import { loadConfigFile } from '@dex/shared'
 
 export type DexDeployTarget = 'vercel' | 'docker' | 'cloudflare' | 'netlify' | 'railway' | 'render'
@@ -64,7 +63,9 @@ export async function loadDeployConfig(rootDir = process.cwd()): Promise<DexDepl
 
 	let loaded: Awaited<ReturnType<typeof loadConfigFile<unknown>>>
 	try {
-		loaded = await loadConfigFile<unknown>(resolvedRoot, DEPLOY_CONFIG_CANDIDATES)
+		loaded = await loadConfigFile<unknown>(resolvedRoot, DEPLOY_CONFIG_CANDIDATES, {
+			exportKeys: ['default', 'deployConfig'],
+		})
 	} catch (err) {
 		const cause = err instanceof Error ? err.message : String(err)
 		throw new Error(`Failed to load Dex deploy configuration: ${cause}`, { cause: err })
@@ -74,19 +75,7 @@ export async function loadDeployConfig(rootDir = process.cwd()): Promise<DexDepl
 		return {}
 	}
 
-	let raw: unknown = loaded.config
-	if (types.isModuleNamespaceObject(raw)) {
-		const mod = raw as Record<string, unknown>
-		if ('default' in mod) {
-			raw = mod.default
-		} else if ('deployConfig' in mod) {
-			raw = mod.deployConfig
-		} else {
-			throw new Error(
-				`Failed to load Dex deploy configuration at ${loaded.path}: Expected a default or named 'deployConfig' export`
-			)
-		}
-	}
+	const raw: unknown = loaded.config
 
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
 		throw new Error(

@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { Elysia } from 'elysia'
 import {
 	buildGoogleFontsUrl,
+	buildGoogleFontsUrls,
 	dexAssetsRoute,
 	dexDevReloadRouter,
+	dexPrettyLogger,
 	dexSpaFallback,
 	generateFontThemeCss,
 	injectGoogleFonts,
@@ -12,7 +14,7 @@ import {
 	registerGracefulShutdown,
 } from '../src/index'
 import path from 'node:path'
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import os from 'node:os'
 
 describe('dexAssetsRoute', () => {
@@ -516,7 +518,6 @@ describe('dexDevReloadRouter', () => {
 				dexDevReloadRouter({
 					watchDirs: ['/nonexistent/dex-watch-dir'],
 					watchFiles: ['/nonexistent/dex-watch-file.js'],
-					pollIntervalMs: 5000,
 				})
 			)
 			const devRes = await devApp.handle(new Request('http://localhost/__dev/reload'))
@@ -536,6 +537,11 @@ describe('dexDevReloadRouter', () => {
 			const prodApp = new Elysia().use(dexDevReloadRouter())
 			const prodRes = await prodApp.handle(new Request('http://localhost/__dev/reload'))
 			expect(prodRes.status).toBe(404)
+
+			process.env.NODE_ENV = 'staging'
+			const stagingApp = new Elysia().use(dexDevReloadRouter())
+			const stagingRes = await stagingApp.handle(new Request('http://localhost/__dev/reload'))
+			expect(stagingRes.status).toBe(404)
 		} finally {
 			process.env.NODE_ENV = prevEnv
 		}
@@ -557,7 +563,8 @@ describe('dexDevReloadRouter', () => {
 
 		try {
 			process.env.NODE_ENV = 'development'
-			const port = listenOnAvailablePort(devApp, 0)
+			const basePort = 42100 + Math.floor(Math.random() * 500)
+			const port = listenOnAvailablePort(devApp, basePort)
 			const res = await fetch(`http://localhost:${port}/__dev/reload`)
 			expect(res.status).toBe(200)
 			expect(res.headers.get('content-type')).toContain('text/event-stream')
@@ -601,7 +608,8 @@ describe('dexDevReloadRouter', () => {
 			)
 		try {
 			process.env.NODE_ENV = 'development'
-			const port = listenOnAvailablePort(devApp, 0)
+			const basePort = 42600 + Math.floor(Math.random() * 500)
+			const port = listenOnAvailablePort(devApp, basePort)
 			await devApp.stop(true)
 			expect(stopCount).toBe(1)
 
@@ -623,7 +631,7 @@ describe('dexDevReloadRouter', () => {
 })
 
 describe('registerGracefulShutdown', () => {
-	it('calls app.stop(true) once on signal and detaches listeners', async () => {
+	it('calls app.stop(false) first to drain requests and detaches listeners', async () => {
 		const stopCalls: Array<boolean | undefined> = []
 		let onStopCb: (() => unknown) | undefined
 		const mockApp = {
@@ -637,21 +645,47 @@ describe('registerGracefulShutdown', () => {
 		}
 
 		const beforeSigint = process.listenerCount('SIGINT')
-		const cleanup = registerGracefulShutdown(mockApp)
+		const cleanup = registerGracefulShutdown(mockApp, { exit: false })
 		expect(process.listenerCount('SIGINT')).toBe(beforeSigint + 1)
 		expect(onStopCb).toBe(cleanup)
 
 		process.emit('SIGINT', 'SIGINT')
 		await new Promise((r) => setTimeout(r, 10))
 
-		expect(stopCalls).toEqual([true])
+		expect(stopCalls).toEqual([false])
 		expect(process.listenerCount('SIGINT')).toBe(beforeSigint)
+		cleanup()
+	})
+
+	it('escalates to app.stop(true) when graceful drain times out', async () => {
+		const stopCalls: Array<boolean | undefined> = []
+		const mockApp = {
+			stop: async (closeActiveConnections?: boolean) => {
+				stopCalls.push(closeActiveConnections)
+				if (closeActiveConnections === false) {
+					await new Promise((r) => setTimeout(r, 200))
+				}
+			},
+		}
+
+		const cleanup = registerGracefulShutdown(mockApp, { timeoutMs: 25, exit: false })
+		process.emit('SIGTERM', 'SIGTERM')
+		await new Promise((r) => setTimeout(r, 80))
+
+		expect(stopCalls).toEqual([false, true])
 		cleanup()
 	})
 })
 
 describe('listenOnAvailablePort', () => {
-	it('retries directly on EADDRINUSE without TOCTOU probe', async () => {
+	it('retries directly on EADDRINUSE without TOCTOU probe and validates basePort', async () => {
+		const mockApp = { listen: () => {} }
+		expect(() => listenOnAvailablePort(mockApp, 0)).toThrow(RangeError)
+		expect(() => listenOnAvailablePort(mockApp, -1)).toThrow(RangeError)
+		expect(() => listenOnAvailablePort(mockApp, 65536)).toThrow(RangeError)
+		expect(() => listenOnAvailablePort(mockApp, 3.14)).toThrow(RangeError)
+		expect(() => listenOnAvailablePort(mockApp, Number.NaN)).toThrow(RangeError)
+
 		const blocker = Bun.serve({ port: 0, reusePort: false, fetch: () => new Response('busy') })
 		const app = new Elysia().get('/health', () => 'ok')
 		try {
@@ -735,5 +769,222 @@ describe('fonts utilities', () => {
 		expect(out).toContain('--font-sans:')
 		expect(out).toContain('wght@100..900')
 		expect(out).toContain('&amp;display=swap')
+	})
+
+	it('rejects malformed weights (.., ;;;), respects per-family display, and uses HTMLRewriter for #dex-fonts-theme', () => {
+		const badWeights = buildGoogleFontsUrls({
+			a: { family: 'Inter', weights: '..' },
+			b: { family: 'Roboto', weights: ';;;' },
+			c: { family: 'Lato', weights: '100..900..200' },
+		})
+		expect(badWeights).toEqual([
+			'https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=Roboto:wght@100..900&family=Lato:wght@100..900&display=swap',
+		])
+
+		const multiDisplay = buildGoogleFontsUrls({
+			sans: { family: 'Inter', display: 'swap' },
+			heading: { family: 'Playfair Display', display: 'optional' },
+		})
+		expect(multiDisplay).toEqual([
+			'https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap',
+			'https://fonts.googleapis.com/css2?family=Playfair+Display:wght@100..900&display=optional',
+		])
+
+		// False positive string inside script should NOT prevent injection
+		const scriptMentionHtml =
+			'<!DOCTYPE html><html><head><script>const x = \'id="dex-fonts-theme"\';</script></head><body></body></html>'
+		const injected = injectGoogleFonts(scriptMentionHtml, { sans: 'Inter' })
+		expect(injected).toContain('<style id="dex-fonts-theme">')
+
+		// Single-quoted real element SHOULD be detected as already present
+		const singleQuoted =
+			"<!DOCTYPE html><html><head><style id='dex-fonts-theme'></style></head><body></body></html>"
+		expect(injectGoogleFonts(singleQuoted, { sans: 'Inter' })).toBe(singleQuoted)
+	})
+})
+
+describe('security and routing hardening regressions', () => {
+	it('blocks symlink escapes in dexAssetsRoute and resolveSsgHtmlPath', async () => {
+		const tmpDir = path.join(os.tmpdir(), `dex-symlink-sec-${Date.now()}`)
+		const assetsDir = path.join(tmpDir, 'assets')
+		const ssgDir = path.join(tmpDir, 'ssg')
+		const outsideFile = path.join(tmpDir, 'secret.txt')
+		const outsideHtml = path.join(tmpDir, 'secret.html')
+		mkdirSync(assetsDir, { recursive: true })
+		mkdirSync(path.join(ssgDir, 'about'), { recursive: true })
+		writeFileSync(outsideFile, 'TOP_SECRET_FILE')
+		writeFileSync(outsideHtml, '<html><body>SECRET_HTML</body></html>')
+		writeFileSync(path.join(tmpDir, 'index.html'), '<html><body>SPA</body></html>')
+		symlinkSync(outsideFile, path.join(assetsDir, 'leak.txt'))
+		symlinkSync(outsideHtml, path.join(ssgDir, 'about', 'index.html'))
+
+		try {
+			const assetsApp = new Elysia().use(dexAssetsRoute({ assetsDir }))
+			const assetRes = await assetsApp.handle(new Request('http://localhost/assets/leak.txt'))
+			expect(assetRes.status).toBe(403)
+			expect(await assetRes.text()).not.toContain('TOP_SECRET_FILE')
+
+			const spaApp = new Elysia().use(
+				dexSpaFallback({
+					indexHtmlPath: path.join(tmpDir, 'index.html'),
+					ssgDir,
+				})
+			)
+			const ssgRes = await spaApp.handle(
+				new Request('http://localhost/about', { headers: { accept: 'text/html' } })
+			)
+			expect(ssgRes.status).toBe(400)
+			expect(await ssgRes.text()).not.toContain('SECRET_HTML')
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('hardens dexSpaFallback subdomain redirects, allowedHosts in prod, IPv6 isLocal, and dotted route rendering', async () => {
+		const tmpDir = path.join(os.tmpdir(), `dex-spa-sec-${Date.now()}`)
+		mkdirSync(tmpDir, { recursive: true })
+		const indexPath = path.join(tmpDir, 'index.html')
+		writeFileSync(indexPath, '<!DOCTYPE html><html><head></head><body>SPA</body></html>')
+
+		const prevEnv = process.env.NODE_ENV
+		try {
+			process.env.NODE_ENV = 'production'
+			expect(() =>
+				dexSpaFallback({
+					indexHtmlPath: indexPath,
+					subdomains: { blog: '/blog' },
+				})
+			).toThrow()
+			expect(() =>
+				dexSpaFallback({
+					indexHtmlPath: indexPath,
+					trustProxy: true,
+				})
+			).toThrow()
+
+			const prodApp = new Elysia().use(
+				dexSpaFallback({
+					indexHtmlPath: indexPath,
+					subdomains: { Blog: '/blog', Docs: '/docs' },
+					allowedHosts: [
+						'example.com',
+						'blog.example.com',
+						'docs.example.com',
+						'blog.com',
+						'blog.blog.com',
+					],
+					renderRoute: ({ pathname }) => {
+						if (pathname === '/users/john.doe' || pathname === '/releases/v1.2') {
+							return new Response(`RENDERED:${pathname}`, {
+								headers: { 'content-type': 'text/html; charset=utf-8' },
+							})
+						}
+						return null
+					},
+				})
+			)
+
+			// Strips ALL configured subdomain labels (docs.) and lowercases sub (Blog -> blog)
+			const docsToBlog = await prodApp.handle(
+				new Request('https://docs.example.com/blog/post', {
+					headers: { host: 'docs.example.com', accept: 'text/html' },
+				})
+			)
+			expect(docsToBlog.status).toBe(308)
+			expect(docsToBlog.headers.get('location')).toBe('https://blog.example.com/post')
+
+			// Does not treat registrable domain blog.com as subdomain of .com
+			const blogComRes = await prodApp.handle(
+				new Request('https://blog.com/blog/post', {
+					headers: { host: 'blog.com', accept: 'text/html' },
+				})
+			)
+			expect(blogComRes.status).toBe(308)
+			expect(blogComRes.headers.get('location')).toBe('https://blog.blog.com/post')
+
+			// renderRoute runs BEFORE static-extension 404 heuristic
+			const dottedUser = await prodApp.handle(
+				new Request('https://example.com/users/john.doe', {
+					headers: { host: 'example.com', accept: 'text/html' },
+				})
+			)
+			expect(dottedUser.status).toBe(200)
+			expect(await dottedUser.text()).toBe('RENDERED:/users/john.doe')
+
+			const dottedDocs = await prodApp.handle(
+				new Request('https://example.com/releases/v1.2', {
+					headers: { host: 'example.com', accept: 'text/html' },
+				})
+			)
+			expect(dottedDocs.status).toBe(200)
+			expect(await dottedDocs.text()).toBe('RENDERED:/releases/v1.2')
+
+			// Unmatched static extension still returns 404
+			const missingIcon = await prodApp.handle(
+				new Request('https://example.com/favicon.ico', {
+					headers: { host: 'example.com', accept: 'text/html' },
+				})
+			)
+			expect(missingIcon.status).toBe(404)
+
+			// IPv6 isLocal check: ::1, fe80::1, fc00::1 skip subdomain redirect; public 2001:db8::1 does not crash
+			process.env.NODE_ENV = 'development'
+			const ipv6App = new Elysia().use(
+				dexSpaFallback({
+					indexHtmlPath: indexPath,
+					subdomains: { blog: '/blog' },
+				})
+			)
+			for (const host of ['[::1]', '[fe80::1]', '[fc00::1]', '[fd12::1]']) {
+				const r = await ipv6App.handle(
+					new Request(`http://${host}/blog/post`, {
+						headers: { host, accept: 'text/html' },
+					})
+				)
+				expect(r.status).toBe(200)
+			}
+		} finally {
+			process.env.NODE_ENV = prevEnv
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('sanitizes dexPrettyLogger method/pathname and redacts sensitive query params', async () => {
+		const logs: string[] = []
+		const origLog = console.log
+		const prevNoColor = process.env.NO_COLOR
+		process.env.NO_COLOR = '1'
+		console.log = (...args: unknown[]) => {
+			logs.push(args.map(String).join(' '))
+		}
+		try {
+			const app = new Elysia()
+				.use(dexPrettyLogger({ includeQuery: true }))
+				.get('*', () => 'ok')
+
+			const req = new Request(
+				'http://localhost/test?token=secret123&apiKey=mykey&page=2&password=pw'
+			)
+			Object.defineProperty(req, 'method', { value: 'GET\x1b[31m\r\nFORGED' })
+			await app.handle(req)
+			await new Promise((r) => setTimeout(r, 10))
+			expect(logs.length).toBe(1)
+			const line = logs[0]!
+			expect(line).not.toContain('\r')
+			expect(line).not.toContain('\n')
+			expect(line).not.toContain('\x1b[')
+			expect(line).toContain('GET FORGED')
+			expect(line).not.toContain('secret123')
+			expect(line).not.toContain('mykey')
+			expect(line).not.toContain('=pw')
+			expect(line).toContain('token=[REDACTED]')
+			expect(line).toContain('apiKey=[REDACTED]')
+			expect(line).toContain('password=[REDACTED]')
+			expect(line).toContain('page=2')
+		} finally {
+			console.log = origLog
+			if (prevNoColor === undefined) delete process.env.NO_COLOR
+			else process.env.NO_COLOR = prevNoColor
+		}
 	})
 })

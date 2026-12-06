@@ -17,32 +17,65 @@ func IsValidDeployProvider(provider string) bool {
 	return slices.Contains(ValidDeployProviders, provider)
 }
 
-func deployCommandHint(provider string, prod bool) string {
-	switch provider {
-	case "vercel":
-		if prod {
-			return "vercel deploy --prebuilt --prod"
-		}
-		return "vercel deploy --prebuilt"
-	case "netlify":
-		if prod {
-			return "netlify deploy --prod --dir=build"
-		}
-		return "netlify deploy --dir=build"
-	case "cloudflare":
-		return "wrangler deploy"
-	case "railway":
-		return "railway up"
-	case "render":
-		return "render blueprint apply"
-	case "docker":
-		return "docker compose up --build -d"
-	default:
-		return ""
-	}
+type deployCommandSpec struct {
+	bin      string
+	args     []string
+	prodArgs []string
 }
 
-// CmdDeploy prepares deployment artifacts for the target provider and deploys when supported (currently Vercel).
+var deploySpecs = map[string]deployCommandSpec{
+	"vercel": {
+		bin:      "vercel",
+		args:     []string{"deploy", "--prebuilt"},
+		prodArgs: []string{"deploy", "--prebuilt", "--prod"},
+	},
+	"netlify": {
+		bin:      "netlify",
+		args:     []string{"deploy", "--dir=build"},
+		prodArgs: []string{"deploy", "--prod", "--dir=build"},
+	},
+	"cloudflare": {
+		bin:      "wrangler",
+		args:     []string{"deploy"},
+		prodArgs: []string{"deploy"},
+	},
+	"railway": {
+		bin:      "railway",
+		args:     []string{"up"},
+		prodArgs: []string{"up"},
+	},
+	"render": {
+		bin:      "render",
+		args:     []string{"blueprint", "apply"},
+		prodArgs: []string{"blueprint", "apply"},
+	},
+	"docker": {
+		bin:      "docker",
+		args:     []string{"compose", "up", "--build", "-d"},
+		prodArgs: []string{"compose", "up", "--build", "-d"},
+	},
+}
+
+func deployCommandFor(provider string, prod bool) (string, []string, bool) {
+	spec, ok := deploySpecs[provider]
+	if !ok {
+		return "", nil, false
+	}
+	if prod {
+		return spec.bin, slices.Clone(spec.prodArgs), true
+	}
+	return spec.bin, slices.Clone(spec.args), true
+}
+
+func deployCommandHint(provider string, prod bool) string {
+	bin, args, ok := deployCommandFor(provider, prod)
+	if !ok {
+		return ""
+	}
+	return bin + " " + strings.Join(args, " ")
+}
+
+// CmdDeploy prepares deployment artifacts for the target provider and invokes its CLI unless --dry-run is set.
 func CmdDeploy(projectRoot, provider string, dryRun, prod bool) error {
 	return cmdDeploy(os.Stdout, projectRoot, provider, dryRun, prod)
 }
@@ -61,30 +94,17 @@ func cmdDeploy(out io.Writer, projectRoot, provider string, dryRun, prod bool) e
 		return err
 	}
 
+	bin, args, _ := deployCommandFor(provider, prod)
 	hint := deployCommandHint(provider, prod)
 
-	if provider == "vercel" {
-		if dryRun {
-			if hint != "" {
-				fmt.Fprintf(out, "\nPrepared %s deployment config (dry-run; did not deploy). Run: %s\n", provider, hint)
-			}
-			return nil
-		}
-		if vercelBin, err := exec.LookPath("vercel"); err == nil {
-			args := []string{"deploy", "--prebuilt"}
-			if prod {
-				args = append(args, "--prod")
-			}
-			return RunCommand(vercelBin, args, projectRoot, nil)
-		}
-		if hint != "" {
-			fmt.Fprintf(out, "\nPrepared %s deployment config (`vercel` CLI not found in PATH; did not deploy). Run: %s\n", provider, hint)
-		}
+	if dryRun {
+		fmt.Fprintf(out, "\nPrepared %s deployment config (dry-run; did not deploy). Run: %s\n", provider, hint)
 		return nil
 	}
 
-	if hint != "" {
-		fmt.Fprintf(out, "\nPrepared %s deployment config (did not deploy). Run: %s\n", provider, hint)
+	binPath, err := exec.LookPath(bin)
+	if err != nil {
+		return fmt.Errorf("prepared %s deployment config, but %q CLI was not found in PATH (install %q or run: %s)", provider, bin, bin, hint)
 	}
-	return nil
+	return RunCommand(binPath, args, projectRoot, nil)
 }

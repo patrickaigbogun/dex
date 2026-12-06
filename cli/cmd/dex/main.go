@@ -32,11 +32,11 @@ Usage:
   dex prune
   dex versions | dex list
   dex use <version>
-  dex tag <patch|minor|major>
+  dex tag <patch|minor|major> [--no-push]
   dex build
   dex deploy <vercel|netlify|cloudflare|railway|render|docker> [--dry-run] [--prod]
   dex start [-p]
-  dex pie generate [spec-url-or-file] [--out <path>] [--prefix <prefix>]
+  dex pie [generate] [spec-url-or-file] [--out <path>] [--prefix <prefix>]
   dex saviour [topic|--<topic>|--update|--helpme]
 
 Update options:
@@ -45,7 +45,7 @@ Update options:
   --force                    Force re-download even if already on this version
 
 Pie options:
-  --out <path>               Output file path (default: core/api/generated.ts)
+  --out <path>               Output file path (default: .dex/generated/api.ts)
   --prefix <prefix>          Path prefix to strip from route tree (default: /api)
   --url <baseUrl>            Default API base URL (default from dex.config or env)
 
@@ -57,6 +57,7 @@ Scaffold options:
   --packages-tag <tag|latest>   Release tag for dex-package-*.tgz assets
   --template <path>          Use local template .tgz instead of GitHub
   --template-url <url>       Download template .tgz from a URL (skips GitHub)
+  --template-sha256 <hex>    Expected SHA-256 hex digest for --template-url
   --no-install               Do not run bun install
   --no-cache, --fresh        Bypass local template cache
 
@@ -112,6 +113,7 @@ Tag options:
   patch                      Bump SemVer patch (e.g. v0.1.44 -> v0.1.45)
   minor                      Bump SemVer minor (e.g. v0.1.44 -> v0.2.0)
   major                      Bump SemVer major (e.g. v0.1.44 -> v1.0.0)
+  --no-push                  Create git tag locally without pushing to origin
 
 Version:
   -v, --version              Show CLI version
@@ -122,6 +124,7 @@ Environment:
   DEX_TEMPLATE_REPO          Default template repo (owner/repo)
   DEX_TEMPLATE_TGZ           Local template .tgz path (skips GitHub)
   DEX_TEMPLATE_URL           Template .tgz URL (skips GitHub)
+  DEX_TEMPLATE_SHA256        Expected SHA-256 hex digest for DEX_TEMPLATE_URL
   DEX_PACKAGE_REPO           Package repo (owner/repo) for dex-package-*.tgz assets
   DEX_PACKAGE_TAG            Release tag for dex-package-*.tgz (default: template tag)
   DEX_CACHE_DIR              Optional cache directory for template downloads
@@ -131,16 +134,7 @@ Environment:
 `)
 }
 
-func usageExit(code int) {
-	if code == 0 {
-		printUsage(os.Stdout)
-	} else {
-		printUsage(os.Stderr)
-	}
-	os.Exit(code)
-}
-
-func cmdPieGenerate(args core.ParsedArgs) error {
+func cmdPieGenerate(args core.ParsedArgs, positionalSpec string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -164,10 +158,7 @@ func cmdPieGenerate(args core.ParsedArgs) error {
 		return fmt.Errorf("failed to load Dex config (%s): %w", found.ConfigPath, err)
 	}
 
-	var spec string
-	if len(args.Positional) > 2 {
-		spec = args.Positional[2]
-	}
+	spec := positionalSpec
 	if spec == "" {
 		spec = args.GetFlag("spec")
 	}
@@ -186,7 +177,7 @@ func cmdPieGenerate(args core.ParsedArgs) error {
 		outTS = cfg.OutAPITs
 	}
 	if outTS == "" {
-		outTS = "core/api/generated.ts"
+		outTS = ".dex/generated/api.ts"
 	}
 
 	prefix := args.GetFlag("prefix")
@@ -240,12 +231,14 @@ Subcommands:
 `)
 }
 
-func subcommandArgs(argv []string, cmd string) []string {
-	out := make([]string, 0, len(argv))
-	removed := false
-	for _, a := range argv {
-		if !removed && a == cmd {
-			removed = true
+func subcommandArgs(argv []string, args core.ParsedArgs) []string {
+	cmdIdx := args.PositionalIndex(0)
+	if cmdIdx < 0 || cmdIdx >= len(argv) {
+		return argv
+	}
+	out := make([]string, 0, len(argv)-1)
+	for i, a := range argv {
+		if i == cmdIdx || (i < cmdIdx && a == "--") {
 			continue
 		}
 		out = append(out, a)
@@ -253,37 +246,28 @@ func subcommandArgs(argv []string, cmd string) []string {
 	return out
 }
 
-func dbPassthroughArgs(argv []string, sub string) []string {
-	dbIdx := -1
-	for i, a := range argv {
-		if a == "db" {
-			dbIdx = i
-			break
-		}
-	}
-	if dbIdx == -1 {
+func dbPassthroughArgs(argv []string, args core.ParsedArgs) []string {
+	dbIdx := args.PositionalIndex(0)
+	subIdx := args.PositionalIndex(1)
+	if dbIdx < 0 || subIdx <= dbIdx || subIdx >= len(argv) {
 		return nil
 	}
-	rest := argv[dbIdx+1:]
-	out := make([]string, 0, len(rest))
-	removedSub := false
-	for _, a := range rest {
-		if !removedSub && a == sub {
-			removedSub = true
+	out := make([]string, 0, len(argv)-dbIdx-2)
+	for i := dbIdx + 1; i < len(argv); i++ {
+		if i == subIdx || (i < subIdx && argv[i] == "--") {
 			continue
 		}
-		out = append(out, a)
+		out = append(out, argv[i])
 	}
 	return out
 }
 
 func cmdDB(args core.ParsedArgs, argv []string) error {
-	if args.HasFlag("h", "help") {
-		printDBUsage(os.Stdout)
-		return nil
-	}
-
 	if len(args.Positional) < 2 || args.Positional[1] == "" {
+		if args.HasFlag("h", "help") {
+			printDBUsage(os.Stdout)
+			return nil
+		}
 		printDBUsage(os.Stderr)
 		return errors.New("missing db subcommand (expected one of: generate, migrate, push, studio)")
 	}
@@ -308,7 +292,7 @@ func cmdDB(args core.ParsedArgs, argv []string) error {
 		return errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, or config/adapters/index.*)")
 	}
 
-	cmdArgs := append([]string{"drizzle-kit", sub}, dbPassthroughArgs(argv, sub)...)
+	cmdArgs := append([]string{"drizzle-kit", sub}, dbPassthroughArgs(argv, args)...)
 	return runner.RunCommand("bunx", cmdArgs, root, nil)
 }
 
@@ -319,13 +303,20 @@ func run(argv []string) error {
 		cmd = args.Positional[0]
 	}
 
-	cwd, _ := os.Getwd()
-
 	if args.HasFlag("v", "version") {
-		return version.CmdVersion(Version, args.HasFlag("f"), cwd)
+		showTemplate := args.HasFlag("f")
+		var cwd string
+		if showTemplate {
+			var err error
+			cwd, err = os.Getwd()
+			if err != nil {
+				return err
+			}
+		}
+		return version.CmdVersion(Version, showTemplate, cwd)
 	}
 
-	if cmd == "" || cmd == "-h" || cmd == "--help" || cmd == "help" || args.HasFlag("h", "help") {
+	if cmd == "" || cmd == "help" || args.HasFlag("h", "help") {
 		if cmd != "sync" && cmd != "install" && cmd != "construct" && cmd != "db" && cmd != "saviour" {
 			printUsage(os.Stdout)
 			return nil
@@ -394,6 +385,10 @@ func run(argv []string) error {
 		return scaffold.CmdTemplate(args.Positional, args)
 
 	case "build":
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
 		found, err := core.FindProjectRoot(cwd)
 		if err != nil {
 			return err
@@ -412,6 +407,10 @@ func run(argv []string) error {
 		if !runner.IsValidDeployProvider(provider) {
 			return fmt.Errorf("unsupported deploy provider %q (expected one of: vercel, netlify, cloudflare, railway, render, docker)", provider)
 		}
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
 		found, err := core.FindProjectRoot(cwd)
 		if err != nil {
 			return err
@@ -422,6 +421,10 @@ func run(argv []string) error {
 		return runner.CmdDeploy(found.Root, provider, args.HasFlag("dry-run"), args.HasFlag("prod"))
 
 	case "start", "dev":
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
 		found, err := core.FindProjectRoot(cwd)
 		if err != nil {
 			return err
@@ -455,21 +458,35 @@ func run(argv []string) error {
 			printUsage(os.Stderr)
 			return fmt.Errorf("invalid tag kind: %s", kind)
 		}
-		return version.CmdTag(kind, cwd)
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		return version.CmdTagWithOptions(kind, cwd, args.HasFlag("no-push"))
 
 	case "pie", "api":
 		var sub string
 		if len(args.Positional) > 1 {
 			sub = args.Positional[1]
 		}
-		if sub == "" || sub == "generate" {
-			return cmdPieGenerate(args)
+		if sub == "" {
+			return cmdPieGenerate(args, "")
+		}
+		if sub == "generate" {
+			var spec string
+			if len(args.Positional) > 2 {
+				spec = args.Positional[2]
+			}
+			return cmdPieGenerate(args, spec)
+		}
+		if len(args.Positional) == 2 {
+			return cmdPieGenerate(args, sub)
 		}
 		printUsage(os.Stderr)
 		return fmt.Errorf("unknown pie subcommand: %s", sub)
 
 	case "saviour":
-		return saviour.CmdSaviour(subcommandArgs(argv, "saviour"), Version)
+		return saviour.CmdSaviour(subcommandArgs(argv, args), Version)
 
 	default:
 		printUsage(os.Stderr)

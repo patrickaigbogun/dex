@@ -1,8 +1,20 @@
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
-import { loadConfigFile } from '@dex/shared'
+import { assertSafeRelativePath } from '@dex/shared'
+import ts from 'typescript'
+import {
+	computeShortHash,
+	ensureTailwindAvailable,
+	formatBuildLogs,
+	loadDevProjectConfig,
+	resolveApiEntryRel,
+	resolveSafeBuildDir,
+	resolveSafeSubdir,
+	updateBuildHtmlCacheBusting,
+} from '../internal'
 import { dexBuildClient, dexPrepareBuild, dexPrerender, resolveProjectPaths } from '../tasks'
 
 export type VercelBuildOptions = {
@@ -39,120 +51,73 @@ async function runChecked(cmd: string[], cwd: string, label: string): Promise<vo
 	}
 }
 
-async function computeShortHash(filePath: string): Promise<string | null> {
-	if (!existsSync(filePath)) return null
-	const content = await readFile(filePath)
-	return new Bun.CryptoHasher('sha256').update(content).digest('hex').slice(0, 8)
+function normalizeApiPrefix(raw: unknown): string {
+	if (raw === undefined || raw === null || typeof raw !== 'string') return '/api'
+	const trimmed = raw.trim()
+	let normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+	if (normalized.length > 1) {
+		normalized = normalized.replace(/\/+$/, '') || '/'
+	}
+	return normalized
 }
 
-function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHash: string | null): string {
-	let out = html
-	if (clientHash) {
-		out = out.replace(
-			/<script\b([^>]*?)\bsrc=["']\/assets\/client\.js(?:\?v=[^"']*)?["']([^>]*)>/gi,
-			(_match, before: string, after: string) => {
-				const attrs = `${before}${after}`
-				const hasType = /\btype\s*=/i.test(attrs)
-				const normalizedBefore = hasType ? before : `${before} type="module"`
-				return `<script${normalizedBefore} src="/assets/client.js?v=${clientHash}"${after}>`
-			}
-		)
-	}
-	if (cssHash) {
-		out = out.replace(
-			/\bhref=["']\/assets\/styles\.css(?:\?v=[^"']*)?["']/gi,
-			`href="/assets/styles.css?v=${cssHash}"`
-		)
-	}
-	return out
-}
-
-async function collectHtmlFiles(dir: string): Promise<string[]> {
-	const files: string[] = []
-	const glob = new Bun.Glob('**/*.html')
-	for await (const rel of glob.scan({ cwd: dir, onlyFiles: true })) {
-		const norm = rel.split(path.sep).join('/')
-		if (norm.startsWith('assets/') || norm.startsWith('__ssg/')) continue
-		files.push(path.join(dir, rel))
-	}
-	return files
-}
-
-async function updateBuildHtmlCacheBusting(buildDir: string, clientHash: string | null, cssHash: string | null): Promise<void> {
-	if (!clientHash && !cssHash) return
-	const htmlFiles = await collectHtmlFiles(buildDir)
-	for (const htmlFile of htmlFiles) {
-		const raw = await readFile(htmlFile, 'utf8')
-		const updated = applyCacheBustingToHtml(raw, clientHash, cssHash)
-		if (updated !== raw) {
-			await writeFile(htmlFile, updated, 'utf8')
-		}
-	}
-}
-
-const SUBDOMAINS_CONFIG_CANDIDATES = [
-	'config/core/index.ts',
-	'config/core/index.js',
-	'config/core/index.mjs',
-	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-] as const
-
-async function loadSubdomainsConfig(rootDir: string): Promise<Record<string, string>> {
-	const loaded = await loadConfigFile<Record<string, any>>(rootDir, SUBDOMAINS_CONFIG_CANDIDATES, {
-		docsPath: '/configuration',
-	})
-	const cfg = loaded?.config
-	const subdomains = cfg?.subdomains ?? cfg?.server?.subdomains
-	if (subdomains && typeof subdomains === 'object') {
-		return subdomains as Record<string, string>
-	}
-	return {}
-}
-
-function hasTailwindInstalled(rootDir: string): boolean {
-	return (
-		existsSync(path.join(rootDir, 'node_modules', 'tailwindcss')) ||
-		existsSync(path.join(rootDir, 'node_modules', '@tailwindcss', 'cli')) ||
-		existsSync(path.join(rootDir, 'node_modules', '.bin', 'tailwindcss'))
-	)
+function escapeRegex(val: string): string {
+	return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 async function copyStaticArtifacts(buildDir: string, staticDir: string): Promise<void> {
 	await mkdir(staticDir, { recursive: true })
 	const entries = await readdir(buildDir, { withFileTypes: true })
 	for (const entry of entries) {
-		if (entry.name === '__ssg' || entry.name === 'server' || entry.name === 'server.exe') continue
+		if (
+			entry.name === '__ssg' ||
+			entry.name === '__ppr' ||
+			entry.name === 'server' ||
+			entry.name === 'server.exe'
+		) {
+			continue
+		}
 		const src = path.join(buildDir, entry.name)
 		const dest = path.join(staticDir, entry.name)
 		await cp(src, dest, { recursive: true, force: true })
 	}
 }
 
-const API_ENTRY_CANDIDATES = [
-	'routes/api/index.ts',
-	'routes/api/index.js',
-	'routes/api.ts',
-	'routes/api.js',
-] as const
+function findBunBuiltinImportsInBundle(code: string, filename = 'index.mjs'): string[] {
+	const found = new Set<string>()
+	const sf = ts.createSourceFile(filename, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+	const isBunSpecifier = (spec: string): boolean => spec === 'bun' || spec.startsWith('bun:')
 
-function resolveApiRoutesModule(rootDir: string): string | null {
-	for (const rel of API_ENTRY_CANDIDATES) {
-		if (existsSync(path.join(rootDir, rel))) {
-			return `./${rel}`
+	const visit = (node: ts.Node) => {
+		if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+			if (isBunSpecifier(node.moduleSpecifier.text)) {
+				found.add(node.moduleSpecifier.text)
+			}
+		} else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+			if (isBunSpecifier(node.moduleSpecifier.text)) {
+				found.add(node.moduleSpecifier.text)
+			}
+		} else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+			const arg = node.arguments[0]!
+			if (ts.isStringLiteralLike(arg) && isBunSpecifier(arg.text)) {
+				const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require'
+				const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword
+				if (isRequire || isDynamicImport) {
+					found.add(arg.text)
+				}
+			}
 		}
+		ts.forEachChild(node, visit)
 	}
-	return null
+
+	visit(sf)
+	return [...found]
 }
 
-function buildVercelConfig(subdomains: Record<string, string>): VercelBuildOutputConfig {
+function buildVercelConfig(
+	subdomains: Record<string, string>,
+	apiPrefix = '/api'
+): VercelBuildOutputConfig {
 	const routes: VercelConfigRoute[] = [
 		{
 			src: '/assets/(.*)',
@@ -161,15 +126,21 @@ function buildVercelConfig(subdomains: Record<string, string>): VercelBuildOutpu
 		},
 	]
 
+	const normApiPrefix = normalizeApiPrefix(apiPrefix)
+	const apiSeg = normApiPrefix === '/' ? '' : escapeRegex(normApiPrefix.replace(/^\/+/, ''))
+	const subExclude = apiSeg
+		? `assets/|${apiSeg}(?:/|$)|__dex/|__dev/`
+		: `assets/|__dex/|__dev/`
+
 	for (const [sub, prefix] of Object.entries(subdomains)) {
 		const cleanSub = sub.trim()
 		if (!cleanSub || typeof prefix !== 'string' || !prefix.trim()) continue
 		const normPrefix = prefix.startsWith('/') ? prefix : `/${prefix}`
 		const trimmedPrefix = normPrefix.length > 1 && normPrefix.endsWith('/') ? normPrefix.slice(0, -1) : normPrefix
 		const destPrefix = trimmedPrefix === '/' ? '' : trimmedPrefix
-		const escapedSub = cleanSub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+		const escapedSub = escapeRegex(cleanSub)
 		routes.push({
-			src: '^/(?!assets/|api/)(.*)',
+			src: `^/(?!${subExclude})(.*)`,
 			dest: `${destPrefix}/$1`,
 			has: [{ type: 'host', value: `^${escapedSub}\\..*` }],
 			continue: true,
@@ -178,7 +149,22 @@ function buildVercelConfig(subdomains: Record<string, string>): VercelBuildOutpu
 
 	routes.push(
 		{ src: '/__dev/(.*)', status: 404 },
-		{ src: '/api/(.*)', dest: '/api' },
+		{ src: '/__dex/data', dest: '/api' }
+	)
+
+	if (normApiPrefix !== '/') {
+		routes.push(
+			{ src: normApiPrefix, dest: '/api' },
+			{ src: `${normApiPrefix}/(.*)`, dest: '/api' }
+		)
+	} else {
+		routes.push(
+			{ src: '/api', dest: '/api' },
+			{ src: '/api/(.*)', dest: '/api' }
+		)
+	}
+
+	routes.push(
 		{ handle: 'filesystem' },
 		{ src: '/(.*)', dest: '/index.html' }
 	)
@@ -197,30 +183,46 @@ export async function dexBuildVercel(
 ): Promise<{ outputDir: string; config: VercelBuildOutputConfig }> {
 	const rootDir = path.resolve(opts.rootDir)
 	const defineArgs = opts.defineArgs ?? []
-	const outputDir = opts.outDir ? path.resolve(rootDir, opts.outDir) : path.join(rootDir, '.vercel', 'output')
+	const outputDir =
+		opts.outDir !== undefined
+			? resolveSafeSubdir(rootDir, opts.outDir, 'outDir')
+			: assertSafeRelativePath(rootDir, '.vercel/output')
 
-	if (outputDir === rootDir || !outputDir.startsWith(rootDir + path.sep)) {
-		throw new Error(`Invalid outDir "${opts.outDir}": output directory must be a subdirectory inside rootDir`)
+	const projectCfg = await loadDevProjectConfig(rootDir)
+	const { outDirRel, buildDir } = resolveSafeBuildDir(rootDir, projectCfg)
+	const paths = resolveProjectPaths(rootDir, projectCfg)
+	const apiPrefix = normalizeApiPrefix(
+		projectCfg?.apiPrefix ?? projectCfg?.api?.prefix ?? projectCfg?.api?.apiPrefix
+	)
+	if (apiPrefix === '/') {
+		throw new Error(
+			`Vercel deployment requires a non-root apiPrefix (e.g. '/api'), because '/' conflicts with static pages and SPA fallback routing.`
+		)
 	}
+	const buildMinify =
+		typeof projectCfg?.build?.minify === 'boolean' ? projectCfg.build.minify : true
+	const rawSubdomains = projectCfg?.subdomains ?? projectCfg?.server?.subdomains
+	const subdomains: Record<string, string> =
+		rawSubdomains && typeof rawSubdomains === 'object'
+			? (rawSubdomains as Record<string, string>)
+			: {}
 
 	// 1. Generate routes
-	const paths = resolveProjectPaths(rootDir)
-	const hasPages = existsSync(path.join(rootDir, 'web', 'pages'))
+	const hasPages = existsSync(path.join(rootDir, paths.pagesDir))
 	const hasWebHtml = existsSync(path.join(rootDir, 'web', 'public', 'index.html'))
 
 	if (paths.isLegacy || hasPages) {
 		await generateFsRoutes({
-			pagesDir: path.join(rootDir, 'web/pages'),
+			pagesDir: path.join(rootDir, paths.pagesDir),
 			outTs: path.join(rootDir, paths.outRoutesTs),
 			outJson: path.join(rootDir, paths.outRoutesJson),
 		})
 		await generateLayouts({
-			layoutsDir: path.join(rootDir, 'web/layouts'),
+			layoutsDir: path.join(rootDir, paths.layoutsDir),
 			outTs: path.join(rootDir, paths.outLayoutsTs),
 		})
 	}
 
-	const buildDir = path.join(rootDir, 'build')
 	if (paths.isLegacy || hasWebHtml) {
 		// 2. Prepare build directory
 		await dexPrepareBuild({ rootDir })
@@ -230,32 +232,37 @@ export async function dexBuildVercel(
 			await dexPrerender({ rootDir })
 		}
 
-		// 4. Build CSS if tailwindcss is present
+		// 4. Build CSS
 		const stylesInput = path.join(rootDir, 'web', 'styles', 'index.css')
-		if (existsSync(stylesInput) && hasTailwindInstalled(rootDir)) {
-			await runChecked(
-				['bun', 'tailwindcss', '-i', 'web/styles/index.css', '-o', 'build/assets/styles.css', '--minify'],
-				rootDir,
-				'tailwindcss'
-			)
+		if (existsSync(stylesInput)) {
+			ensureTailwindAvailable(rootDir)
+			const tailwindCmd = [
+				'bun',
+				'tailwindcss',
+				'-i',
+				'web/styles/index.css',
+				'-o',
+				path.posix.join(outDirRel, 'assets/styles.css'),
+			]
+			if (buildMinify) tailwindCmd.push('--minify')
+			await runChecked(tailwindCmd, rootDir, 'tailwindcss')
 		}
 
 		// 5. Build client ESM bundle
-		await dexBuildClient({ rootDir, defineArgs })
+		await dexBuildClient({ rootDir, defineArgs, minify: buildMinify })
 
-		// 6. Content-hash busting on build/index.html and prerendered HTML files
+		// 6. Content-hash busting on <outDir>/index.html and prerendered HTML files (excluding __ssg/ and __ppr/)
 		const clientHash = await computeShortHash(path.join(buildDir, 'assets', 'client.js'))
 		const cssHash = await computeShortHash(path.join(buildDir, 'assets', 'styles.css'))
-		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash)
+		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash, {
+			excludePrefixes: ['assets/', '__ssg/', '__ppr/'],
+		})
 	} else {
 		await rm(buildDir, { recursive: true, force: true })
 		await mkdir(buildDir, { recursive: true })
 	}
 
 	// 7. Assemble .vercel/output structure
-	if (outputDir === path.resolve(rootDir) || !outputDir.startsWith(path.resolve(rootDir) + path.sep)) {
-		throw new Error(`Refusing to remove unsafe outputDir: ${outputDir}`)
-	}
 	await rm(outputDir, { recursive: true, force: true })
 	const staticDir = path.join(outputDir, 'static')
 	const funcDir = path.join(outputDir, 'functions', 'api.func')
@@ -264,45 +271,109 @@ export async function dexBuildVercel(
 
 	await copyStaticArtifacts(buildDir, staticDir)
 
+	// Check if generated routes declare any loaders so /__dex/data can serve loader data when present
+	let hasAnyLoader = false
+	const routesAbs = path.join(rootDir, paths.outRoutesTs)
+	if (existsSync(routesAbs)) {
+		try {
+			const routesMod: any = await import(pathToFileURL(routesAbs).href + `?t=${Date.now()}`)
+			const routesList: any[] = Array.isArray(routesMod?.routes) ? routesMod.routes : []
+			hasAnyLoader = routesList.some((r) => Boolean(r?.hasLoader))
+		} catch {
+			hasAnyLoader = false
+		}
+	}
+
 	// 8. Bundle Elysia API routes into serverless function
 	const tempEntryPath = path.join(rootDir, `.dex-vercel-api-${process.pid}-${Date.now()}.ts`)
-	const apiEntryRel = resolveApiRoutesModule(rootDir)
-	const entrySource = apiEntryRel
-		? [
-				`import { Elysia } from 'elysia'`,
-				`import * as apiMod from ${JSON.stringify(apiEntryRel)}`,
-				``,
-				`const candidate: any = (apiMod as any)?.apiRoutes ?? (apiMod as any)?.default`,
-				`const resolved = typeof candidate === 'function' ? candidate() : candidate`,
-				`const app = resolved ? new Elysia().group('/api', (api) => api.use(resolved)) : new Elysia()`,
-				``,
-				`export const fetch = (req: Request) => app.fetch(req)`,
-				`export default { fetch }`,
-				``,
-			].join('\n')
-		: [
-				`import { Elysia } from 'elysia'`,
-				``,
-				`const app = new Elysia()`,
-				`\t.get('/api/v1/health', () => ({ ok: true }))`,
-				`\t.get('/api/health', () => ({ ok: true }))`,
-				``,
-				`export const fetch = (req: Request) => app.fetch(req)`,
-				`export default { fetch }`,
-				``,
-			].join('\n')
+	const apiEntryRelRaw = resolveApiEntryRel(rootDir)
+	const apiEntryRel = apiEntryRelRaw ? `./${apiEntryRelRaw.split(path.sep).join('/')}` : null
+	const routesImportRel = hasAnyLoader
+		? `./${path.relative(rootDir, routesAbs).split(path.sep).join('/')}`
+		: null
 
-	await writeFile(tempEntryPath, entrySource, 'utf8')
+	const entryLines: string[] = [`import { Elysia } from 'elysia'`]
+	if (apiEntryRel) {
+		entryLines.push(`import * as apiMod from ${JSON.stringify(apiEntryRel)}`)
+	}
+	if (routesImportRel) {
+		entryLines.push(`import { findMatchingRoute } from '@dex/router/client'`)
+		entryLines.push(`import { routes as dexRoutes } from ${JSON.stringify(routesImportRel)}`)
+	}
+	entryLines.push(``)
+
+	if (apiEntryRel) {
+		entryLines.push(
+			`const candidate: any = (apiMod as any)?.apiRoutes ?? (apiMod as any)?.api ?? (apiMod as any)?.default ?? (typeof apiMod === 'function' ? apiMod : undefined)`
+		)
+		entryLines.push(`const resolved = typeof candidate === 'function' ? candidate() : candidate`)
+		if (apiPrefix === '/') {
+			entryLines.push(`const app = resolved ? new Elysia().use(resolved) : new Elysia()`)
+		} else {
+			entryLines.push(
+				`const app = resolved ? new Elysia().group(${JSON.stringify(apiPrefix)}, (api) => api.use(resolved)) : new Elysia()`
+			)
+		}
+	} else {
+		const healthBase = apiPrefix === '/' ? '/api' : apiPrefix
+		entryLines.push(
+			`const app = new Elysia()`,
+			`\t.get(${JSON.stringify(`${healthBase}/v1/health`)}, () => ({ ok: true }))`,
+			`\t.get(${JSON.stringify(`${healthBase}/health`)}, () => ({ ok: true }))`
+		)
+	}
+
+	if (routesImportRel) {
+		entryLines.push(
+			``,
+			`app.get('/__dex/data', async ({ request }) => {`,
+			`\tconst reqUrl = new URL(request.url)`,
+			`\tconst rawTarget = reqUrl.searchParams.get('path') ?? reqUrl.pathname`,
+			`\tif (!rawTarget.startsWith('/') || rawTarget.startsWith('//') || rawTarget.startsWith('/\\\\')) {`,
+			`\t\treturn Response.json({ error: 'Bad Path' }, { status: 400, headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tlet targetUrl: URL`,
+			`\ttry {`,
+			`\t\ttargetUrl = new URL(rawTarget, reqUrl.origin)`,
+			`\t} catch {`,
+			`\t\treturn Response.json({ error: 'Bad Path' }, { status: 400, headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tif (targetUrl.origin !== reqUrl.origin) {`,
+			`\t\treturn Response.json({ error: 'Bad Path' }, { status: 400, headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tconst match = findMatchingRoute(dexRoutes, targetUrl.pathname)`,
+			`\tif (!match) {`,
+			`\t\treturn Response.json({ hasLoader: false }, { status: 404, headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tconst importer = match.route.importPage ?? (match.route as any).component`,
+			`\tif (typeof importer !== 'function') {`,
+			`\t\treturn Response.json({ hasLoader: false }, { status: 404, headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tconst pageMod: any = await importer()`,
+			`\tif (typeof pageMod?.loader !== 'function') {`,
+			`\t\treturn Response.json({ hasLoader: false }, { headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tconst data = await pageMod.loader({ params: match.params, query: targetUrl.searchParams, request, url: targetUrl })`,
+			`\treturn Response.json({ hasLoader: true, data }, { headers: { 'cache-control': 'no-store' } })`,
+			`})`
+		)
+	} else {
+		entryLines.push(
+			``,
+			`app.get('/__dex/data', () => Response.json({ hasLoader: false }, { headers: { 'cache-control': 'no-store' } }))`
+		)
+	}
+
+	entryLines.push(
+		``,
+		`export const fetch = (req: Request) => app.fetch(req)`,
+		`export default { fetch }`,
+		``
+	)
+
+	await writeFile(tempEntryPath, entryLines.join('\n'), 'utf8')
 	try {
-		const formatLogs = (logs: Array<{ message: string; position?: { file?: string; line?: number; column?: number } | null }>) =>
-			logs
-				.map((log) => {
-					const pos = log.position
-					const loc = pos?.file ? `${pos.file}:${pos.line ?? 0}:${pos.column ?? 0}: ` : ''
-					return `${loc}${log.message}`
-				})
-				.join('\n')
-
+		const detectedBunBuiltins = new Set<string>()
 		let apiBuildResult: Bun.BuildOutput
 		try {
 			apiBuildResult = await Bun.build({
@@ -310,19 +381,47 @@ export async function dexBuildVercel(
 				outdir: funcDir,
 				target: 'node',
 				format: 'esm',
+				minify: buildMinify,
 				naming: {
 					entry: 'index.mjs',
 				},
+				plugins: [
+					{
+						name: 'dex-detect-bun-builtins',
+						setup(build) {
+							build.onResolve({ filter: /^bun(:.*)?$/ }, (args) => {
+								detectedBunBuiltins.add(args.path)
+								return undefined
+							})
+						},
+					},
+				],
 			})
 		} catch (err: any) {
 			const logs = Array.isArray(err?.errors) ? err.errors : []
-			const details = formatLogs(logs)
+			const details = formatBuildLogs(logs)
 			const fallback = err instanceof Error ? err.message : String(err)
 			throw new Error(`bun build api.func failed:\n${details || fallback}`, { cause: err })
 		}
 		if (!apiBuildResult.success) {
-			const details = formatLogs(apiBuildResult.logs)
+			const details = formatBuildLogs(apiBuildResult.logs)
 			throw new Error(`bun build api.func failed:\n${details || 'Unknown Bun.build() error'}`)
+		}
+
+		const builtFuncPath = path.join(funcDir, 'index.mjs')
+		if (existsSync(builtFuncPath)) {
+			const builtCode = await readFile(builtFuncPath, 'utf8')
+			for (const spec of findBunBuiltinImportsInBundle(builtCode, 'index.mjs')) {
+				detectedBunBuiltins.add(spec)
+			}
+		}
+
+		if (detectedBunBuiltins.size > 0) {
+			const list = [...detectedBunBuiltins].sort().join(', ')
+			throw new Error(
+				`Vercel serverless build (${funcDir}) targets nodejs20.x, which cannot execute Bun-only builtins (${list}).\n` +
+					`Fix: Replace Bun-only imports (such as "bun" or "bun:sqlite") with Node-compatible alternatives, or deploy to a Bun container host (Docker, Railway, Render).`
+			)
 		}
 	} finally {
 		await rm(tempEntryPath, { force: true })
@@ -350,8 +449,7 @@ export async function dexBuildVercel(
 	)
 
 	// 9. Write .vercel/output/config.json
-	const subdomains = await loadSubdomainsConfig(rootDir)
-	const config = buildVercelConfig(subdomains)
+	const config = buildVercelConfig(subdomains, apiPrefix)
 	await writeFile(path.join(outputDir, 'config.json'), JSON.stringify(config, null, 2) + '\n', 'utf8')
 
 	return { outputDir, config }

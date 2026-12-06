@@ -6,8 +6,32 @@ export type NormalizedRetryOptions = Required<PieRetryOptions> & {
 	hasCustomRetryOn: boolean
 }
 
-export function sleep(ms: number) {
-	return new Promise((r) => setTimeout(r, ms))
+export function createAbortError(reason?: unknown): Error {
+	if (reason instanceof Error) return reason
+	const err = new Error(typeof reason === 'string' && reason ? reason : 'The operation was aborted')
+	err.name = 'AbortError'
+	return err
+}
+
+export function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+	if (signal?.aborted) {
+		return Promise.reject(createAbortError(signal.reason))
+	}
+
+	return new Promise<void>((resolve, reject) => {
+		const onAbort = () => {
+			clearTimeout(timer)
+			signal?.removeEventListener('abort', onAbort)
+			reject(createAbortError(signal?.reason))
+		}
+
+		const timer = setTimeout(() => {
+			signal?.removeEventListener('abort', onAbort)
+			resolve()
+		}, Math.max(0, ms))
+
+		signal?.addEventListener('abort', onAbort, { once: true })
+	})
 }
 
 function clamp(n: number, min: number, max: number) {
@@ -15,10 +39,14 @@ function clamp(n: number, min: number, max: number) {
 }
 
 export function computeDelayMs(opts: NormalizedRetryOptions, attempt: number) {
-	const base = opts.minDelayMs * Math.pow(opts.factor, Math.max(0, attempt - 1))
-	const capped = clamp(base, opts.minDelayMs, opts.maxDelayMs)
-	const jitter = capped * opts.jitter * Math.random()
-	return Math.round(capped + jitter)
+	const maxDelay = Math.max(0, Number.isFinite(opts.maxDelayMs) ? opts.maxDelayMs : 0)
+	const minDelay = Math.min(Math.max(0, Number.isFinite(opts.minDelayMs) ? opts.minDelayMs : 0), maxDelay)
+	const factor = Math.max(0, Number.isFinite(opts.factor) ? opts.factor : 1)
+	const jitterFactor = Math.max(0, Number.isFinite(opts.jitter) ? opts.jitter : 0)
+	const base = minDelay * Math.pow(factor, Math.max(0, attempt - 1))
+	const capped = clamp(base, minDelay, maxDelay)
+	const jitter = capped * jitterFactor * Math.random()
+	return Math.min(maxDelay, Math.round(capped + jitter))
 }
 
 function defaultRetryOnStatuses() {
@@ -31,15 +59,22 @@ export function normalizeRetryOptions(input?: PieRetryOptions): NormalizedRetryO
 	const hasCustomRetryOn = typeof input?.retryOn === 'function'
 	const rawRetries = input?.retries ?? 2
 	const retries = Math.max(0, Number.isFinite(rawRetries) ? Math.floor(rawRetries) : 0)
+	const maxDelayMs = Math.max(0, Number.isFinite(input?.maxDelayMs) ? input!.maxDelayMs! : 1500)
+	const rawMinDelayMs = Math.max(0, Number.isFinite(input?.minDelayMs) ? input!.minDelayMs! : 150)
+	const minDelayMs = Math.min(rawMinDelayMs, maxDelayMs)
+	const factor = Math.max(0, Number.isFinite(input?.factor) ? input!.factor! : 2)
+	const jitter = Math.max(0, Number.isFinite(input?.jitter) ? input!.jitter! : 0.2)
 
 	return {
 		retries,
-		minDelayMs: input?.minDelayMs ?? 150,
-		maxDelayMs: input?.maxDelayMs ?? 1500,
-		factor: input?.factor ?? 2,
-		jitter: input?.jitter ?? 0.2,
+		minDelayMs,
+		maxDelayMs,
+		factor,
+		jitter,
 		methods,
 		retryOnStatuses: statuses,
+		retryOnTimeout: Boolean(input?.retryOnTimeout),
+		bypassMethodAllowlist: Boolean(input?.bypassMethodAllowlist),
 		hasCustomRetryOn,
 		retryOn:
 			input?.retryOn ??
@@ -61,11 +96,18 @@ export function shouldRetryAttempt(
 		signal?: AbortSignal | null
 	}
 ): boolean {
+	if (ctx.attempt > retry.retries) {
+		return false
+	}
 	const err = ctx.error as { name?: unknown } | null | undefined
 	if (ctx.signal?.aborted || err?.name === 'AbortError') {
 		return false
 	}
-	if (!retry.hasCustomRetryOn && !retry.methods.includes(ctx.method)) {
+	if (err?.name === 'TimeoutError' && !retry.retryOnTimeout) {
+		return false
+	}
+	const bypassMethods = retry.bypassMethodAllowlist || retry.methods.includes('*')
+	if (!bypassMethods && !retry.methods.includes(ctx.method.toUpperCase())) {
 		return false
 	}
 	return retry.retryOn(ctx)

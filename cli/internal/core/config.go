@@ -369,11 +369,6 @@ func WriteDexMetadataWithChannel(destDir, templateVersion, templateTag, channel 
 	return os.WriteFile(filepath.Join(dexDir, "metadata.json"), encoded, 0o644)
 }
 
-// WriteDexMetadata writes .dex/metadata.json inside destDir.
-func WriteDexMetadata(destDir, templateVersion, templateTag string) error {
-	return WriteDexMetadataWithChannel(destDir, templateVersion, templateTag, "")
-}
-
 // GetTemplateMetadata reads .dex/metadata.json from projectRoot, returning (nil, nil) if absent.
 func GetTemplateMetadata(projectRoot string) (*DexMetadata, error) {
 	metadataPath := filepath.Join(projectRoot, ".dex", "metadata.json")

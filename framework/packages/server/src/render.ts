@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { lstatSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import React from 'react'
 import { renderToReadableStream, resume as serverResume } from 'react-dom/server'
@@ -38,49 +38,61 @@ function escapeHtmlText(val: string): string {
 	return val.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function isSafeMetaUrl(val: string): boolean {
-	const cleaned = val.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
-	const m = /^([a-z0-9+.-]+):/.exec(cleaned)
-	if (m) {
-		return m[1] !== 'javascript' && m[1] !== 'data' && m[1] !== 'vbscript'
+function isSafeMetaUrl(val: unknown): val is string {
+	if (typeof val !== 'string') return false
+	const trimmed = val.trim()
+	if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false
+	try {
+		const parsed = new URL(trimmed)
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+	} catch {
+		return false
 	}
-	return true
+}
+
+function asNonEmptyString(val: unknown): string | undefined {
+	return typeof val === 'string' && val.length > 0 ? val : undefined
 }
 
 /**
  * Inject head title, description, Open Graph, and Twitter metadata into HTML before </head>.
  */
 export function injectHeadMeta(html: string, meta: DexHeadMeta): string {
-	const title = meta.title || meta.ogTitle
+	const rawTitle = asNonEmptyString(meta.title)
+	const rawOgTitle = asNonEmptyString(meta.ogTitle)
+	const title = rawTitle ?? rawOgTitle
 	const tags: string[] = []
-	const desc = meta.description || meta.ogDescription
+	const desc = asNonEmptyString(meta.description) ?? asNonEmptyString(meta.ogDescription)
 	if (desc) {
 		tags.push(`<meta name="description" content="${escapeHtmlAttr(desc)}" />`)
 		tags.push(`<meta property="og:description" content="${escapeHtmlAttr(desc)}" />`)
 		tags.push(`<meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />`)
 	}
-	const ogTitle = meta.ogTitle || meta.title
+	const ogTitle = rawOgTitle ?? rawTitle
 	if (ogTitle) {
 		tags.push(`<meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`)
 		tags.push(`<meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />`)
 	}
-	if (meta.ogType) {
-		tags.push(`<meta property="og:type" content="${escapeHtmlAttr(meta.ogType)}" />`)
+	const ogType = asNonEmptyString(meta.ogType)
+	if (ogType) {
+		tags.push(`<meta property="og:type" content="${escapeHtmlAttr(ogType)}" />`)
 	}
-	if (meta.url && isSafeMetaUrl(meta.url)) {
-		tags.push(`<meta property="og:url" content="${escapeHtmlAttr(meta.url)}" />`)
+	if (isSafeMetaUrl(meta.url)) {
+		tags.push(`<meta property="og:url" content="${escapeHtmlAttr(meta.url.trim())}" />`)
 	}
-	const safeOgImage = meta.ogImage && isSafeMetaUrl(meta.ogImage) ? meta.ogImage : null
+	const safeOgImage = isSafeMetaUrl(meta.ogImage) ? meta.ogImage.trim() : null
 	if (safeOgImage) {
 		tags.push(`<meta property="og:image" content="${escapeHtmlAttr(safeOgImage)}" />`)
 		tags.push(`<meta name="twitter:image" content="${escapeHtmlAttr(safeOgImage)}" />`)
 	}
-	if (meta.ogVideo && isSafeMetaUrl(meta.ogVideo)) {
-		tags.push(`<meta property="og:video" content="${escapeHtmlAttr(meta.ogVideo)}" />`)
-		tags.push(`<meta property="og:video:secure_url" content="${escapeHtmlAttr(meta.ogVideo)}" />`)
+	if (isSafeMetaUrl(meta.ogVideo)) {
+		const safeOgVideo = meta.ogVideo.trim()
+		tags.push(`<meta property="og:video" content="${escapeHtmlAttr(safeOgVideo)}" />`)
+		tags.push(`<meta property="og:video:secure_url" content="${escapeHtmlAttr(safeOgVideo)}" />`)
 		tags.push(`<meta property="og:video:type" content="video/mp4" />`)
 	}
-	const twitterCard = meta.twitterCard || (safeOgImage ? 'summary_large_image' : 'summary')
+	const twitterCard =
+		asNonEmptyString(meta.twitterCard) ?? (safeOgImage ? 'summary_large_image' : 'summary')
 	tags.push(`<meta name="twitter:card" content="${escapeHtmlAttr(twitterCard)}" />`)
 
 	let hasTitle = false
@@ -117,11 +129,75 @@ export function injectHeadMeta(html: string, meta: DexHeadMeta): string {
 	return rewriter.transform(html)
 }
 
+const MAX_SCRIPT_JSON_DEPTH = 64
+
+function sanitizeForScriptJson(
+	value: unknown,
+	ancestors: WeakSet<object>,
+	depth: number
+): unknown {
+	if (value === null || value === undefined) return value
+	const t = typeof value
+	if (t === 'string' || t === 'boolean') return value
+	if (t === 'number') return Number.isFinite(value as number) ? value : null
+	if (t === 'bigint') return String(value)
+	if (t === 'function' || t === 'symbol') return undefined
+
+	if (depth >= MAX_SCRIPT_JSON_DEPTH) return '[MaxDepth]'
+	const obj = value as object
+	if (ancestors.has(obj)) return '[Circular]'
+
+	ancestors.add(obj)
+	try {
+		const toJson = (obj as { toJSON?: unknown }).toJSON
+		if (typeof toJson === 'function') {
+			try {
+				const jsonVal = (toJson as () => unknown).call(obj)
+				if (jsonVal !== obj) {
+					return sanitizeForScriptJson(jsonVal, ancestors, depth + 1)
+				}
+			} catch {
+				return '[Unserializable]'
+			}
+		}
+
+		if (Array.isArray(obj)) {
+			return obj.map((item) => {
+				const sanitized = sanitizeForScriptJson(item, ancestors, depth + 1)
+				return sanitized === undefined ? null : sanitized
+			})
+		}
+
+		const out: Record<string, unknown> = {}
+		for (const key of Object.keys(obj)) {
+			if (key === '__proto__') continue
+			try {
+				const prop = (obj as Record<string, unknown>)[key]
+				const sanitized = sanitizeForScriptJson(prop, ancestors, depth + 1)
+				if (sanitized !== undefined) {
+					out[key] = sanitized
+				}
+			} catch {
+				out[key] = '[Unserializable]'
+			}
+		}
+		return out
+	} finally {
+		ancestors.delete(obj)
+	}
+}
+
 /**
  * Serialize data to JSON safely for embedding inside an HTML `<script>` element.
  */
 export function escapeJsonForScript(data: unknown): string {
-	const json = JSON.stringify(data) ?? 'null'
+	let json: string
+	try {
+		const safe = sanitizeForScriptJson(data, new WeakSet<object>(), 0)
+		json = JSON.stringify(safe) ?? 'null'
+	} catch {
+		json = 'null'
+	}
 	return json
 		.replace(/</g, '\\u003c')
 		.replace(/>/g, '\\u003e')
@@ -134,22 +210,61 @@ type IsrCacheEntry = {
 	html: string
 	expiresAt: number
 	revalidateSec: number
+	byteLength: number
+}
+
+const DEFAULT_ISR_MAX_BYTES = 50 * 1024 * 1024
+
+function extractIsrKeyPath(key: string): string {
+	if (key.startsWith('/')) return key
+	const slashIdx = key.indexOf('/')
+	return slashIdx !== -1 ? key.slice(slashIdx) : key
 }
 
 /**
  * In-memory Incremental Static Regeneration (ISR) cache with stale-while-revalidate
- * tracking, single-flight background revalidation deduplication, and LRU eviction.
+ * tracking, single-flight background and cold-miss deduplication, and LRU + byte-size eviction.
  */
 export class IsrCache {
 	private entries = new Map<string, IsrCacheEntry>()
 	private inFlight = new Map<string, Promise<void>>()
+	private missInFlight = new Map<string, Promise<{ html: string; revalidateSec: number }>>()
 	private versions = new Map<string, number>()
 	private globalVersion = 0
+	private totalBytes = 0
 	private readonly maxEntries: number
+	private readonly maxBytes: number
+	private readonly maxVersions: number
 
-	constructor(opts?: { maxEntries?: number }) {
+	constructor(opts?: { maxEntries?: number; maxBytes?: number }) {
 		const raw = opts?.maxEntries ?? 500
 		this.maxEntries = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 500
+		const rawBytes = opts?.maxBytes ?? DEFAULT_ISR_MAX_BYTES
+		this.maxBytes =
+			Number.isFinite(rawBytes) && rawBytes > 0 ? Math.floor(rawBytes) : DEFAULT_ISR_MAX_BYTES
+		this.maxVersions = Math.max(this.maxEntries * 2, 1000)
+	}
+
+	private bumpVersion(key: string): void {
+		const next = (this.versions.get(key) ?? 0) + 1
+		this.versions.delete(key)
+		this.versions.set(key, next)
+		this.pruneVersions()
+	}
+
+	private pruneVersions(): void {
+		if (this.versions.size <= this.maxVersions) return
+		for (const key of this.versions.keys()) {
+			if (this.versions.size <= this.maxVersions) break
+			if (!this.entries.has(key) && !this.inFlight.has(key) && !this.missInFlight.has(key)) {
+				this.versions.delete(key)
+			}
+		}
+		while (this.versions.size > this.maxVersions) {
+			const oldest = this.versions.keys().next().value
+			if (oldest === undefined) break
+			this.versions.delete(oldest)
+		}
 	}
 
 	get(key: string): { html: string; status: 'HIT' | 'STALE' } | null {
@@ -163,53 +278,126 @@ export class IsrCache {
 	}
 
 	set(key: string, html: string, revalidateSec: number): void {
-		if (this.entries.has(key)) {
+		const safeRevalidate =
+			typeof revalidateSec === 'number' && Number.isFinite(revalidateSec)
+				? Math.max(0, revalidateSec)
+				: 0
+		const byteLength = Buffer.byteLength(html, 'utf8')
+
+		const existing = this.entries.get(key)
+		if (existing) {
+			this.totalBytes = Math.max(0, this.totalBytes - existing.byteLength)
 			this.entries.delete(key)
-		} else if (this.entries.size >= this.maxEntries) {
-			const oldestKey = this.entries.keys().next().value
-			if (oldestKey !== undefined) {
-				this.entries.delete(oldestKey)
-				this.versions.delete(oldestKey)
-			}
 		}
-		const ttlMs = Math.max(0, revalidateSec) * 1000
+
+		if (byteLength > this.maxBytes) {
+			return
+		}
+
+		while (
+			this.entries.size >= this.maxEntries ||
+			this.totalBytes + byteLength > this.maxBytes
+		) {
+			const oldestEntry = this.entries.entries().next().value as
+				| [string, IsrCacheEntry]
+				| undefined
+			if (!oldestEntry) break
+			const [oldestKey, oldestVal] = oldestEntry
+			this.entries.delete(oldestKey)
+			this.totalBytes = Math.max(0, this.totalBytes - oldestVal.byteLength)
+			this.versions.delete(oldestKey)
+		}
+
+		const ttlMs = safeRevalidate * 1000
 		this.entries.set(key, {
 			html,
 			expiresAt: Date.now() + ttlMs,
-			revalidateSec,
+			revalidateSec: safeRevalidate,
+			byteLength,
 		})
+		this.totalBytes += byteLength
 	}
 
 	revalidatePath(pathname: string): void {
 		const normalized = normalizePathname(pathname)
-		const keys = normalized === pathname ? [pathname] : [pathname, normalized]
-		for (const key of keys) {
-			this.entries.delete(key)
-			this.inFlight.delete(key)
-			this.versions.set(key, (this.versions.get(key) ?? 0) + 1)
+		const hasQuery = pathname.includes('?')
+		const queryPrefix = `${normalized}?`
+		const matchedKeys = new Set<string>()
+
+		const collectMatches = (keys: Iterable<string>) => {
+			for (const key of keys) {
+				const keyPath = extractIsrKeyPath(key)
+				if (
+					key === pathname ||
+					key === normalized ||
+					keyPath === pathname ||
+					keyPath === normalized ||
+					(!hasQuery && keyPath.startsWith(queryPrefix))
+				) {
+					matchedKeys.add(key)
+				}
+			}
 		}
-		if (!pathname.includes('?')) {
-			const queryPrefix = `${normalized}?`
-			const matchedQueryKeys = new Set<string>()
-			for (const key of this.entries.keys()) {
-				if (key.startsWith(queryPrefix)) matchedQueryKeys.add(key)
-			}
-			for (const key of this.inFlight.keys()) {
-				if (key.startsWith(queryPrefix)) matchedQueryKeys.add(key)
-			}
-			for (const key of matchedQueryKeys) {
+
+		collectMatches(this.entries.keys())
+		collectMatches(this.inFlight.keys())
+		collectMatches(this.missInFlight.keys())
+
+		for (const key of matchedKeys) {
+			const entry = this.entries.get(key)
+			if (entry) {
+				this.totalBytes = Math.max(0, this.totalBytes - entry.byteLength)
 				this.entries.delete(key)
-				this.inFlight.delete(key)
-				this.versions.set(key, (this.versions.get(key) ?? 0) + 1)
 			}
+			this.inFlight.delete(key)
+			this.missInFlight.delete(key)
+			this.bumpVersion(key)
 		}
 	}
 
 	clear(): void {
 		this.entries.clear()
 		this.inFlight.clear()
+		this.missInFlight.clear()
 		this.versions.clear()
+		this.totalBytes = 0
 		this.globalVersion++
+	}
+
+	getOrRender(
+		key: string,
+		fn: () => Promise<{ html: string; revalidateSec: number }>
+	): Promise<{ html: string; revalidateSec: number }> {
+		const existing = this.missInFlight.get(key)
+		if (existing) return existing
+
+		const startGlobalVersion = this.globalVersion
+		const startKeyVersion = this.versions.get(key) ?? 0
+
+		let promise: Promise<{ html: string; revalidateSec: number }> | undefined
+		promise = (async () => {
+			try {
+				const result = await fn()
+				const safeRevalidate =
+					typeof result.revalidateSec === 'number' && Number.isFinite(result.revalidateSec)
+						? Math.max(0, result.revalidateSec)
+						: 0
+				if (
+					this.globalVersion === startGlobalVersion &&
+					(this.versions.get(key) ?? 0) === startKeyVersion
+				) {
+					this.set(key, result.html, safeRevalidate)
+				}
+				return { html: result.html, revalidateSec: safeRevalidate }
+			} finally {
+				if (this.missInFlight.get(key) === promise) {
+					this.missInFlight.delete(key)
+				}
+			}
+		})()
+
+		this.missInFlight.set(key, promise)
+		return promise
 	}
 
 	revalidateInBackground(
@@ -256,13 +444,72 @@ export type DexRendererOptions = {
 	defaultRevalidate?: number
 	fonts?: DexFontsConfig
 	isrCache?: IsrCache
+	isrCacheQueryParams?: string[]
+	loaderTimeoutMs?: number
 	LoaderDataContext?: React.Context<any>
 }
 
 export type DexRenderRouteContext = {
 	pathname: string
 	url: URL
+	hostname?: string
 	request: Request
+}
+
+const DEFAULT_LOADER_TIMEOUT_MS = 15000
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined
+	return new Promise<T>((resolve, reject) => {
+		timer = setTimeout(() => {
+			reject(new Error(`${label} timed out after ${timeoutMs}ms`))
+		}, timeoutMs)
+		promise.then(
+			(val) => {
+				if (timer !== undefined) clearTimeout(timer)
+				resolve(val)
+			},
+			(err) => {
+				if (timer !== undefined) clearTimeout(timer)
+				reject(err)
+			}
+		)
+	})
+}
+
+function inspectPathname(pathname: string): { hasTraversal: boolean } {
+	if (pathname.includes('\0') || pathname.includes('\\')) {
+		return { hasTraversal: true }
+	}
+	const rawSegs = pathname.split('/').filter(Boolean)
+	for (const seg of rawSegs) {
+		try {
+			const dec = decodeURIComponent(seg)
+			if (
+				dec === '.' ||
+				dec === '..' ||
+				dec.includes('\\') ||
+				dec.includes('\0') ||
+				dec.includes('/')
+			) {
+				return { hasTraversal: true }
+			}
+		} catch {
+			return { hasTraversal: true }
+		}
+	}
+	return { hasTraversal: false }
+}
+
+function createSanitizedIsrRequest(request: Request, targetUrl: URL): Request {
+	const sanitizedHeaders = new Headers(request.headers)
+	sanitizedHeaders.delete('cookie')
+	sanitizedHeaders.delete('authorization')
+	sanitizedHeaders.delete('proxy-authorization')
+	return new Request(targetUrl.toString(), {
+		method: request.method,
+		headers: sanitizedHeaders,
+	})
 }
 
 function resolveLayoutName(sel: unknown): string | undefined {
@@ -278,38 +525,49 @@ function resolveLayoutName(sel: unknown): string | undefined {
 function hasHeadMeta(meta: any): meta is DexHeadMeta {
 	if (!meta || typeof meta !== 'object') return false
 	return Boolean(
-		meta.title ||
-			meta.description ||
-			meta.ogTitle ||
-			meta.ogDescription ||
-			meta.ogImage ||
-			meta.ogVideo ||
-			meta.ogType ||
-			meta.url ||
-			meta.twitterCard
+		asNonEmptyString(meta.title) ||
+			asNonEmptyString(meta.description) ||
+			asNonEmptyString(meta.ogTitle) ||
+			asNonEmptyString(meta.ogDescription) ||
+			asNonEmptyString(meta.ogImage) ||
+			asNonEmptyString(meta.ogVideo) ||
+			asNonEmptyString(meta.ogType) ||
+			asNonEmptyString(meta.url) ||
+			asNonEmptyString(meta.twitterCard)
 	)
 }
 
 function splitIndexHtml(indexHtml: string): { prefix: string; suffix: string } {
-	const emptyRootMatch = /<div\b[^>]*\bid=["']root["'][^>]*>\s*<\/div>/i.exec(indexHtml)
-	if (emptyRootMatch && emptyRootMatch.index !== undefined) {
-		const full = emptyRootMatch[0]
-		const closeIdx = full.lastIndexOf('</div>')
-		return {
-			prefix: indexHtml.slice(0, emptyRootMatch.index) + full.slice(0, closeIdx),
-			suffix: '</div>' + indexHtml.slice(emptyRootMatch.index + full.length),
-		}
+	const openMatch =
+		/<div\b(?:[^>"']|"[^"]*"|'[^']*')*\bid=(?:"root"|'root'|root(?=\s|>))(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(
+			indexHtml
+		)
+	if (!openMatch || openMatch.index === undefined) {
+		throw new Error('Could not find <div id="root"> in index.html')
 	}
 
-	const openMatch = /<div\b[^>]*\bid=["']root["'][^>]*>/i.exec(indexHtml)
-	if (openMatch && openMatch.index !== undefined) {
-		const afterOpen = openMatch.index + openMatch[0].length
-		const closeIdx = indexHtml.indexOf('</div>', afterOpen)
-		if (closeIdx !== -1) {
-			return {
-				prefix: indexHtml.slice(0, afterOpen),
-				suffix: indexHtml.slice(closeIdx),
+	const afterOpen = openMatch.index + openMatch[0].length
+	if (openMatch[0].endsWith('/>')) {
+		throw new Error('Could not find closing </div> for <div id="root"> in index.html')
+	}
+
+	const tokenRe = /<!--[\s\S]*?-->|<div\b(?:[^>"']|"[^"]*"|'[^']*')*>|<\/div\s*>/gi
+	tokenRe.lastIndex = afterOpen
+	let depth = 1
+	let match: RegExpExecArray | null
+	while ((match = tokenRe.exec(indexHtml)) !== null) {
+		const token = match[0]
+		if (token.startsWith('<!--')) continue
+		if (token.toLowerCase().startsWith('</div')) {
+			depth -= 1
+			if (depth === 0) {
+				return {
+					prefix: indexHtml.slice(0, afterOpen),
+					suffix: indexHtml.slice(match.index),
+				}
 			}
+		} else if (!token.endsWith('/>')) {
+			depth += 1
 		}
 	}
 
@@ -319,8 +577,15 @@ function splitIndexHtml(indexHtml: string): { prefix: string; suffix: string } {
 function injectLoaderDataScript(suffix: string, loaderData: unknown): string {
 	if (loaderData === undefined) return suffix
 	const loaderScript = `<script id="__dex-loader-data" type="application/json">${escapeJsonForScript(loaderData)}</script>`
-	if (/<\/body>/i.test(suffix)) {
-		return suffix.replace(/<\/body>/i, () => `\t${loaderScript}\n\t</body>`)
+	const bodyCloseRe = /<\/body\s*>/gi
+	let lastMatch: RegExpExecArray | null = null
+	let match: RegExpExecArray | null
+	while ((match = bodyCloseRe.exec(suffix)) !== null) {
+		lastMatch = match
+	}
+	if (lastMatch && lastMatch.index !== undefined) {
+		const idx = lastMatch.index
+		return `${suffix.slice(0, idx)}\t${loaderScript}\n\t${suffix.slice(idx)}`
 	}
 	return `${suffix}${loaderScript}`
 }
@@ -344,21 +609,48 @@ async function getReactResume(): Promise<typeof serverResume> {
 	throw new Error('[dex-server] React DOM `resume()` is unavailable in this react-dom build.')
 }
 
+function resolveSafeArtifactFile(canonicalBase: string, candidatePath: string): string | null {
+	try {
+		const lst = lstatSync(candidatePath)
+		if (lst.isSymbolicLink() || !lst.isFile()) {
+			return null
+		}
+		const canonicalFile = realpathSync(candidatePath)
+		if (!canonicalFile.startsWith(canonicalBase + path.sep)) {
+			return null
+		}
+		const st = statSync(canonicalFile)
+		if (!st.isFile()) {
+			return null
+		}
+		return canonicalFile
+	} catch {
+		return null
+	}
+}
+
 function resolvePprArtifacts(
 	pprDir: string | undefined,
 	pathname: string,
 	routePath?: string
 ): { preludePath: string; postponedPath: string } | null {
 	if (!pprDir) return null
-	const resolvedBase = path.resolve(pprDir)
+	let canonicalBase: string
+	try {
+		canonicalBase = realpathSync(path.resolve(pprDir))
+	} catch {
+		return null
+	}
 
 	const candidates: string[] = []
-	const normPathname = normalizePathname(pathname).replace(/^\/+|\/+$/g, '')
-	candidates.push(normPathname)
-	if (normPathname === '') {
-		candidates.push('index')
+	if (!inspectPathname(pathname).hasTraversal) {
+		const normPathname = normalizePathname(pathname).replace(/^\/+|\/+$/g, '')
+		candidates.push(normPathname)
+		if (normPathname === '') {
+			candidates.push('index')
+		}
 	}
-	if (routePath) {
+	if (routePath && !inspectPathname(routePath).hasTraversal) {
 		const normRoute = normalizePathname(routePath).replace(/^\/+|\/+$/g, '')
 		if (!candidates.includes(normRoute)) {
 			candidates.push(normRoute)
@@ -366,13 +658,33 @@ function resolvePprArtifacts(
 	}
 
 	for (const rel of candidates) {
-		const candidateDir = rel ? path.resolve(resolvedBase, rel) : resolvedBase
-		if (candidateDir !== resolvedBase && !candidateDir.startsWith(resolvedBase + path.sep)) {
+		const candidateDir = rel ? path.resolve(canonicalBase, rel) : canonicalBase
+		if (candidateDir !== canonicalBase && !candidateDir.startsWith(canonicalBase + path.sep)) {
 			continue
 		}
-		const preludePath = path.join(candidateDir, 'prelude.html')
-		const postponedPath = path.join(candidateDir, 'postponed.json')
-		if (existsSync(preludePath) && existsSync(postponedPath)) {
+		let canonicalDir: string
+		try {
+			const dirLst = lstatSync(candidateDir)
+			if (dirLst.isSymbolicLink() || !dirLst.isDirectory()) {
+				continue
+			}
+			canonicalDir = realpathSync(candidateDir)
+		} catch {
+			continue
+		}
+		if (canonicalDir !== canonicalBase && !canonicalDir.startsWith(canonicalBase + path.sep)) {
+			continue
+		}
+
+		const preludePath = resolveSafeArtifactFile(
+			canonicalBase,
+			path.join(canonicalDir, 'prelude.html')
+		)
+		const postponedPath = resolveSafeArtifactFile(
+			canonicalBase,
+			path.join(canonicalDir, 'postponed.json')
+		)
+		if (preludePath && postponedPath) {
 			return { preludePath, postponedPath }
 		}
 	}
@@ -383,7 +695,7 @@ function createSplicedHtmlStream(
 	prefix: string,
 	reactStream: ReadableStream<Uint8Array>,
 	suffix: string,
-	getTrailingLoaderData?: () => unknown
+	getTrailingLoaderData?: () => Promise<unknown> | unknown
 ): ReadableStream<Uint8Array> {
 	const encoder = new TextEncoder()
 	let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
@@ -400,28 +712,74 @@ function createSplicedHtmlStream(
 				controller.close()
 				return
 			}
-			const { done, value } = await reader.read()
-			if (done) {
-				let finalSuffix = suffix
-				if (getTrailingLoaderData) {
-					const trailingData = getTrailingLoaderData()
-					if (trailingData !== undefined) {
-						finalSuffix = injectLoaderDataScript(finalSuffix, trailingData)
+			let shouldRelease = false
+			try {
+				while (true) {
+					const { done, value } = await reader.read()
+					if (done) {
+						shouldRelease = true
+						let finalSuffix = suffix
+						if (getTrailingLoaderData) {
+							try {
+								const trailingData = await getTrailingLoaderData()
+								if (trailingData !== undefined) {
+									finalSuffix = injectLoaderDataScript(finalSuffix, trailingData)
+								}
+							} catch (err) {
+								console.error('[dex-server] trailing loader data error:', err)
+							}
+						}
+						if (finalSuffix) {
+							controller.enqueue(encoder.encode(finalSuffix))
+						}
+						controller.close()
+						return
+					}
+					if (value && value.byteLength > 0) {
+						controller.enqueue(value)
+						return
 					}
 				}
-				if (finalSuffix) {
-					controller.enqueue(encoder.encode(finalSuffix))
+			} catch (err) {
+				shouldRelease = true
+				console.error('[dex-server] stream read error:', err)
+				if (suffix) {
+					try {
+						controller.enqueue(encoder.encode(suffix))
+					} catch {
+						// controller may already be closed
+					}
 				}
-				controller.close()
-				return
-			}
-			if (value && value.byteLength > 0) {
-				controller.enqueue(value)
+				try {
+					controller.close()
+				} catch {
+					// controller may already be closed
+				}
+			} finally {
+				if (shouldRelease && reader) {
+					try {
+						reader.releaseLock()
+					} catch {
+						// ignore lock release error
+					}
+					reader = null
+				}
 			}
 		},
 		async cancel(reason) {
 			if (reader) {
-				await reader.cancel(reason)
+				try {
+					await reader.cancel(reason)
+				} catch {
+					// ignore cancel error
+				} finally {
+					try {
+						reader.releaseLock()
+					} catch {
+						// ignore lock release error
+					}
+					reader = null
+				}
 			}
 		},
 	})
@@ -433,8 +791,21 @@ function createSplicedHtmlStream(
 export function createDexRenderer(opts: DexRendererOptions) {
 	const isrCache = opts.isrCache ?? new IsrCache()
 	const defaultRevalidate = opts.defaultRevalidate ?? 60
+	const loaderTimeoutMs =
+		typeof opts.loaderTimeoutMs === 'number' &&
+		Number.isFinite(opts.loaderTimeoutMs) &&
+		opts.loaderTimeoutMs > 0
+			? Math.floor(opts.loaderTimeoutMs)
+			: DEFAULT_LOADER_TIMEOUT_MS
+	const isrQueryAllowlist =
+		opts.isrCacheQueryParams && opts.isrCacheQueryParams.length > 0
+			? new Set(opts.isrCacheQueryParams)
+			: null
 	const EffectiveLoaderDataContext: React.Context<any> | undefined =
 		opts.LoaderDataContext ?? DefaultLoaderDataContext
+
+	let cachedProdIndexHtml: string | null = null
+	const cachedProdShells = new Map<string, { prefix: string; suffix: string }>()
 
 	const renderRoute = async (ctx: DexRenderRouteContext): Promise<Response | null> => {
 		const { pathname, url, request } = ctx
@@ -471,7 +842,7 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			PageLayout = layoutMod?.default ?? layoutMod
 		}
 
-		const buildElement = (loaderData: unknown): React.ReactElement => {
+		const buildElement = (loaderData: unknown, routerPath = pathname + url.search): React.ReactElement => {
 			let element: React.ReactElement = React.createElement(PageComponent)
 			if (PageLayout) {
 				element = React.createElement(PageLayout, null, element)
@@ -488,15 +859,53 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				)
 			}
 			if (RouterContext) {
-				const staticState = createStaticRouterState(pathname + url.search, match.params)
+				const staticState = createStaticRouterState(routerPath, match.params)
 				element = React.createElement(RouterContext.Provider, { value: staticState }, element)
 			}
 			return element
 		}
 
 		const prepareShell = async (loaderData: unknown) => {
+			const isProd = (Bun.env.NODE_ENV ?? process.env.NODE_ENV) === 'production'
+			const hasMeta = hasHeadMeta(pageMod?.metadata)
+			if (isProd) {
+				let metaKey = ''
+				if (hasMeta) {
+					try {
+						metaKey = JSON.stringify(pageMod.metadata) ?? ''
+					} catch {
+						metaKey = ''
+					}
+				}
+				const cached = metaKey !== '' || !hasMeta ? cachedProdShells.get(metaKey) : undefined
+				if (cached) {
+					return {
+						prefix: cached.prefix,
+						suffix: injectLoaderDataScript(cached.suffix, loaderData),
+					}
+				}
+				if (cachedProdIndexHtml === null) {
+					cachedProdIndexHtml = await Bun.file(opts.indexHtmlPath).text()
+				}
+				let html = cachedProdIndexHtml
+				if (hasMeta) {
+					html = injectHeadMeta(html, pageMod.metadata)
+				}
+				if (opts.fonts && Object.keys(opts.fonts).length > 0) {
+					html = injectGoogleFonts(html, opts.fonts)
+				}
+				const parsed = splitIndexHtml(html)
+				if ((!hasMeta || metaKey !== '') && cachedProdShells.size < 200) {
+					cachedProdShells.set(metaKey, parsed)
+				}
+				return {
+					prefix: parsed.prefix,
+					suffix: injectLoaderDataScript(parsed.suffix, loaderData),
+				}
+			}
+
 			let html = await Bun.file(opts.indexHtmlPath).text()
-			if (hasHeadMeta(pageMod?.metadata)) {
+			if (hasMeta) {
 				html = injectHeadMeta(html, pageMod.metadata)
 			}
 			if (opts.fonts && Object.keys(opts.fonts).length > 0) {
@@ -507,19 +916,27 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			return { prefix, suffix }
 		}
 
-		const runLoader = async (): Promise<unknown> => {
+		const runLoader = async (override?: { request: Request; url: URL }): Promise<unknown> => {
 			if (typeof pageMod.loader !== 'function') return undefined
+			const targetRequest = override?.request ?? request
+			const targetUrl = override?.url ?? url
 			const cookies =
 				strategy === 'isr'
 					? new Bun.CookieMap('')
-					: new Bun.CookieMap(request.headers.get('cookie') ?? '')
-			return await pageMod.loader({
-				params: match.params,
-				query: url.searchParams,
-				request,
-				url,
-				cookies,
-			})
+					: new Bun.CookieMap(targetRequest.headers.get('cookie') ?? '')
+			return await withTimeout(
+				Promise.resolve(
+					pageMod.loader({
+						params: match.params,
+						query: targetUrl.searchParams,
+						request: targetRequest,
+						url: targetUrl,
+						cookies,
+					})
+				),
+				loaderTimeoutMs,
+				`[dex-server] loader for "${pathname}"`
+			)
 		}
 
 		if (strategy === 'isr') {
@@ -529,14 +946,39 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				defaultRevalidate
 			const revalidateSec =
 				typeof rawRevalidate === 'number' && Number.isFinite(rawRevalidate)
-					? rawRevalidate
-					: defaultRevalidate
-			const cacheKey = `${normalizePathname(pathname)}${url.search}`
+					? Math.max(0, rawRevalidate)
+					: Math.max(0, defaultRevalidate)
+
+			const normPath = normalizePathname(pathname)
+			let cacheSearch = ''
+			if (isrQueryAllowlist) {
+				const allowedPairs: Array<[string, string]> = []
+				for (const [k, v] of url.searchParams.entries()) {
+					if (isrQueryAllowlist.has(k)) {
+						allowedPairs.push([k, v])
+					}
+				}
+				allowedPairs.sort((a, b) =>
+					a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0
+				)
+				if (allowedPairs.length > 0) {
+					const filtered = new URLSearchParams()
+					for (const [k, v] of allowedPairs) {
+						filtered.append(k, v)
+					}
+					cacheSearch = `?${filtered.toString()}`
+				}
+			}
+
+			const isrUrl = new URL(`${url.origin}${normPath}${cacheSearch}`)
+			const sanitizedIsrRequest = createSanitizedIsrRequest(request, isrUrl)
+			const effectiveHostname = (ctx.hostname || url.hostname || 'localhost').toLowerCase()
+			const cacheKey = `${effectiveHostname}${normPath}${cacheSearch}`
 			const cacheControl = `public, s-maxage=${revalidateSec}, stale-while-revalidate`
 
 			const renderFullIsrHtml = async (): Promise<{ html: string; revalidateSec: number }> => {
-				const loaderData = await runLoader()
-				const element = buildElement(loaderData)
+				const loaderData = await runLoader({ request: sanitizedIsrRequest, url: isrUrl })
+				const element = buildElement(loaderData, `${normPath}${cacheSearch}`)
 				const { prefix, suffix } = await prepareShell(loaderData)
 				let renderErrored = false
 				let renderError: unknown = null
@@ -575,8 +1017,7 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				})
 			}
 
-			const rendered = await renderFullIsrHtml()
-			isrCache.set(cacheKey, rendered.html, rendered.revalidateSec)
+			const rendered = await isrCache.getOrRender(cacheKey, renderFullIsrHtml)
 			return new Response(rendered.html, {
 				headers: {
 					'content-type': 'text/html; charset=utf-8',
@@ -590,30 +1031,27 @@ export function createDexRenderer(opts: DexRendererOptions) {
 		if (strategy === 'ppr') {
 			// Do not block the static shell on `await runLoader()` before starting the stream.
 			let loaderFailed = false
-			let loaderError: unknown = null
 			let hasResolvedLoaderData = false
 			let resolvedLoaderData: unknown = undefined
 
 			const loaderPromise = typeof pageMod.loader === 'function' ? runLoader() : undefined
-			if (loaderPromise) {
-				loaderPromise.then(
-					(data) => {
-						hasResolvedLoaderData = true
-						resolvedLoaderData = data
-					},
-					(err) => {
-						loaderFailed = true
-						loaderError = err
-						console.error('[dex-ppr] loader error:', err)
-					}
-				)
-			}
+			const trackedLoaderPromise = loaderPromise?.then(
+				(data) => {
+					hasResolvedLoaderData = true
+					resolvedLoaderData = data
+					return data
+				},
+				(err) => {
+					loaderFailed = true
+					console.error('[dex-ppr] loader error:', err)
+					return undefined
+				}
+			)
 
 			const element = buildElement(loaderPromise)
-			let reactSawError = false
-			const trailingDataHook = () => {
-				if (!reactSawError && loaderFailed) {
-					throw loaderError
+			const trailingDataHook = async (): Promise<unknown> => {
+				if (trackedLoaderPromise && !hasResolvedLoaderData && !loaderFailed) {
+					await trackedLoaderPromise
 				}
 				return hasResolvedLoaderData ? resolvedLoaderData : undefined
 			}
@@ -645,6 +1083,10 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				}
 
 				if (postponed == null) {
+					const trailingData = await trailingDataHook()
+					if (trailingData !== undefined) {
+						postStream = injectLoaderDataScript(postStream, trailingData)
+					}
 					return new Response(`${preStream}${postStream}`, {
 						headers: {
 							'content-type': 'text/html; charset=utf-8',
@@ -657,7 +1099,6 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				const resumeFn = await getReactResume()
 				const resumedStream = await resumeFn(element, postponed, {
 					onError(err) {
-						reactSawError = true
 						console.error('[dex-ppr] resume error:', err)
 					},
 				})
@@ -675,7 +1116,6 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			const { prefix, suffix } = await prepareShell(undefined)
 			const reactStream = await renderToReadableStream(element, {
 				onError(err) {
-					reactSawError = true
 					console.error('[dex-ppr] render error:', err)
 				},
 			})
@@ -693,11 +1133,23 @@ export function createDexRenderer(opts: DexRendererOptions) {
 		const loaderData = await runLoader()
 		const element = buildElement(loaderData)
 		const { prefix, suffix } = await prepareShell(loaderData)
+		let shellErrored = false
+		let shellError: unknown = null
 		const reactStream = await renderToReadableStream(element, {
 			onError(err) {
+				if (!shellErrored) {
+					shellErrored = true
+					shellError = err
+				}
 				console.error('[dex-ssr] render error:', err)
 			},
 		})
+		if (shellErrored) {
+			await reactStream.cancel().catch(() => {})
+			throw shellError !== undefined && shellError !== null
+				? shellError
+				: new Error('[dex-ssr] Render failed')
+		}
 
 		const stream = createSplicedHtmlStream(prefix, reactStream, suffix)
 		return new Response(stream, {
@@ -717,6 +1169,13 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				{ status: 400, headers: { 'cache-control': 'no-store' } }
 			)
 		}
+		const rawTargetPath = rawTarget.split(/[?#]/, 1)[0] ?? ''
+		if (inspectPathname(rawTargetPath).hasTraversal) {
+			return Response.json(
+				{ error: 'Bad Path' },
+				{ status: 400, headers: { 'cache-control': 'no-store' } }
+			)
+		}
 		let targetUrl: URL
 		try {
 			targetUrl = new URL(rawTarget, ctx.url.origin)
@@ -726,7 +1185,7 @@ export function createDexRenderer(opts: DexRendererOptions) {
 				{ status: 400, headers: { 'cache-control': 'no-store' } }
 			)
 		}
-		if (targetUrl.origin !== ctx.url.origin) {
+		if (targetUrl.origin !== ctx.url.origin || inspectPathname(targetUrl.pathname).hasTraversal) {
 			return Response.json(
 				{ error: 'Bad Path' },
 				{ status: 400, headers: { 'cache-control': 'no-store' } }
@@ -748,27 +1207,41 @@ export function createDexRenderer(opts: DexRendererOptions) {
 			)
 		}
 
-		const pageMod: any = await importer()
-		if (typeof pageMod?.loader !== 'function') {
+		try {
+			const pageMod: any = await importer()
+			if (typeof pageMod?.loader !== 'function') {
+				return Response.json(
+					{ hasLoader: false },
+					{ headers: { 'cache-control': 'no-store' } }
+				)
+			}
+
+			const cookies = new Bun.CookieMap(ctx.request.headers.get('cookie') ?? '')
+			const data = await withTimeout(
+				Promise.resolve(
+					pageMod.loader({
+						params: match.params,
+						query: targetUrl.searchParams,
+						request: ctx.request,
+						url: targetUrl,
+						cookies,
+					})
+				),
+				loaderTimeoutMs,
+				`[dex-server] loader for "${targetUrl.pathname}"`
+			)
+
 			return Response.json(
-				{ hasLoader: false },
+				{ hasLoader: true, data },
 				{ headers: { 'cache-control': 'no-store' } }
 			)
+		} catch (err) {
+			console.error('[dex-server] loadRouteData error:', err)
+			return Response.json(
+				{ error: 'Internal Server Error' },
+				{ status: 500, headers: { 'cache-control': 'no-store' } }
+			)
 		}
-
-		const cookies = new Bun.CookieMap(ctx.request.headers.get('cookie') ?? '')
-		const data = await pageMod.loader({
-			params: match.params,
-			query: targetUrl.searchParams,
-			request: ctx.request,
-			url: targetUrl,
-			cookies,
-		})
-
-		return Response.json(
-			{ hasLoader: true, data },
-			{ headers: { 'cache-control': 'no-store' } }
-		)
 	}
 
 	return {

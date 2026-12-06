@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { watch, existsSync, statSync, type FSWatcher } from 'node:fs'
+import { watch, existsSync, lstatSync, realpathSync, statSync, type FSWatcher } from 'node:fs'
 import { Elysia, sse } from 'elysia'
 import { injectDevConsoleScript } from './dev-console'
 import { injectGoogleFonts, type DexFontsConfig } from './fonts'
@@ -15,6 +15,67 @@ const DEFAULT_DEV_WATCH_DIRS = [
 ]
 
 type PrettyLogLevel = 'info' | 'error'
+
+type SafeFileResult =
+	| { status: 'ok'; path: string }
+	| { status: 'missing' }
+	| { status: 'invalid' }
+	| { status: 'symlink' }
+	| { status: 'escape' }
+
+function resolveSafeFile(baseDir: string, relParts: string[]): SafeFileResult {
+	const resolvedBase = path.resolve(baseDir)
+	const lexicalTarget = path.resolve(resolvedBase, ...relParts)
+	if (!lexicalTarget.startsWith(resolvedBase + path.sep)) {
+		return { status: 'invalid' }
+	}
+
+	let realBase: string
+	try {
+		realBase = realpathSync(resolvedBase)
+	} catch {
+		return { status: 'missing' }
+	}
+
+	const joinedRel = path.relative(resolvedBase, lexicalTarget)
+	const segments = joinedRel.split(path.sep).filter(Boolean)
+	if (segments.length === 0) {
+		return { status: 'missing' }
+	}
+
+	let current = realBase
+	for (const seg of segments) {
+		current = path.join(current, seg)
+		try {
+			if (lstatSync(current).isSymbolicLink()) {
+				return { status: 'symlink' }
+			}
+		} catch {
+			return { status: 'missing' }
+		}
+	}
+
+	let realTarget: string
+	try {
+		realTarget = realpathSync(current)
+	} catch {
+		return { status: 'missing' }
+	}
+
+	if (!realTarget.startsWith(realBase + path.sep)) {
+		return { status: 'escape' }
+	}
+
+	try {
+		if (!statSync(realTarget).isFile()) {
+			return { status: 'missing' }
+		}
+	} catch {
+		return { status: 'missing' }
+	}
+
+	return { status: 'ok', path: realTarget }
+}
 
 /**
  * Serve static assets from a directory at `/assets/*`.
@@ -54,24 +115,22 @@ export function dexAssetsRoute(opts: {
 			return 'Bad asset path'
 		}
 
-		const baseDir = path.resolve(opts.assetsDir)
-		const filePath = path.resolve(baseDir, normalized)
-		if (!filePath.startsWith(baseDir + path.sep)) {
+		const resolved = resolveSafeFile(opts.assetsDir, [normalized])
+		if (resolved.status === 'invalid') {
 			set.status = 400
 			return 'Bad asset path'
 		}
-		let isFile = false
-		try {
-			isFile = existsSync(filePath) && statSync(filePath).isFile()
-		} catch {
-			isFile = false
+		if (resolved.status === 'symlink' || resolved.status === 'escape') {
+			set.status = 403
+			return 'Forbidden'
 		}
-		if (!isFile) {
+		if (resolved.status === 'missing') {
 			set.status = 404
 			return 'Not Found'
 		}
+
 		set.headers['cache-control'] = isProd ? cacheControlProd : cacheControlDev
-		return Bun.file(filePath)
+		return Bun.file(resolved.path)
 	})
 }
 
@@ -85,6 +144,11 @@ function resolveList(base: string, list?: string[]) {
 	return Array.from(new Set(list.map((p) => path.resolve(base, p))))
 }
 
+function isDevEnabled(explicit?: boolean): boolean {
+	if (explicit !== undefined) return explicit
+	return process.env.NODE_ENV === 'development'
+}
+
 /**
  * Dev-only SSE endpoint for triggering a client reload.
  *
@@ -94,9 +158,8 @@ function resolveList(base: string, list?: string[]) {
 export function dexDevReloadRouter(opts?: {
 	watchFiles?: string[]
 	watchDirs?: string[]
-	pollIntervalMs?: number
+	enabled?: boolean
 }) {
-	const isProd = process.env.NODE_ENV === 'production'
 	const cwd = path.resolve(process.cwd())
 
 	const fromUserFiles = resolveList(cwd, opts?.watchFiles)
@@ -113,13 +176,12 @@ export function dexDevReloadRouter(opts?: {
 	const watchers = new Set<FSWatcher>()
 	let devWatcherStarted = false
 	let stopped = false
-	let lastReloadAt = 0
+	let debounceTimer: ReturnType<typeof setTimeout> | null = null
+	const RELOAD_DEBOUNCE_MS = 50
 
-	function broadcastReload() {
+	function flushReload() {
+		debounceTimer = null
 		if (stopped) return
-		const now = Date.now()
-		if (now - lastReloadAt < 100) return
-		lastReloadAt = now
 
 		for (const client of clients) {
 			client.pendingReload = true
@@ -131,8 +193,29 @@ export function dexDevReloadRouter(opts?: {
 		}
 	}
 
+	function scheduleReload() {
+		if (stopped) return
+		if (debounceTimer !== null) {
+			clearTimeout(debounceTimer)
+		}
+		debounceTimer = setTimeout(flushReload, RELOAD_DEBOUNCE_MS)
+	}
+
+	function attachWatcher(watcher: FSWatcher) {
+		watcher.on('error', (err) => {
+			console.error('[dex-dev-reload] watcher error:', err)
+			watchers.delete(watcher)
+			try {
+				watcher.close()
+			} catch {
+				// ignore close errors
+			}
+		})
+		watchers.add(watcher)
+	}
+
 	function ensureDevWatcher() {
-		if (isProd || stopped || devWatcherStarted) return
+		if (!isDevEnabled(opts?.enabled) || stopped || devWatcherStarted) return
 		devWatcherStarted = true
 
 		for (const dir of watchDirs) {
@@ -140,12 +223,12 @@ export function dexDevReloadRouter(opts?: {
 			try {
 				const watcher = watch(dir, (_event, filename) => {
 					if (typeof filename !== 'string') {
-						broadcastReload()
+						scheduleReload()
 						return
 					}
-					if (filename.endsWith('.js') || filename.endsWith('.css')) broadcastReload()
+					if (filename.endsWith('.js') || filename.endsWith('.css')) scheduleReload()
 				})
-				watchers.add(watcher)
+				attachWatcher(watcher)
 			} catch (err) {
 				console.error(`[dex-dev-reload] failed to watch dir ${dir}:`, err)
 			}
@@ -154,8 +237,8 @@ export function dexDevReloadRouter(opts?: {
 		for (const file of watchFiles) {
 			if (!existsSync(file)) continue
 			try {
-				const watcher = watch(file, () => broadcastReload())
-				watchers.add(watcher)
+				const watcher = watch(file, () => scheduleReload())
+				attachWatcher(watcher)
 			} catch (err) {
 				console.error(`[dex-dev-reload] failed to watch file ${file}:`, err)
 			}
@@ -166,6 +249,10 @@ export function dexDevReloadRouter(opts?: {
 		if (stopped) return
 		stopped = true
 		devWatcherStarted = false
+		if (debounceTimer !== null) {
+			clearTimeout(debounceTimer)
+			debounceTimer = null
+		}
 		for (const watcher of watchers) {
 			try {
 				watcher.close()
@@ -187,7 +274,7 @@ export function dexDevReloadRouter(opts?: {
 	return new Elysia()
 		.onStop(stopAll)
 		.get('/__dev/reload', async function* ({ request, set }) {
-			if (isProd) {
+			if (!isDevEnabled(opts?.enabled)) {
 				set.status = 404
 				return 'Not found'
 			}
@@ -271,20 +358,21 @@ function resolveSsgHtmlPath(
 		baseDirs.push(path.dirname(indexHtmlPath))
 
 		for (const baseDir of baseDirs) {
-			const resolvedBase = path.resolve(baseDir)
-			const candidate = path.resolve(resolvedBase, relPath, 'index.html')
-			if (!candidate.startsWith(resolvedBase + path.sep)) {
-				return { targetPath: indexHtmlPath, invalid: true }
+			const resolved = resolveSafeFile(baseDir, [relPath, 'index.html'])
+			if (resolved.status === 'ok') {
+				return { targetPath: resolved.path, invalid: false }
 			}
-			if (existsSync(candidate)) {
-				return { targetPath: candidate, invalid: false }
+			if (resolved.status === 'invalid' || resolved.status === 'symlink' || resolved.status === 'escape') {
+				return { targetPath: indexHtmlPath, invalid: true }
 			}
 		}
 	} else if (ssgDir) {
-		const resolvedSsg = path.resolve(ssgDir)
-		const rootSsg = path.resolve(resolvedSsg, 'index.html')
-		if (rootSsg.startsWith(resolvedSsg + path.sep) && existsSync(rootSsg)) {
-			return { targetPath: rootSsg, invalid: false }
+		const resolved = resolveSafeFile(ssgDir, ['index.html'])
+		if (resolved.status === 'ok') {
+			return { targetPath: resolved.path, invalid: false }
+		}
+		if (resolved.status === 'invalid' || resolved.status === 'symlink' || resolved.status === 'escape') {
+			return { targetPath: indexHtmlPath, invalid: true }
 		}
 	}
 
@@ -311,11 +399,98 @@ function inspectPathname(pathname: string): { hasTraversal: boolean; lastDecoded
 	return { hasTraversal, lastDecodedSeg }
 }
 
+function parseIpv6Hextets(raw: string): number[] | null {
+	const bare = raw.replace(/^\[|\]$/g, '').split('%')[0]!.toLowerCase()
+	if (!bare.includes(':')) return null
+	if (!/^[0-9a-f:.]+$/.test(bare)) return null
+	const halves = bare.split('::')
+	if (halves.length > 2) return null
+
+	const parseGroup = (part: string): number[] | null => {
+		if (!part) return []
+		const tokens = part.split(':')
+		const nums: number[] = []
+		for (let i = 0; i < tokens.length; i++) {
+			const tok = tokens[i]!
+			if (tok.includes('.')) {
+				if (i !== tokens.length - 1 || (halves.length === 2 && halves[1] !== part)) return null
+				const octets = tok.split('.')
+				if (octets.length !== 4) return null
+				const bytes = octets.map((o) => (/^\d{1,3}$/.test(o) ? Number(o) : -1))
+				if (bytes.some((b) => b < 0 || b > 255)) return null
+				nums.push((bytes[0]! << 8) | bytes[1]!, (bytes[2]! << 8) | bytes[3]!)
+			} else {
+				if (!/^[0-9a-f]{1,4}$/.test(tok)) return null
+				nums.push(parseInt(tok, 16))
+			}
+		}
+		return nums
+	}
+
+	const left = parseGroup(halves[0]!)
+	if (!left) return null
+	if (halves.length === 1) {
+		return left.length === 8 ? left : null
+	}
+	const right = parseGroup(halves[1]!)
+	if (!right) return null
+	const missing = 8 - left.length - right.length
+	if (missing < 1) return null
+	return [...left, ...Array<number>(missing).fill(0), ...right]
+}
+
+function isLocalHost(hostname: string): boolean {
+	if (hostname === 'localhost' || /^(\d+\.){3}\d+$/.test(hostname)) {
+		return true
+	}
+	const hextets = parseIpv6Hextets(hostname)
+	if (!hextets) return false
+	// ::1 loopback
+	if (
+		hextets[0] === 0 &&
+		hextets[1] === 0 &&
+		hextets[2] === 0 &&
+		hextets[3] === 0 &&
+		hextets[4] === 0 &&
+		hextets[5] === 0 &&
+		hextets[6] === 0 &&
+		hextets[7] === 1
+	) {
+		return true
+	}
+	// fe80::/10 link-local
+	if ((hextets[0]! & 0xffc0) === 0xfe80) {
+		return true
+	}
+	// fc00::/7 unique local (fc00::/8 and fd00::/8)
+	if ((hextets[0]! & 0xfe00) === 0xfc00) {
+		return true
+	}
+	return false
+}
+
+function stripConfiguredSubdomainLabels(hostname: string, configuredSubs: Set<string>): string {
+	let cur = hostname.toLowerCase()
+	while (true) {
+		const dotIdx = cur.indexOf('.')
+		if (dotIdx === -1) break
+		const label = cur.slice(0, dotIdx)
+		const rest = cur.slice(dotIdx + 1)
+		if (!rest.includes('.') && rest !== 'localhost') break
+		if (label === 'www' || configuredSubs.has(label)) {
+			cur = rest
+		} else {
+			break
+		}
+	}
+	return cur
+}
+
 function resolveRequestHost(
 	request: Request,
 	url: URL,
 	trustProxy?: boolean
-): { proto: string; hostHeader: string; hostname: string } {
+): { proto: string; hostHeader: string; hostname: string; port: string } {
 	const rawProto = trustProxy === true
 		? (request.headers.get('x-forwarded-proto') || url.protocol).split(',')[0]!.trim().replace(/:$/, '').toLowerCase()
 		: url.protocol.replace(/:$/, '').toLowerCase()
@@ -333,15 +508,19 @@ function resolveRequestHost(
 	let hostHeader = isValidHostHeader ? hostCandidate : url.host.toLowerCase()
 
 	let hostname = url.hostname.toLowerCase()
+	let port = url.port
 	if (isValidHostHeader) {
 		try {
-			hostname = new URL(`${proto}://${hostHeader}`).hostname.toLowerCase()
+			const parsed = new URL(`${proto}://${hostHeader}`)
+			hostname = parsed.hostname.toLowerCase()
+			port = parsed.port
 		} catch {
 			hostname = url.hostname.toLowerCase()
 			hostHeader = url.host.toLowerCase()
+			port = url.port
 		}
 	}
-	return { proto, hostHeader, hostname }
+	return { proto, hostHeader, hostname, port }
 }
 
 /**
@@ -375,16 +554,36 @@ export function dexSpaFallback(opts: {
 	}) => Promise<Response | null> | Response | null
 }) {
 	const subdomains: Record<string, string> = opts.subdomains ?? {}
+	const subdomainEntries = Object.entries(subdomains)
+		.map(([sub, prefix]) => [sub.toLowerCase(), prefix] as const)
+		.filter(([sub]) => sub.length > 0)
+	const configuredSubLabels = new Set(subdomainEntries.map(([sub]) => sub))
+	const hasSubdomains = subdomainEntries.length > 0
 	const fonts: DexFontsConfig | undefined = opts.fonts
-	const allowedHostsLower = opts.allowedHosts?.map((h) => h.toLowerCase())
+	const allowedHostsLower = opts.allowedHosts
+		?.map((h) => h.trim().toLowerCase())
+		.filter(Boolean)
+	const hasAllowedHosts = Boolean(allowedHostsLower && allowedHostsLower.length > 0)
+
+	if (
+		process.env.NODE_ENV === 'production' &&
+		(hasSubdomains || opts.trustProxy === true) &&
+		!hasAllowedHosts
+	) {
+		throw new Error(
+			'dexSpaFallback requires non-empty allowedHosts in production when subdomains or trustProxy is enabled'
+		)
+	}
 
 	const app = new Elysia()
 
 	if (opts.loadRouteData) {
 		app.get('/__dex/data', async ({ request, set }) => {
 			const url = new URL(request.url)
-			const { hostname } = resolveRequestHost(request, url, opts.trustProxy)
-			if (allowedHostsLower && allowedHostsLower.length > 0 && !allowedHostsLower.includes(hostname)) {
+			const allowProxyHeaders =
+				opts.trustProxy === true && (process.env.NODE_ENV !== 'production' || hasAllowedHosts)
+			const { hostname } = resolveRequestHost(request, url, allowProxyHeaders)
+			if (hasAllowedHosts && !allowedHostsLower!.includes(hostname)) {
 				set.status = 403
 				return 'Forbidden'
 			}
@@ -450,10 +649,6 @@ export function dexSpaFallback(opts: {
 			set.status = 400
 			return 'Bad Path'
 		}
-		if (/\.[a-zA-Z0-9]{1,10}$/.test(lastDecodedSeg)) {
-			set.status = 404
-			return 'Not Found'
-		}
 
 		const accept = request.headers.get('accept') ?? ''
 		if (accept && !accept.includes('text/html') && !accept.includes('*/*')) {
@@ -461,41 +656,47 @@ export function dexSpaFallback(opts: {
 			return 'Not Found'
 		}
 
-		const { proto, hostHeader, hostname } = resolveRequestHost(request, url, opts.trustProxy)
+		const isProd = process.env.NODE_ENV === 'production'
+		const allowProxyHeaders = opts.trustProxy === true && (!isProd || hasAllowedHosts)
+		const allowSubdomainRedirect = !isProd || hasAllowedHosts
+		const { proto, hostHeader, hostname, port } = resolveRequestHost(request, url, allowProxyHeaders)
 
-		if (allowedHostsLower && allowedHostsLower.length > 0 && !allowedHostsLower.includes(hostname)) {
+		if (hasAllowedHosts && !allowedHostsLower!.includes(hostname)) {
 			set.status = 403
 			return 'Forbidden'
 		}
 
-		const isLocal =
-			hostname === 'localhost' ||
-			hostname === '[::1]' ||
-			hostname === '::1' ||
-			/^(\d+\.){3}\d+$/.test(hostname) ||
-			hostname.includes(':')
+		const isLocal = isLocalHost(hostname)
 
 		let effectivePathname = url.pathname
 
-		if (!isLocal && hostname) {
-			for (const [sub, prefix] of Object.entries(subdomains)) {
+		if (!isLocal && hostname && hasSubdomains) {
+			const baseDomain = stripConfiguredSubdomainLabels(hostname, configuredSubLabels)
+
+			for (const [sub, prefix] of subdomainEntries) {
 				const normPrefix =
 					!prefix || prefix === '/'
 						? '/'
 						: prefix.endsWith('/')
 							? prefix.slice(0, -1)
 							: prefix
-				const isOnSub = hostname.startsWith(`${sub}.`)
+				const expectedSubDomain = `${sub}.${baseDomain}`
+				const isOnSub =
+					hostname === expectedSubDomain &&
+					hostname.endsWith(`.${baseDomain}`)
 
-				if (normPrefix !== '/') {
+				if (normPrefix !== '/' && allowSubdomainRedirect) {
 					const matchesPrefix = url.pathname === normPrefix || url.pathname.startsWith(normPrefix + '/')
 					if (matchesPrefix) {
 						const strippedPath = url.pathname === normPrefix ? '/' : (url.pathname.slice(normPrefix.length) || '/')
 						if (isOnSub) {
 							return Response.redirect(`${proto}://${hostHeader}${strippedPath}${url.search}`, 308)
 						} else if (!hostname.endsWith('.localhost')) {
-							const baseHost = hostHeader.replace(/^www\./i, '')
-							return Response.redirect(`${proto}://${sub}.${baseHost}${strippedPath}${url.search}`, 308)
+							const targetHostAllowed = !hasAllowedHosts || allowedHostsLower!.includes(expectedSubDomain)
+							if (targetHostAllowed) {
+								const targetHost = port ? `${expectedSubDomain}:${port}` : expectedSubDomain
+								return Response.redirect(`${proto}://${targetHost}${strippedPath}${url.search}`, 308)
+							}
 						}
 					}
 				}
@@ -510,7 +711,7 @@ export function dexSpaFallback(opts: {
 		}
 
 		const shouldInjectDevConsole =
-			opts.injectDevConsole === true && process.env.NODE_ENV !== 'production'
+			opts.injectDevConsole === true && process.env.NODE_ENV === 'development'
 
 		if (opts.renderRoute) {
 			try {
@@ -540,6 +741,11 @@ export function dexSpaFallback(opts: {
 				set.status = 500
 				return new Response('Internal Server Error', { status: 500 })
 			}
+		}
+
+		if (/\.[a-zA-Z0-9]{1,10}$/.test(lastDecodedSeg)) {
+			set.status = 404
+			return 'Not Found'
 		}
 
 		const { targetPath, invalid } = resolveSsgHtmlPath(effectivePathname, opts.indexHtmlPath, opts.ssgDir)
@@ -609,6 +815,50 @@ function formatStatus(status: number, useColor: boolean) {
 	return `${color}${status}${reset}`
 }
 
+function sanitizeLogText(value: string): string {
+	return value
+		.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+		.replace(/\x1b[@-Z\\-_a-z]/g, '')
+		.replace(/\x9b[0-?]*[ -/]*[@-~]/g, '')
+		.replace(/[\r\n\u2028\u2029]+/g, ' ')
+		.replace(/[\x00-\x1f\x7f-\x9f]/g, '')
+}
+
+const SENSITIVE_QUERY_KEY_RE =
+	/(?:^|[_.-])(token|secret|password|passwd|pwd|api_?key|apikey|auth|authorization|session|sid|jwt|bearer|credential|credentials|cookie|private_?key|signature|sig|csrf|xsrf|access_?token|refresh_?token|id_?token)(?:$|[_.-])/i
+
+function isSensitiveQueryKey(key: string): boolean {
+	return (
+		SENSITIVE_QUERY_KEY_RE.test(key) ||
+		/(?:token|secret|password|passwd|apiKey|api_key|privateKey|private_key)/i.test(key)
+	)
+}
+
+function formatSafeQuery(rawSearch: string): string {
+	if (!rawSearch || !rawSearch.startsWith('?')) return ''
+	const rawPairs = rawSearch.slice(1).split('&').filter(Boolean)
+	if (rawPairs.length === 0) return ''
+	const safePairs = rawPairs.map((pair) => {
+		const eqIdx = pair.indexOf('=')
+		if (eqIdx === -1) {
+			return sanitizeLogText(pair)
+		}
+		const rawKey = pair.slice(0, eqIdx)
+		let decodedKey = rawKey
+		try {
+			decodedKey = decodeURIComponent(rawKey)
+		} catch {
+			// keep rawKey
+		}
+		if (isSensitiveQueryKey(decodedKey)) {
+			return `${sanitizeLogText(rawKey)}=[REDACTED]`
+		}
+		return `${sanitizeLogText(rawKey)}=${sanitizeLogText(pair.slice(eqIdx + 1))}`
+	})
+	return `?${safePairs.join('&')}`
+}
+
 /**
  * Pretty request logger for Elysia apps.
  */
@@ -632,20 +882,22 @@ export function dexPrettyLogger(opts?: {
 				const start = starts.get(request)
 				const ms = start === undefined ? undefined : Math.max(0, performance.now() - start)
 				const status = typeof set.status === 'number' ? set.status : 200
-				let pathWithQuery = pathname
+				const safeMethod = sanitizeLogText(request.method)
+				const safePathname = sanitizeLogText(pathname)
+				let pathWithQuery = safePathname
 				if (includeQuery) {
 					const qIdx = request.url.indexOf('?')
 					if (qIdx !== -1) {
 						const hashIdx = request.url.indexOf('#', qIdx)
 						const search = hashIdx === -1 ? request.url.slice(qIdx) : request.url.slice(qIdx, hashIdx)
-						pathWithQuery = `${pathname}${search}`
+						pathWithQuery = `${safePathname}${formatSafeQuery(search)}`
 					}
 				}
 
 				const prefix = formatPrefix('info', useColor)
 				const statusText = formatStatus(status, useColor)
 				const msText = ms === undefined ? '' : ` ${ms.toFixed(1)}ms`
-				console.log(`${prefix} ${request.method} ${pathWithQuery} ${statusText}${msText}`)
+				console.log(`${prefix} ${safeMethod} ${pathWithQuery} ${statusText}${msText}`)
 			})
 			.onError(({ request, path: pathname, error, set }) => {
 				if (opts?.ignore?.(pathname)) return
@@ -653,7 +905,9 @@ export function dexPrettyLogger(opts?: {
 				const status = typeof set.status === 'number' ? set.status : 500
 				const prefix = formatPrefix('error', useColor)
 				const statusText = formatStatus(status, useColor)
-				console.error(`${prefix} ${request.method} ${pathname} ${statusText}`)
+				const safeMethod = sanitizeLogText(request.method)
+				const safePathname = sanitizeLogText(pathname)
+				console.error(`${prefix} ${safeMethod} ${safePathname} ${statusText}`)
 				console.error(error)
 			})
 }

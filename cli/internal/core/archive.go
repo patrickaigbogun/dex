@@ -75,27 +75,38 @@ func stripFirstComponent(name string) (string, error) {
 	return strings.Join(parts[1:], "/"), nil
 }
 
-// assertNoSymlinkComponents walks each path segment from destDir to targetPath using os.Lstat,
-// returning an error if destDir or any existing directory or leaf component is a symlink.
-func assertNoSymlinkComponents(destDir, targetPath string) error {
-	cleanDest := filepath.Clean(destDir)
-	cleanTarget := filepath.Clean(targetPath)
-
-	rel, err := filepath.Rel(cleanDest, cleanTarget)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("unsafe path in template: %s", targetPath)
+// AssertNoSymlinkPath walks each path segment from rootDir to targetPath using os.Lstat,
+// returning an error if rootDir or any existing directory or leaf component is a symlink,
+// or if targetPath escapes rootDir.
+func AssertNoSymlinkPath(rootDir, targetPath string) error {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return err
 	}
 
-	if info, err := os.Lstat(cleanDest); err == nil {
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("unsafe path %s outside root %s", targetPath, rootDir)
+	}
+
+	if info, err := os.Lstat(absRoot); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to extract into symlinked directory: %s", cleanDest)
+			return fmt.Errorf("refusing to traverse symlinked directory: %s", absRoot)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 
+	if rel == "." {
+		return nil
+	}
+
 	parts := strings.Split(rel, string(filepath.Separator))
-	cur := cleanDest
+	cur := absRoot
 	for i, part := range parts {
 		if part == "" || part == "." {
 			continue
@@ -112,7 +123,7 @@ func assertNoSymlinkComponents(destDir, targetPath string) error {
 			if i == len(parts)-1 {
 				return fmt.Errorf("refusing to overwrite symlink: %s", cur)
 			}
-			return fmt.Errorf("refusing to extract through symlinked directory: %s", cur)
+			return fmt.Errorf("refusing to traverse symlinked directory: %s", cur)
 		}
 	}
 	return nil
@@ -169,7 +180,7 @@ func ExtractTemplate(tgzPath, destDir string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := assertNoSymlinkComponents(destDir, outPath); err != nil {
+			if err := AssertNoSymlinkPath(destDir, outPath); err != nil {
 				return err
 			}
 			if err := os.MkdirAll(outPath, 0o755); err != nil {
@@ -182,7 +193,7 @@ func ExtractTemplate(tgzPath, destDir string) error {
 			if totalBytes+hdr.Size > maxTotalBytes {
 				return fmt.Errorf("archive exceeds max total extracted size (%d bytes)", maxTotalBytes)
 			}
-			if err := assertNoSymlinkComponents(destDir, outPath); err != nil {
+			if err := AssertNoSymlinkPath(destDir, outPath); err != nil {
 				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {

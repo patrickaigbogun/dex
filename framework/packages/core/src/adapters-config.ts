@@ -1,5 +1,4 @@
 import path from 'node:path'
-import { types } from 'node:util'
 import { loadConfigFile } from '@dex/shared'
 
 export type DexAdapterEntry<T = Record<string, unknown>> = boolean | T
@@ -76,7 +75,9 @@ export async function loadAdaptersConfig(rootDir = process.cwd()): Promise<DexAd
 
 	let loaded: Awaited<ReturnType<typeof loadConfigFile<unknown>>>
 	try {
-		loaded = await loadConfigFile<unknown>(resolvedRoot, ADAPTERS_CONFIG_CANDIDATES)
+		loaded = await loadConfigFile<unknown>(resolvedRoot, ADAPTERS_CONFIG_CANDIDATES, {
+			exportKeys: ['default', 'adaptersConfig'],
+		})
 	} catch (err) {
 		const cause = err instanceof Error ? err.message : String(err)
 		throw new Error(`Failed to load Dex adapters configuration: ${cause}`, { cause: err })
@@ -86,15 +87,7 @@ export async function loadAdaptersConfig(rootDir = process.cwd()): Promise<DexAd
 		return {}
 	}
 
-	let raw: unknown = loaded.config
-	if (types.isModuleNamespaceObject(raw)) {
-		const mod = raw as Record<string, unknown>
-		if ('default' in mod) {
-			raw = mod.default
-		} else if ('adaptersConfig' in mod) {
-			raw = mod.adaptersConfig
-		}
-	}
+	const raw: unknown = loaded.config
 
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
 		throw new Error(

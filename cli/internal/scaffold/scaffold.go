@@ -46,11 +46,36 @@ func templatePathFromEnvOrFlag(args core.ParsedArgs) (string, error) {
 	return filepath.Abs(p)
 }
 
-func templateURLFromEnvOrFlag(args core.ParsedArgs) string {
-	if u := args.GetFlag("template-url", "templateUrl"); u != "" {
-		return u
+func templateURLFromEnvOrFlag(args core.ParsedArgs) (string, error) {
+	for _, k := range []string{"template-url", "templateUrl"} {
+		if val, ok := args.Flags[k]; ok {
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				return "", fmt.Errorf("--%s requires a non-empty URL value", k)
+			}
+			return trimmed, nil
+		}
+		if args.BoolFlags[k] {
+			return "", fmt.Errorf("--%s requires a non-empty URL value", k)
+		}
 	}
-	return os.Getenv("DEX_TEMPLATE_URL")
+	return strings.TrimSpace(os.Getenv("DEX_TEMPLATE_URL")), nil
+}
+
+func templateSHA256FromEnvOrFlag(args core.ParsedArgs) (string, error) {
+	for _, k := range []string{"template-sha256", "templateSha256"} {
+		if val, ok := args.Flags[k]; ok {
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				return "", fmt.Errorf("--%s requires a non-empty SHA-256 digest", k)
+			}
+			return trimmed, nil
+		}
+		if args.BoolFlags[k] {
+			return "", fmt.Errorf("--%s requires a non-empty SHA-256 digest", k)
+		}
+	}
+	return strings.TrimSpace(os.Getenv("DEX_TEMPLATE_SHA256")), nil
 }
 
 func setPackageName(destDir string) error {
@@ -250,24 +275,64 @@ func formatGitHubTimeoutErr(err error, assetName string) error {
 }
 
 func verifyAssetSHA256(repo, tag, asset, filePath, cache string, sums map[string]string, sumsErr error) error {
-	if sumsErr != nil && cache == "miss" {
-		return fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+	actual, err := core.ComputeFileSHA256(filePath)
+	if err != nil {
+		if cache == "miss" {
+			core.RemoveCachedAsset(filePath)
+		}
+		return fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
 	}
-	if sums != nil {
+
+	sidecarDigest, sidecarErr := core.ReadCacheSHA256(filePath)
+	if sidecarErr == nil && actual != sidecarDigest {
+		core.RemoveCachedAsset(filePath)
+		return fmt.Errorf("checksum verification failed for cached %s (expected %s, got %s)", asset, sidecarDigest, actual)
+	}
+
+	if cache == "miss" {
+		if sumsErr != nil {
+			core.RemoveCachedAsset(filePath)
+			return fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+		}
 		expected, ok := sums[asset]
 		if !ok {
+			core.RemoveCachedAsset(filePath)
 			return fmt.Errorf("asset %s not found in release SHA256SUMS", asset)
 		}
-		actual, err := core.ComputeFileSHA256(filePath)
-		if err != nil {
-			return fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
-		}
 		if actual != expected {
-			_ = os.Remove(filePath)
+			core.RemoveCachedAsset(filePath)
 			return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
 		}
+		if sidecarErr != nil {
+			_ = core.WriteCacheSHA256(filePath, actual)
+		}
+		return nil
 	}
-	return nil
+
+	if sumsErr == nil && sums != nil {
+		expected, ok := sums[asset]
+		if !ok {
+			core.RemoveCachedAsset(filePath)
+			return fmt.Errorf("asset %s not found in release SHA256SUMS", asset)
+		}
+		if actual != expected {
+			core.RemoveCachedAsset(filePath)
+			return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
+		}
+		if sidecarErr != nil {
+			_ = core.WriteCacheSHA256(filePath, actual)
+		}
+		return nil
+	}
+
+	if sidecarErr == nil {
+		return nil
+	}
+
+	if sumsErr != nil {
+		return fmt.Errorf("failed to verify cached %s (missing local .sha256 sidecar and failed to fetch SHA256SUMS for %s@%s): %w", asset, repo, tag, sumsErr)
+	}
+	return fmt.Errorf("failed to verify cached %s: missing verified SHA-256 digest", asset)
 }
 
 // CmdScaffold scaffolds a new Dex project into dirArg.
@@ -312,7 +377,14 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 	if err != nil {
 		return err
 	}
-	templateURL := templateURLFromEnvOrFlag(args)
+	templateURL, err := templateURLFromEnvOrFlag(args)
+	if err != nil {
+		return err
+	}
+	templateSHA256, err := templateSHA256FromEnvOrFlag(args)
+	if err != nil {
+		return err
+	}
 	noCache := args.HasFlag("no-cache", "fresh")
 
 	tmpl, err := core.Step(fmt.Sprintf("Resolve template (%s)", assetName), func() (resolvedTemplate, error) {
@@ -325,7 +397,7 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		}
 
 		if templateURL != "" {
-			p, cache, err := core.GetTemplateTgzPathFromURL(templateURL, noCache)
+			p, cache, err := core.GetTemplateTgzPathFromURLWithSHA256(templateURL, templateSHA256, noCache)
 			if err != nil {
 				return resolvedTemplate{}, err
 			}
@@ -347,15 +419,14 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 			channel = "prerelease"
 		}
 		if tag == "latest" || tag == "prerelease" {
-			if prerelease {
-				resolvedTag, err := resolveReleaseTag(repo, true)
-				if err != nil {
-					return resolvedTemplate{}, formatGitHubTimeoutErr(err, assetName)
-				}
-				tag = resolvedTag
-			} else if resolvedTag, err := resolveReleaseTag(repo, false); err == nil && resolvedTag != "" {
-				tag = resolvedTag
+			resolvedTag, err := resolveReleaseTag(repo, prerelease)
+			if err != nil {
+				return resolvedTemplate{}, formatGitHubTimeoutErr(err, assetName)
 			}
+			if resolvedTag == "" {
+				return resolvedTemplate{}, fmt.Errorf("could not determine latest release tag for %s", repo)
+			}
+			tag = resolvedTag
 		}
 
 		p, cache, err := core.GetTemplateTgzPath(repo, tag, assetName, noCache)
@@ -366,7 +437,7 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		sums, sumsErr := fetchReleaseSHA256Sums(repo, tag)
 		if err := verifyAssetSHA256(repo, tag, assetName, p, cache, sums, sumsErr); err != nil {
 			if cache == "miss" {
-				_ = os.Remove(p)
+				core.RemoveCachedAsset(p)
 			}
 			return resolvedTemplate{}, err
 		}
@@ -404,18 +475,22 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		}
 
 		pkgTag := core.PackageTagFromEnvOrFlag(args)
-		if pkgTag == "" {
-			if tmpl.source == "github" && tmpl.tag != "" {
-				pkgTag = tmpl.tag
-			} else if prerelease {
-				resolvedTag, err := resolveReleaseTag(pkgRepo, true)
-				if err != nil {
-					return err
-				}
-				pkgTag = resolvedTag
-			} else {
-				pkgTag = "latest"
+		if pkgTag == "" && tmpl.source == "github" && tmpl.tag != "" {
+			pkgTag = tmpl.tag
+		}
+		if pkgTag == "prerelease" {
+			prerelease = true
+			channel = "prerelease"
+		}
+		if pkgTag == "" || pkgTag == "latest" || pkgTag == "prerelease" {
+			resolvedTag, err := resolveReleaseTag(pkgRepo, prerelease)
+			if err != nil {
+				return formatGitHubTimeoutErr(err, "dex-package-*.tgz")
 			}
+			if resolvedTag == "" {
+				return fmt.Errorf("could not determine latest release tag for %s", pkgRepo)
+			}
+			pkgTag = resolvedTag
 		}
 
 		versions, err := downloadAndExtractPackages(destDir, pkgRepo, pkgTag, core.DefaultPackages, noCache)
@@ -431,10 +506,12 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		}
 
 		templateVersion := "unknown"
+		releaseTag := pkgTag
 		if tmpl.source == "github" && tmpl.tag != "" {
 			templateVersion = tmpl.tag
+			releaseTag = tmpl.tag
 		}
-		return core.WriteDexMetadataWithChannel(destDir, templateVersion, templateVersion, channel)
+		return core.WriteDexMetadataWithChannel(destDir, templateVersion, releaseTag, channel)
 	}); err != nil {
 		return err
 	}
@@ -472,57 +549,8 @@ func normalizeVersionTag(tag string) string {
 	return tag
 }
 
-func rejectSymlinksUnderRoot(rootDir, targetPath string) error {
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return err
-	}
-	absTarget, err := filepath.Abs(targetPath)
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(absRoot, absTarget)
-	if err != nil {
-		return err
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("path %s escapes root %s", targetPath, rootDir)
-	}
-
-	cur := absRoot
-	if info, err := os.Lstat(cur); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to follow symlink: %s", cur)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	if rel == "." {
-		return nil
-	}
-
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				break
-			}
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to follow symlink: %s", cur)
-		}
-	}
-	return nil
-}
-
 func copyFile(dstRoot, src, dst string) error {
-	if err := rejectSymlinksUnderRoot(dstRoot, dst); err != nil {
+	if err := core.AssertNoSymlinkPath(dstRoot, dst); err != nil {
 		return err
 	}
 	info, err := os.Stat(src)
@@ -711,7 +739,7 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 	for _, ent := range entries {
 		if err := verifyAssetSHA256(repo, tag, ent.asset, ent.cachePath, ent.cache, sums, sumsErr); err != nil {
 			if ent.cache == "miss" {
-				_ = os.Remove(ent.cachePath)
+				core.RemoveCachedAsset(ent.cachePath)
 			}
 			return nil, err
 		}
@@ -721,17 +749,30 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 		if err != nil {
 			return nil, err
 		}
-		tmpExtract := filepath.Join(packagesDir, fmt.Sprintf(".tmp-%s-%d", ent.name, os.Getpid()))
-		_ = os.RemoveAll(tmpExtract)
+		if err := core.AssertNoSymlinkPath(packagesDir, outDir); err != nil {
+			return nil, err
+		}
+		tmpExtract, err := os.MkdirTemp(packagesDir, fmt.Sprintf(".tmp-%s-*", ent.name))
+		if err != nil {
+			return nil, err
+		}
 		if err := core.ExtractTemplate(ent.cachePath, tmpExtract); err != nil {
 			_ = os.RemoveAll(tmpExtract)
 			return nil, err
 		}
-		backupDir := outDir + ".bak"
+
+		var backupParent string
+		var backupDir string
 		hasBackup := false
 		if _, statErr := os.Lstat(outDir); statErr == nil {
-			_ = os.RemoveAll(backupDir)
+			backupParent, err = os.MkdirTemp(packagesDir, fmt.Sprintf(".bak-%s-*", ent.name))
+			if err != nil {
+				_ = os.RemoveAll(tmpExtract)
+				return nil, err
+			}
+			backupDir = filepath.Join(backupParent, ent.name)
 			if err := osRename(outDir, backupDir); err != nil {
+				_ = os.RemoveAll(backupParent)
 				_ = os.RemoveAll(tmpExtract)
 				return nil, err
 			}
@@ -744,11 +785,12 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 			_ = os.RemoveAll(tmpExtract)
 			if hasBackup {
 				_ = osRename(backupDir, outDir)
+				_ = os.RemoveAll(backupParent)
 			}
 			return nil, err
 		}
 		if hasBackup {
-			_ = os.RemoveAll(backupDir)
+			_ = os.RemoveAll(backupParent)
 		}
 
 		pkgJSONPath := filepath.Join(outDir, "package.json")
@@ -784,7 +826,7 @@ func runBunInstall(root string) error {
 
 func writeFileIfMissing(rootDir, path, content string) error {
 	if rootDir != "" {
-		if err := rejectSymlinksUnderRoot(rootDir, path); err != nil {
+		if err := core.AssertNoSymlinkPath(rootDir, path); err != nil {
 			return err
 		}
 	}
@@ -1086,8 +1128,11 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 	var currentTag string
 	if meta != nil {
 		currentTag = meta.Version
-		if currentTag == "" {
+		if currentTag == "" || currentTag == "unknown" {
 			currentTag = meta.ReleaseTag
+		}
+		if currentTag != "" {
+			currentTag = normalizeVersionTag(currentTag)
 		}
 	}
 
@@ -1224,6 +1269,9 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 	if currentTag == "" {
 		currentTag = metadata.ReleaseTag
 	}
+	if currentTag != "" {
+		currentTag = normalizeVersionTag(currentTag)
+	}
 
 	prerelease := args.HasFlag("prerelease")
 	if !prerelease && metadata != nil && metadata.Channel == "prerelease" {
@@ -1313,7 +1361,7 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 		sums, sumsErr := fetchReleaseSHA256Sums(repo, targetTag)
 		if err := verifyAssetSHA256(repo, targetTag, templateAsset, tgzPath, cache, sums, sumsErr); err != nil {
 			if cache == "miss" {
-				_ = os.Remove(tgzPath)
+				core.RemoveCachedAsset(tgzPath)
 			}
 			return err
 		}
@@ -1363,8 +1411,16 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 				if err != nil {
 					return err
 				}
-				if fileExists(dDst) {
+				if err := core.AssertNoSymlinkPath(found.Root, dDst); err != nil {
+					return err
+				}
+				if info, statErr := os.Lstat(dDst); statErr == nil {
+					if info.Mode()&os.ModeSymlink != 0 {
+						return fmt.Errorf("refusing to remove symlink: %s", dDst)
+					}
 					existingDeleted = append(existingDeleted, dFile)
+				} else if !errors.Is(statErr, os.ErrNotExist) {
+					return statErr
 				}
 			}
 			if len(existingDeleted) > 0 {
@@ -1384,6 +1440,19 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 						dDst, err := core.SafeJoin(found.Root, dFile)
 						if err != nil {
 							return err
+						}
+						if err := core.AssertNoSymlinkPath(found.Root, dDst); err != nil {
+							return err
+						}
+						info, statErr := os.Lstat(dDst)
+						if statErr != nil {
+							if errors.Is(statErr, os.ErrNotExist) {
+								continue
+							}
+							return statErr
+						}
+						if info.Mode()&os.ModeSymlink != 0 {
+							return fmt.Errorf("refusing to remove symlink: %s", dDst)
 						}
 						if err := os.Remove(dDst); err != nil {
 							return err
@@ -1425,6 +1494,12 @@ func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
 		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
 	}); err != nil {
 		return err
+	}
+
+	if !args.HasFlag("no-install") {
+		if err := runBunInstall(found.Root); err != nil {
+			return err
+		}
 	}
 
 	fmt.Printf("\nSynced %d files from %s@%s ✓\n", len(filesToSync), repo, targetTag)
@@ -1482,7 +1557,7 @@ func CmdTemplate(positional []string, args core.ParsedArgs) error {
 				}
 				var files []cachedFile
 				_ = filepath.WalkDir(templatesDir, func(p string, d os.DirEntry, err error) error {
-					if err != nil || d.IsDir() {
+					if err != nil || d.IsDir() || strings.HasSuffix(d.Name(), ".sha256") {
 						return nil
 					}
 					rel, relErr := filepath.Rel(templatesDir, p)
@@ -1515,6 +1590,10 @@ func CmdTemplate(positional []string, args core.ParsedArgs) error {
 			}
 			all := args.HasFlag("all")
 
+			if !all && tagArg == "" {
+				return errors.New("usage: dex template cache clean [--all | <tag>]")
+			}
+
 			if all {
 				if fileExists(templatesDir) {
 					if err := os.RemoveAll(templatesDir); err != nil {
@@ -1527,46 +1606,36 @@ func CmdTemplate(positional []string, args core.ParsedArgs) error {
 				return nil
 			}
 
-			if tagArg != "" {
-				if err := core.ValidateTag(tagArg); err != nil {
-					return err
-				}
-				removedCount := 0
-				if fileExists(templatesDir) {
-					repos, err := os.ReadDir(templatesDir)
-					if err != nil {
-						return err
-					}
-					for _, repoEnt := range repos {
-						if !repoEnt.IsDir() {
-							continue
-						}
-						tagDir := filepath.Join(templatesDir, repoEnt.Name(), tagArg)
-						if fileExists(tagDir) {
-							if err := os.RemoveAll(tagDir); err != nil {
-								return err
-							}
-							removedCount++
-							fmt.Printf("Removed cached template %s@%s ✓\n", repoEnt.Name(), tagArg)
-						}
-					}
-				}
-				if removedCount == 0 {
-					fmt.Printf("No cached template found for tag %s\n", tagArg)
-				}
-				return nil
+			if err := core.ValidateTag(tagArg); err != nil {
+				return err
 			}
-
+			removedCount := 0
 			if fileExists(templatesDir) {
-				if err := os.RemoveAll(templatesDir); err != nil {
+				repos, err := os.ReadDir(templatesDir)
+				if err != nil {
 					return err
 				}
-				fmt.Printf("Removed cached templates from %s ✓\n", templatesDir)
-			} else {
-				fmt.Println("No cache found.")
+				for _, repoEnt := range repos {
+					if !repoEnt.IsDir() {
+						continue
+					}
+					tagDir := filepath.Join(templatesDir, repoEnt.Name(), tagArg)
+					if fileExists(tagDir) {
+						if err := os.RemoveAll(tagDir); err != nil {
+							return err
+						}
+						removedCount++
+						fmt.Printf("Removed cached template %s@%s ✓\n", repoEnt.Name(), tagArg)
+					}
+				}
+			}
+			if removedCount == 0 {
+				fmt.Printf("No cached template found for tag %s\n", tagArg)
 			}
 			return nil
 		}
+
+		return fmt.Errorf("unknown template cache action: %s (expected list or clean)", action)
 	}
 
 	if sub == "diff" {

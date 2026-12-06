@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { timingSafeEqual } from 'node:crypto'
 import { Elysia } from 'elysia'
 
@@ -6,20 +7,43 @@ export interface DexCsrfOptions {
 	cookieName?: string
 	headerName?: string
 	ignorePaths?: string[]
+	trustProxy?: boolean
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
-const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-function matchesIgnorePath(pathname: string, ignorePaths: string[]): boolean {
+function normalizeCsrfPathname(rawPathname: string): string | null {
+	if (rawPathname.includes('\0') || rawPathname.includes('\\')) {
+		return null
+	}
+	let decoded = rawPathname
+	try {
+		decoded = decodeURIComponent(rawPathname)
+	} catch {
+		return null
+	}
+	if (decoded.includes('\0') || decoded.includes('\\')) {
+		return null
+	}
+	const collapsed = decoded.replace(/\/+/g, '/')
+	const normalized = path.posix.normalize(collapsed.startsWith('/') ? collapsed : `/${collapsed}`)
+	return normalized.replace(/\/+/g, '/')
+}
+
+function matchesIgnorePath(rawPathname: string, ignorePaths: string[]): boolean {
+	const pathname = normalizeCsrfPathname(rawPathname)
+	if (pathname === null) {
+		return false
+	}
 	if (
-		process.env.NODE_ENV !== 'production' &&
+		process.env.NODE_ENV === 'development' &&
 		(pathname === '/__dev' || pathname.startsWith('/__dev/'))
 	) {
 		return true
 	}
-	for (const pattern of ignorePaths) {
-		if (!pattern) continue
+	for (const rawPattern of ignorePaths) {
+		if (!rawPattern) continue
+		const pattern = rawPattern.replace(/\/+/g, '/')
 		if (pattern.endsWith('/')) {
 			if (pathname.startsWith(pattern)) return true
 		} else if (pathname === pattern || pathname.startsWith(`${pattern}/`)) {
@@ -36,8 +60,9 @@ function tokensEqual(a: string, b: string): boolean {
 	return timingSafeEqual(bufA, bufB)
 }
 
-function isHttpsRequest(request: Request): boolean {
+function isHttpsRequest(request: Request, trustProxy?: boolean): boolean {
 	if (request.url.startsWith('https://')) return true
+	if (trustProxy !== true) return false
 	const forwardedProto = (request.headers.get('x-forwarded-proto') ?? '')
 		.split(',')[0]!
 		.trim()
@@ -75,11 +100,19 @@ function verifyCsrfToken(token: string | null | undefined, secret: string | unde
  */
 export function dexCsrf(opts?: DexCsrfOptions) {
 	const secret = opts?.secret
+	if (process.env.NODE_ENV === 'production' && (!secret || !secret.trim())) {
+		throw new Error('dexCsrf requires a non-empty secret in production')
+	}
 	const cookieName = opts?.cookieName ?? 'dex_csrf'
 	const headerName = (opts?.headerName ?? 'x-csrf-token').toLowerCase()
 	const ignorePaths = opts?.ignorePaths ?? []
+	const trustProxy = opts?.trustProxy === true
 
 	return new Elysia({ name: 'dex-csrf' }).onRequest(({ request, set }) => {
+		if (process.env.NODE_ENV === 'production' && (!secret || !secret.trim())) {
+			throw new Error('dexCsrf requires a non-empty secret in production')
+		}
+
 		const method = request.method.toUpperCase()
 		const cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '')
 		const cookieToken = cookies.get(cookieName)
@@ -87,7 +120,7 @@ export function dexCsrf(opts?: DexCsrfOptions) {
 		if (SAFE_METHODS.has(method)) {
 			if (!cookieToken || !verifyCsrfToken(cookieToken, secret)) {
 				const token = secret !== undefined ? Bun.CSRF.generate(secret) : Bun.CSRF.generate()
-				const secureAttr = isHttpsRequest(request) ? '; Secure' : ''
+				const secureAttr = isHttpsRequest(request, trustProxy) ? '; Secure' : ''
 				appendSetCookie(
 					set.headers as Record<string, string | number | undefined> & {
 						'set-cookie'?: string | string[]
@@ -95,10 +128,6 @@ export function dexCsrf(opts?: DexCsrfOptions) {
 					`${cookieName}=${token}; Path=/; SameSite=Lax${secureAttr}`
 				)
 			}
-			return
-		}
-
-		if (!MUTATING_METHODS.has(method)) {
 			return
 		}
 

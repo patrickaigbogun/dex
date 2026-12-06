@@ -1,38 +1,43 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
 import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
-	createLogger,
 	dexAssetsRoute,
 	dexDevReloadRouter,
-	dexLoggerPlugin,
 	dexPrettyLogger,
 	dexSpaFallback,
-	installConsoleCapture,
-	installFetchLogging,
 	listenOnAvailablePort,
 	registerGracefulShutdown,
-	setDefaultLogger,
 } from '@dex/server'
-import { loadProjectConfig, type DexCoreConfig, type DexServerConfig } from './config'
+import { loadProjectConfig, type DexCoreConfig } from './config'
 import { runPluginHook } from './plugins'
+import {
+	API_ENTRY_CANDIDATES,
+	loggerCleanups,
+	mountApiRoutes,
+	mountServerLogger,
+	resolveApiEntry,
+} from './server-shared'
 
-const API_ENTRY_CANDIDATES = [
-	'routes/api/index.ts',
-	'routes/api/index.js',
-	'routes/api.ts',
-	'routes/api.js',
-] as const
-
-function resolveApiEntry(rootDir: string): string | null {
-	for (const rel of API_ENTRY_CANDIDATES) {
-		const abs = path.join(rootDir, rel)
-		if (existsSync(abs)) return abs
+function collectFilesInDir(dir: string): string[] {
+	if (!existsSync(dir)) return []
+	const out: string[] = []
+	try {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const abs = path.join(dir, entry.name)
+			if (entry.isDirectory()) {
+				out.push(...collectFilesInDir(abs))
+			} else if (entry.isFile()) {
+				out.push(abs)
+			}
+		}
+	} catch {
+		// ignore unreadable directories during error recovery
 	}
-	return null
+	return out
 }
 
 function escapeHtml(val: string): string {
@@ -102,14 +107,30 @@ const ERROR_WATCH_FILE_CANDIDATES = [
 	'config/dex.config.cjs',
 	'.dex/generated/routes.ts',
 	'.dex/generated/layouts.ts',
+	...API_ENTRY_CANDIDATES,
+	'web/layouts/global.tsx',
+	'web/layouts/global.ts',
 ] as const
 
 function buildDevErrorApp(err: unknown, rootDir: string) {
 	const info = formatDevError(err)
 	console.error(info.logText)
 
-	const watchDirs = [path.join(rootDir, 'config', 'core'), path.join(rootDir, '.dex', 'generated')]
-	const watchFiles = ERROR_WATCH_FILE_CANDIDATES.map((rel) => path.join(rootDir, rel)).filter((abs) => existsSync(abs))
+	const apiDir = path.join(rootDir, 'routes', 'api')
+	const layoutsDir = path.join(rootDir, 'web', 'layouts')
+	const watchDirs = [
+		path.join(rootDir, 'config', 'core'),
+		path.join(rootDir, '.dex', 'generated'),
+		apiDir,
+		layoutsDir,
+	]
+	const watchFiles = Array.from(
+		new Set([
+			...ERROR_WATCH_FILE_CANDIDATES.map((rel) => path.join(rootDir, rel)).filter((abs) => existsSync(abs)),
+			...collectFilesInDir(apiDir),
+			...collectFilesInDir(layoutsDir),
+		])
+	)
 
 	const html = `<!doctype html>
 <html lang="en">
@@ -173,67 +194,7 @@ function buildDevErrorApp(err: unknown, rootDir: string) {
 }
 
 const DEV_LOGGER_IGNORE = (p: string) => p === '/__dev/reload' || p === '/__dev/console'
-const loggerCleanups = new WeakMap<object, () => void>()
-
-function mountServerLogger(
-	app: any,
-	resolvedRoot: string,
-	logging: DexServerConfig['logging']
-): { app: any; cleanup: () => void } {
-	if (!logging) {
-		setDefaultLogger(null)
-		return {
-			app: app.use(dexPrettyLogger({ ignore: DEV_LOGGER_IGNORE })),
-			cleanup: () => {},
-		}
-	}
-	const opts = typeof logging === 'object' ? logging : {}
-	const logDir = opts.dir ? path.resolve(resolvedRoot, opts.dir) : path.join(resolvedRoot, 'logs')
-	const serverLogger = createLogger({
-		level: opts.level,
-		format: opts.format,
-		file: opts.file ?? true,
-		dir: logDir,
-		maxSizeBytes: opts.maxSizeBytes,
-		maxFiles: opts.maxFiles,
-	})
-	const cleanups: Array<() => void> = []
-	let cleaned = false
-	const cleanup = () => {
-		if (cleaned) return
-		cleaned = true
-		for (let i = cleanups.length - 1; i >= 0; i--) {
-			try {
-				cleanups[i]!()
-			} catch {
-				// ignore cleanup errors
-			}
-		}
-		setDefaultLogger(null)
-		try {
-			serverLogger.close()
-		} catch {
-			// ignore close errors
-		}
-	}
-
-	try {
-		setDefaultLogger(serverLogger)
-		if (opts.captureConsole) {
-			cleanups.push(installConsoleCapture(serverLogger))
-		}
-		if (opts.logFetch) {
-			cleanups.push(installFetchLogging(serverLogger))
-		}
-		const mountedApp = app
-			.use(dexLoggerPlugin({ logger: serverLogger, ignore: DEV_LOGGER_IGNORE }))
-			.onStop(cleanup)
-		return { app: mountedApp, cleanup }
-	} catch (err) {
-		cleanup()
-		throw err
-	}
-}
+let apiImportSeq = 0
 
 /**
  * Compose the Elysia dev server for a Dex project with opt-in API and frontend mounting.
@@ -251,25 +212,31 @@ export async function createDevServer(
 		}
 		const config = opts?.preloadedConfig ?? (await loadProjectConfig(resolvedRoot))
 
-		const mounted = mountServerLogger(new Elysia(), resolvedRoot, config.server?.logging)
+		const mounted = mountServerLogger(new Elysia(), resolvedRoot, config.server?.logging, {
+			ignore: DEV_LOGGER_IGNORE,
+		})
 		let app: any = mounted.app
 		cleanupServerLogger = mounted.cleanup
 
-		const dexDevConsoleRouter = (dexServer as Record<string, any>).dexDevConsoleRouter
-		if (typeof dexDevConsoleRouter === 'function') {
-			app = app.use(dexDevConsoleRouter())
+		const serverExtras = dexServer as Record<string, any>
+		if (typeof serverExtras.dexDevConsoleRouter === 'function') {
+			app = app.use(serverExtras.dexDevConsoleRouter())
+		}
+
+		if (config.server?.csrf && typeof serverExtras.dexCsrf === 'function') {
+			app = app.use(
+				serverExtras.dexCsrf({
+					trustProxy: config.server?.trustProxy,
+					...(typeof config.server.csrf === 'object' ? config.server.csrf : {}),
+				})
+			)
 		}
 
 		const apiEntry = resolveApiEntry(resolvedRoot)
 		if (apiEntry) {
-			const apiMod: any = await import(pathToFileURL(apiEntry).href)
-			const apiRoutes = apiMod?.apiRoutes ?? apiMod?.api ?? apiMod?.default
-			const apiPrefix = config.apiPrefix ?? config.api?.prefix ?? '/api'
-			if (typeof apiRoutes === 'function') {
-				app = app.group(apiPrefix, (api: any) => api.use(apiRoutes()))
-			} else if (apiRoutes) {
-				app = app.group(apiPrefix, (api: any) => api.use(apiRoutes))
-			}
+			const mtimeMs = statSync(apiEntry).mtimeMs
+			const apiMod: any = await import(`${pathToFileURL(apiEntry).href}?t=${mtimeMs}-${++apiImportSeq}`)
+			app = mountApiRoutes(app, apiMod, config.apiPrefix ?? config.api?.prefix)
 		}
 
 		const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'

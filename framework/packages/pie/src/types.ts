@@ -9,6 +9,8 @@ export type PieRetryOptions = {
 	jitter?: number
 	methods?: string[]
 	retryOnStatuses?: number[]
+	retryOnTimeout?: boolean
+	bypassMethodAllowlist?: boolean
 	retryOn?: (ctx: { attempt: number; method?: string; response: Response | null; error: unknown | null }) => boolean
 }
 
@@ -18,6 +20,10 @@ export type PieRetryOptions = {
 export type PieOptions = {
 	baseUrl?: string
 	prefix?: string
+	/** Allow per-request `baseUrl` overrides to target a different origin than the client `baseUrl` */
+	allowCrossOriginBaseUrl?: boolean
+	/** Explicit list of allowed origins for cross-origin per-request `baseUrl` overrides */
+	allowedOrigins?: string[]
 	headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
 	fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 	retry?: PieRetryOptions
@@ -58,29 +64,25 @@ export type PieMethod<TData = any, TError = any, TBody = any, TQuery = any> = (
 	options?: PieRequestOptions<TBody, TQuery>
 ) => Promise<PieResponse<TData, TError>>
 
+type PieHttpVerb = 'get' | 'post' | 'put' | 'delete' | 'patch' | 'head' | 'options'
+
+type PieVerbMember<Schema, K extends PieHttpVerb> = K extends keyof Schema
+	? Schema[K] extends (...args: any[]) => any
+		? keyof Schema[K] extends never
+			? Schema[K]
+			: Schema[K] & { [P in keyof Schema[K]]: PieClient<Schema[K][P]> }
+		: PieClient<Schema[K]>
+	: PieMethod
+
+type PieRouteMembers<Schema> = {
+	[K in keyof Schema as K extends PieHttpVerb ? never : K]: PieClient<Schema[K]>
+} & {
+	[K in PieHttpVerb]: PieVerbMember<Schema, K>
+}
+
 /**
  * Recursive proxy route tree type mapping a schema definition to a navigable client.
  */
 export type PieClient<Schema> = Schema extends (...args: infer Args) => infer R
-	? ((...args: Args) => PieClient<R>) & {
-			[K in keyof Schema as K extends 'get' | 'post' | 'put' | 'delete' | 'patch' | 'head' | 'options' ? never : K]: PieClient<Schema[K]>
-	  } & {
-			get: Schema extends { get: (opts?: any) => infer Res } ? Schema['get'] : PieMethod
-			post: Schema extends { post: (opts?: any) => infer Res } ? Schema['post'] : PieMethod
-			put: Schema extends { put: (opts?: any) => infer Res } ? Schema['put'] : PieMethod
-			delete: Schema extends { delete: (opts?: any) => infer Res } ? Schema['delete'] : PieMethod
-			patch: Schema extends { patch: (opts?: any) => infer Res } ? Schema['patch'] : PieMethod
-			head: Schema extends { head: (opts?: any) => infer Res } ? Schema['head'] : PieMethod
-			options: Schema extends { options: (opts?: any) => infer Res } ? Schema['options'] : PieMethod
-	  }
-	: {
-			[K in keyof Schema as K extends 'get' | 'post' | 'put' | 'delete' | 'patch' | 'head' | 'options' ? never : K]: PieClient<Schema[K]>
-	  } & {
-			get: Schema extends { get: (opts?: any) => infer Res } ? Schema['get'] : PieMethod
-			post: Schema extends { post: (opts?: any) => infer Res } ? Schema['post'] : PieMethod
-			put: Schema extends { put: (opts?: any) => infer Res } ? Schema['put'] : PieMethod
-			delete: Schema extends { delete: (opts?: any) => infer Res } ? Schema['delete'] : PieMethod
-			patch: Schema extends { patch: (opts?: any) => infer Res } ? Schema['patch'] : PieMethod
-			head: Schema extends { head: (opts?: any) => infer Res } ? Schema['head'] : PieMethod
-			options: Schema extends { options: (opts?: any) => infer Res } ? Schema['options'] : PieMethod
-	  }
+	? ((...args: Args) => PieClient<R>) & PieRouteMembers<Schema>
+	: PieRouteMembers<Schema>

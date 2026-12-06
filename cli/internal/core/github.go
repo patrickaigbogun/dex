@@ -151,6 +151,21 @@ func FetchTimeout() time.Duration {
 	return d
 }
 
+// SafeCheckRedirect enforces a redirect limit and blocks HTTPS-to-HTTP downgrade redirects,
+// stripping Authorization headers when redirecting across hosts or off HTTPS.
+func SafeCheckRedirect(r *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) > 0 && (via[0].URL.Scheme == "https" || via[len(via)-1].URL.Scheme == "https") && r.URL.Scheme != "https" {
+		return fmt.Errorf("refusing insecure redirect from HTTPS to %s", r.URL.Scheme)
+	}
+	if len(via) > 0 && (r.URL.Host != via[0].URL.Host || r.URL.Scheme != "https") {
+		r.Header.Del("Authorization")
+	}
+	return nil
+}
+
 func doRequestWithTimeout(reqURL string, headers map[string]string) (*http.Response, error) {
 	timeout := FetchTimeout()
 	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
@@ -166,22 +181,10 @@ func doRequestWithTimeout(reqURL string, headers map[string]string) (*http.Respo
 		}
 	}
 
-	origHost := req.URL.Host
 	client := &http.Client{
-		Transport: sharedTransport,
-		Timeout:   timeout,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			if len(via) > 0 && (via[0].URL.Scheme == "https" || via[len(via)-1].URL.Scheme == "https") && r.URL.Scheme != "https" {
-				return fmt.Errorf("refusing insecure redirect from HTTPS to %s", r.URL.Scheme)
-			}
-			if r.URL.Host != origHost || r.URL.Scheme != "https" {
-				r.Header.Del("Authorization")
-			}
-			return nil
-		},
+		Transport:     sharedTransport,
+		Timeout:       timeout,
+		CheckRedirect: SafeCheckRedirect,
 	}
 
 	resp, err := client.Do(req)
@@ -540,6 +543,68 @@ func CheckTemplateCache(repo, tag, assetName string, noCache bool) (string, bool
 	return cachePath, false, nil
 }
 
+// CacheSHA256SidecarPath returns the .sha256 sidecar path for a cached file.
+func CacheSHA256SidecarPath(cachePath string) string {
+	return cachePath + ".sha256"
+}
+
+// ReadCacheSHA256 reads and validates a stored 64-hex SHA-256 sidecar for cachePath.
+func ReadCacheSHA256(cachePath string) (string, error) {
+	data, err := os.ReadFile(CacheSHA256SidecarPath(cachePath))
+	if err != nil {
+		return "", err
+	}
+	digest := strings.ToLower(strings.TrimSpace(string(data)))
+	if !sha256HexRe.MatchString(digest) {
+		return "", fmt.Errorf("invalid cached SHA-256 sidecar for %s", cachePath)
+	}
+	return digest, nil
+}
+
+// WriteCacheSHA256 atomically persists a lowercase 64-hex SHA-256 sidecar for cachePath.
+func WriteCacheSHA256(cachePath, digest string) error {
+	normalized := strings.ToLower(strings.TrimSpace(digest))
+	if !sha256HexRe.MatchString(normalized) {
+		return fmt.Errorf("invalid SHA-256 digest %q", digest)
+	}
+	sidecarPath := CacheSHA256SidecarPath(cachePath)
+	tmp := fmt.Sprintf("%s.tmp-%d-%d", sidecarPath, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmp, []byte(normalized+"\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, sidecarPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// RemoveCachedAsset removes cachePath and its .sha256 sidecar if present.
+func RemoveCachedAsset(cachePath string) {
+	_ = os.Remove(cachePath)
+	_ = os.Remove(CacheSHA256SidecarPath(cachePath))
+}
+
+// ValidateTemplateURL ensures rawURL uses HTTPS, or explicit loopback HTTP (127.0.0.1 / localhost / ::1).
+func ValidateTemplateURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("invalid template URL %q", rawURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		host := strings.ToLower(u.Hostname())
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			return nil
+		}
+		return fmt.Errorf("refusing insecure template URL %q: HTTPS is required (only loopback http://127.0.0.1 or http://localhost is allowed)", rawURL)
+	default:
+		return fmt.Errorf("unsupported template URL scheme %q in %q", u.Scheme, rawURL)
+	}
+}
+
 // DownloadReleaseAsset downloads a single asset from an already-fetched ReleaseInfo into cachePath.
 func DownloadReleaseAsset(rel *ReleaseInfo, repo, tag, assetName string, reportProgress bool) (string, error) {
 	if rel == nil {
@@ -576,8 +641,17 @@ func DownloadReleaseAsset(rel *ReleaseInfo, repo, tag, assetName string, reportP
 		_ = os.Remove(tmp)
 		return "", err
 	}
+	digest, err := ComputeFileSHA256(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
 	if err := os.Rename(tmp, cachePath); err != nil {
 		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := WriteCacheSHA256(cachePath, digest); err != nil {
+		RemoveCachedAsset(cachePath)
 		return "", err
 	}
 	return cachePath, nil
@@ -606,10 +680,33 @@ func GetTemplateTgzPath(repo, tag, assetName string, noCache bool) (string, stri
 
 // GetTemplateTgzPathFromURL returns the local cached path for a template URL, downloading it if needed.
 func GetTemplateTgzPathFromURL(rawURL string, noCache bool) (string, string, error) {
+	return GetTemplateTgzPathFromURLWithSHA256(rawURL, "", noCache)
+}
+
+// GetTemplateTgzPathFromURLWithSHA256 returns the local cached path for a template URL,
+// enforcing HTTPS (except loopback HTTP), TTL + .sha256 sidecar verification, and optional expectedSHA256.
+func GetTemplateTgzPathFromURLWithSHA256(rawURL, expectedSHA256 string, noCache bool) (string, string, error) {
+	if err := ValidateTemplateURL(rawURL); err != nil {
+		return "", "", err
+	}
+	normExpected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if normExpected != "" && !sha256HexRe.MatchString(normExpected) {
+		return "", "", fmt.Errorf("invalid --template-sha256 %q: expected 64 hex characters", expectedSHA256)
+	}
+
 	cachePath := CachePathForTemplateURL(rawURL)
+	ttl := latestCacheTTL()
 	if !noCache {
-		if _, err := os.Stat(cachePath); err == nil {
-			return cachePath, "hit", nil
+		if info, err := os.Stat(cachePath); err == nil && time.Since(info.ModTime()) <= ttl {
+			sidecar, sidecarErr := ReadCacheSHA256(cachePath)
+			if sidecarErr == nil {
+				actual, hashErr := ComputeFileSHA256(cachePath)
+				if hashErr == nil && actual == sidecar && (normExpected == "" || actual == normExpected) {
+					return cachePath, "hit", nil
+				}
+			}
+			// Cached URL artifact has no valid sidecar or failed digest check: purge and re-fetch.
+			RemoveCachedAsset(cachePath)
 		}
 	}
 
@@ -621,8 +718,21 @@ func GetTemplateTgzPathFromURL(rawURL string, noCache bool) (string, string, err
 		_ = os.Remove(tmp)
 		return "", "", err
 	}
+	actual, err := ComputeFileSHA256(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", "", err
+	}
+	if normExpected != "" && actual != normExpected {
+		_ = os.Remove(tmp)
+		return "", "", fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", rawURL, normExpected, actual)
+	}
 	if err := os.Rename(tmp, cachePath); err != nil {
 		_ = os.Remove(tmp)
+		return "", "", err
+	}
+	if err := WriteCacheSHA256(cachePath, actual); err != nil {
+		RemoveCachedAsset(cachePath)
 		return "", "", err
 	}
 	return cachePath, "miss", nil

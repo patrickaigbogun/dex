@@ -1,11 +1,9 @@
 package runner
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -58,33 +56,6 @@ func TestResolveBunCmd(t *testing.T) {
 	})
 }
 
-func TestSpawnGroup(t *testing.T) {
-	t.Run("clean exit for multiple tasks", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := SpawnGroup(tmpDir, []Task{
-			{Name: "alpha", Cmd: []string{"sh", "-c", "echo hello-alpha"}},
-			{Name: "beta", Cmd: []string{"sh", "-c", "echo hello-beta >&2"}},
-		})
-		if err != nil {
-			t.Fatalf("expected nil error on clean exit, got %v", err)
-		}
-	})
-
-	t.Run("terminates group when a task exits non-zero", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		err := SpawnGroup(tmpDir, []Task{
-			{Name: "failer", Cmd: []string{"sh", "-c", "echo failing; exit 2"}},
-			{Name: "sleeper", Cmd: []string{"sh", "-c", "sleep 30"}},
-		})
-		if err == nil {
-			t.Fatalf("expected non-nil error when a task fails")
-		}
-		if !strings.Contains(err.Error(), "failer") {
-			t.Fatalf("expected error to mention failing task, got %v", err)
-		}
-	})
-}
-
 func TestCmdBuildAndStart_DexCore(t *testing.T) {
 	tmpBin := t.TempDir()
 	logFile := filepath.Join(tmpBin, "bun-args.log")
@@ -118,8 +89,8 @@ func TestCmdBuildAndStart_DexCore(t *testing.T) {
 		t.Fatalf("expected @dex/core/build invocation, got %q", string(out))
 	}
 
-	if err := CmdStart(projectDir, false, 7990); err != nil {
-		t.Fatalf("CmdStart failed: %v", err)
+	if err := CmdStartWithOptions(projectDir, StartOptions{Prod: false, ConfiguredPort: 7990}); err != nil {
+		t.Fatalf("CmdStartWithOptions failed: %v", err)
 	}
 	out, err = os.ReadFile(logFile)
 	if err != nil {
@@ -190,32 +161,16 @@ func TestCmdStartWithOptions_NoWatchAndCustomOutDir(t *testing.T) {
 	}
 }
 
-func TestSpawnGroup_StartupFailureCleansUpRunningTasks(t *testing.T) {
-	var sleeperPID int
-	origHook := onTaskStarted
-	onTaskStarted = func(name string, pid int) {
-		if name == "sleeper" {
-			sleeperPID = pid
+func TestCmdStartWithOptions_RejectsEscapingOutDir(t *testing.T) {
+	projectDir := t.TempDir()
+	for _, bad := range []string{"../evil", "../../usr/bin", "a/../../escape"} {
+		err := CmdStartWithOptions(projectDir, StartOptions{
+			Prod:        true,
+			BuildOutDir: bad,
+		})
+		if err == nil || !strings.Contains(err.Error(), "unsafe path") {
+			t.Fatalf("expected unsafe path error for BuildOutDir=%q, got %v", bad, err)
 		}
-	}
-	t.Cleanup(func() { onTaskStarted = origHook })
-
-	err := SpawnGroup(t.TempDir(), []Task{
-		{Name: "sleeper", Cmd: []string{"sleep", "30"}},
-		{Name: "broken", Cmd: []string{"/nonexistent-binary"}},
-	})
-	if err == nil {
-		t.Fatalf("expected SpawnGroup to return error when task 1 fails to start")
-	}
-	if !strings.Contains(err.Error(), "broken") {
-		t.Fatalf("expected error to mention failing task %q, got %v", "broken", err)
-	}
-	if sleeperPID <= 0 {
-		t.Fatalf("expected task 0 PID to be recorded, got %d", sleeperPID)
-	}
-	if killErr := syscall.Kill(sleeperPID, 0); !errors.Is(killErr, syscall.ESRCH) {
-		_ = syscall.Kill(-sleeperPID, syscall.SIGKILL)
-		t.Fatalf("expected task 0 PID %d to be dead and reaped (ESRCH), got %v", sleeperPID, killErr)
 	}
 }
 
@@ -243,8 +198,8 @@ func TestCmdBuildAndStart_FallbackAndPortEnv(t *testing.T) {
 		t.Fatalf("expected fallback `bun run build`, got %q", string(out))
 	}
 
-	if err := CmdStart(projectDir, false, 8123); err != nil {
-		t.Fatalf("CmdStart dev fallback failed: %v", err)
+	if err := CmdStartWithOptions(projectDir, StartOptions{Prod: false, ConfiguredPort: 8123}); err != nil {
+		t.Fatalf("CmdStartWithOptions dev fallback failed: %v", err)
 	}
 	out, err = os.ReadFile(logFile)
 	if err != nil {
@@ -254,8 +209,8 @@ func TestCmdBuildAndStart_FallbackAndPortEnv(t *testing.T) {
 		t.Fatalf("expected fallback `bun run dev` with preserved PORT=9090, got %q", string(out))
 	}
 
-	if err := CmdStart(projectDir, true, 8123); err != nil {
-		t.Fatalf("CmdStart prod fallback failed: %v", err)
+	if err := CmdStartWithOptions(projectDir, StartOptions{Prod: true, ConfiguredPort: 8123}); err != nil {
+		t.Fatalf("CmdStartWithOptions prod fallback failed: %v", err)
 	}
 	out, err = os.ReadFile(logFile)
 	if err != nil {

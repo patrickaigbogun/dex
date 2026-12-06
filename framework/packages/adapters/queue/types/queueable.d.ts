@@ -12,5 +12,6 @@ export declare class Queueable {
         queue?: string;
     }): Promise<QueueJobRef | void>;
     registerProcessor<T = unknown>(queueName: string, procName: string, fn: QueueProcessor<T>, opts?: QueueProcessorOptions): Promise<void> | void;
+    start(): Promise<void> | void;
     close(): Promise<void>;
 }

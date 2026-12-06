@@ -79,13 +79,21 @@ func SetActiveDexVersion(dexHome, version, ext string) error {
 	}
 	versionsDir := filepath.Join(dexHome, "versions")
 	targetVersionDir := filepath.Join(versionsDir, version)
+	if err := core.AssertNoSymlinkPath(dexHome, targetVersionDir); err != nil {
+		return err
+	}
 	targetBinary := filepath.Join(targetVersionDir, fmt.Sprintf("dex%s", ext))
 
-	if _, err := os.Stat(targetBinary); err != nil {
+	if info, err := os.Lstat(targetBinary); err != nil {
 		return fmt.Errorf("version %s is not installed (expected %s)", version, targetBinary)
+	} else if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to activate symlinked binary: %s", targetBinary)
 	}
 
 	binDir := filepath.Join(dexHome, "bin")
+	if err := core.AssertNoSymlinkPath(dexHome, binDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		return err
 	}
@@ -120,6 +128,9 @@ func SetActiveDexVersion(dexHome, version, ext string) error {
 func CmdVersions() error {
 	dexHome := GetDexHome()
 	versionsDir := filepath.Join(dexHome, "versions")
+	if err := core.AssertNoSymlinkPath(dexHome, versionsDir); err != nil {
+		return err
+	}
 	if _, err := os.Stat(versionsDir); err != nil {
 		fmt.Printf("No versions installed in %s\n", dexHome)
 		return nil
@@ -275,15 +286,36 @@ func CmdUpdate(
 		}
 	}
 
+	if err := core.AssertNoSymlinkPath(dexHome, dexHome); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dexHome, 0755); err != nil {
 		return err
 	}
 
 	versionDir := filepath.Join(dexHome, "versions", targetTag)
+	if err := core.AssertNoSymlinkPath(dexHome, versionDir); err != nil {
+		return err
+	}
 	destBinary := filepath.Join(versionDir, fmt.Sprintf("dex%s", ext))
 
-	downloadURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, url.PathEscape(targetTag), asset)
-	tmpFile := filepath.Join(dexHome, fmt.Sprintf(".dex-update.tmp-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	sums, err := fetchReleaseSHA256Sums(repo, targetTag)
+	if err != nil {
+		return fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, targetTag, err)
+	}
+	expected, ok := sums[asset]
+	if !ok {
+		return fmt.Errorf("asset %s not found in release SHA256SUMS", asset)
+	}
+
+	webBase := strings.TrimRight(core.GitHubWebBaseURL, "/")
+	downloadURL := fmt.Sprintf("%s/%s/releases/download/%s/%s", webBase, repo, url.PathEscape(targetTag), asset)
+	tmpHandle, err := os.CreateTemp(dexHome, ".dex-update.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpFile := tmpHandle.Name()
+	_ = tmpHandle.Close()
 
 	if downloadFile == nil {
 		downloadFile = DefaultDownloadFile
@@ -294,26 +326,14 @@ func CmdUpdate(
 		return fmt.Errorf("failed to download release asset from %s: %w", downloadURL, err)
 	}
 
-	sums, err := fetchReleaseSHA256Sums(repo, targetTag)
+	actual, err := core.ComputeFileSHA256(tmpFile)
 	if err != nil {
 		_ = os.Remove(tmpFile)
-		return fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, targetTag, err)
+		return fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
 	}
-	if sums != nil {
-		expected, ok := sums[asset]
-		if !ok {
-			_ = os.Remove(tmpFile)
-			return fmt.Errorf("asset %s not found in release SHA256SUMS", asset)
-		}
-		actual, err := core.ComputeFileSHA256(tmpFile)
-		if err != nil {
-			_ = os.Remove(tmpFile)
-			return fmt.Errorf("failed to compute SHA-256 for %s: %w", asset, err)
-		}
-		if actual != expected {
-			_ = os.Remove(tmpFile)
-			return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
-		}
+	if actual != expected {
+		_ = os.Remove(tmpFile)
+		return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", asset, expected, actual)
 	}
 
 	versionDirExisted := false
@@ -350,6 +370,9 @@ func CmdUpdate(
 func CmdPrune() error {
 	dexHome := GetDexHome()
 	versionsDir := filepath.Join(dexHome, "versions")
+	if err := core.AssertNoSymlinkPath(dexHome, versionsDir); err != nil {
+		return err
+	}
 	resolvedVersionsDir, err := filepath.EvalSymlinks(versionsDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -435,8 +458,22 @@ func DefaultDownloadFile(downloadURL, dest string) error {
 }
 
 func CmdTag(kind string, cwd string) error {
+	return CmdTagWithOptions(kind, cwd, false)
+}
+
+func CmdTagWithOptions(kind string, cwd string, noPush bool) error {
 	if kind != "patch" && kind != "minor" && kind != "major" {
 		return fmt.Errorf("invalid tag kind: %s (expected patch, minor, major)", kind)
+	}
+
+	cmdStatus := exec.Command("git", "status", "--porcelain")
+	cmdStatus.Dir = cwd
+	statusOut, err := cmdStatus.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to check git working tree status: %v (%s)", err, string(statusOut))
+	}
+	if strings.TrimSpace(string(statusOut)) != "" {
+		return errors.New("working tree has uncommitted changes; commit or stash them before running `dex tag`")
 	}
 
 	cmdList := exec.Command("git", "tag", "--list", "v*")
@@ -489,7 +526,11 @@ func CmdTag(kind string, cwd string) error {
 		return fmt.Errorf("failed to create git tag %s: %v (%s)", nextTag, err, string(tagOut))
 	}
 
-	// Push tag (only if remote origin exists)
+	// Push tag (unless --no-push is set, and only if remote origin exists)
+	if noPush {
+		fmt.Printf("Successfully tagged %s (--no-push; not pushed) ✓\n", nextTag)
+		return nil
+	}
 	pushed := false
 	cmdRemote := exec.Command("git", "remote", "get-url", "origin")
 	cmdRemote.Dir = cwd

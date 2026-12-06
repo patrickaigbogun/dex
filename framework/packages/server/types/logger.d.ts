@@ -23,6 +23,7 @@ export interface DexLogger {
 export interface DexLoggerPluginOptions {
     logger?: DexLogger;
     ignore?: (path: string) => boolean;
+    trustProxy?: boolean;
 }
 /**
  * Create a structured Dex logger with optional lazy-created rotating NDJSON file output.
@@ -74,7 +75,7 @@ export declare function dexLoggerPlugin(opts?: DexLoggerPluginOptions): Elysia<"
     response: {};
 }>;
 /**
- * Intercept `console.log`, `console.info`, `console.warn`, and `console.error`
+ * Intercept `console.debug`, `console.log`, `console.info`, `console.warn`, and `console.error`
  * and record calls into `log` with a re-entrancy guard. Returns a `restore()` function.
  */
 export declare function installConsoleCapture(log: DexLogger): () => void;

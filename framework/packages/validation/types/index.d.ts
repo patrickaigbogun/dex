@@ -106,6 +106,10 @@ export type Infer<S> = S extends DexSchema<infer O> ? O : S extends StandardSche
  */
 export declare function safeValidate<S extends Schema<any>>(schema: S, input: unknown): ValidationResult<Infer<S>>;
 /**
+ * Validate `input` against `schema` asynchronously without throwing validation failures.
+ */
+export declare function safeValidateAsync<S extends Schema<any>>(schema: S, input: unknown): Promise<ValidationResult<Infer<S>>>;
+/**
  * Validate `input` against `schema`, throwing `ValidationError` (status 422) on failure.
  */
 export declare function validate<S extends Schema<any>>(schema: S, input: unknown): Infer<S>;
@@ -186,6 +190,9 @@ export declare function dexValidationErrorHandler(): <TApp extends Elysia<any, a
         200: {
             error: string;
             issues: ValidationIssue[];
+        } | {
+            error: string;
+            issues?: undefined;
         };
     };
 }, any, any, any>;

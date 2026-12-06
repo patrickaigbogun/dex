@@ -71,7 +71,18 @@ describe('dexCsrf', () => {
 		expect(resHttps.status).toBe(200)
 		expect(resHttps.headers.get('set-cookie')).toContain('; Secure')
 
-		const resFwdHttps = await app.handle(
+		const resFwdHttpsUntrusted = await app.handle(
+			new Request('http://example.com/hello', {
+				headers: { 'x-forwarded-proto': 'https' },
+			})
+		)
+		expect(resFwdHttpsUntrusted.status).toBe(200)
+		expect(resFwdHttpsUntrusted.headers.get('set-cookie')).not.toContain('; Secure')
+
+		const trustedApp = new Elysia()
+			.use(dexCsrf({ secret, trustProxy: true }))
+			.get('/hello', () => 'ok')
+		const resFwdHttps = await trustedApp.handle(
 			new Request('http://example.com/hello', {
 				headers: { 'x-forwarded-proto': 'https' },
 			})
@@ -198,6 +209,47 @@ describe('dexCsrf', () => {
 			new Request('http://localhost/api/webhook/stripe', { method: 'POST' })
 		)
 		expect(webhookPost.status).toBe(200)
+	})
+
+	it('requires secret in production, gates /__dev/ strictly on development, enforces on all non-safe methods, and normalizes ignorePaths', async () => {
+		const prevEnv = process.env.NODE_ENV
+		try {
+			process.env.NODE_ENV = 'production'
+			expect(() => dexCsrf()).toThrow()
+
+			const strictApp = new Elysia()
+				.use(dexCsrf({ secret, ignorePaths: ['/api/webhook'] }))
+				.all('/submit', () => 'ok')
+				.post('/__dev/console', () => 'dev-ok')
+				.post('/api/webhook/stripe', () => 'webhook-ok')
+
+			// Staging / undefined must NOT exempt /__dev/
+			process.env.NODE_ENV = 'staging'
+			const stagingDevPost = await strictApp.handle(
+				new Request('http://localhost/__dev/console', { method: 'POST' })
+			)
+			expect(stagingDevPost.status).toBe(403)
+
+			// Non-standard non-safe method (PROPFIND) must require CSRF
+			const propfindRes = await strictApp.handle(
+				new Request('http://localhost/submit', { method: 'PROPFIND' })
+			)
+			expect(propfindRes.status).toBe(403)
+
+			// Encoded / traversal path must NOT bypass ignorePaths
+			const traversalBypass = await strictApp.handle(
+				new Request('http://localhost/api/webhook/%2e%2e/submit', { method: 'POST' })
+			)
+			expect(traversalBypass.status).toBe(403)
+
+			// Normalized double-slash / encoded slash matching ignorePaths passes CSRF check (does not 403)
+			const doubleSlashIgnore = await strictApp.handle(
+				new Request('http://localhost/api//webhook/stripe', { method: 'POST' })
+			)
+			expect(doubleSlashIgnore.status).not.toBe(403)
+		} finally {
+			process.env.NODE_ENV = prevEnv
+		}
 	})
 })
 
@@ -382,7 +434,10 @@ describe('dexDevConsoleRouter & injectDevConsoleScript', () => {
 			const r1 = await app.handle(
 				new Request('http://localhost/__dev/console', {
 					method: 'POST',
-					headers: { 'content-type': 'application/json' },
+					headers: {
+						origin: 'http://localhost',
+						'content-type': 'application/json',
+					},
 					body: JSON.stringify({ level: 'warn', args: ['deprecated', 'api'], url: 'http://localhost/' }),
 				})
 			)
@@ -392,7 +447,10 @@ describe('dexDevConsoleRouter & injectDevConsoleScript', () => {
 			const r2 = await app.handle(
 				new Request('http://localhost/__dev/console', {
 					method: 'POST',
-					headers: { 'content-type': 'text/plain;charset=UTF-8' },
+					headers: {
+						origin: 'http://localhost',
+						'content-type': 'text/plain;charset=UTF-8',
+					},
 					body: JSON.stringify({ level: 'error', args: ['boom', 500] }),
 				})
 			)
@@ -402,7 +460,10 @@ describe('dexDevConsoleRouter & injectDevConsoleScript', () => {
 			const r3 = await app.handle(
 				new Request('http://localhost/__dev/console', {
 					method: 'POST',
-					headers: { 'content-type': 'application/json' },
+					headers: {
+						origin: 'http://localhost',
+						'content-type': 'application/json',
+					},
 					body: JSON.stringify({ level: 'info', args: ['mounted'] }),
 				})
 			)
@@ -618,6 +679,78 @@ describe('v0.6.4 security & runtime regression fixes', () => {
 			expect(logged).not.toContain('\r')
 			expect(logged).toContain('red forged-line next')
 			expect(logged).not.toContain('a25')
+
+			// Missing Origin must be rejected (403)
+			const missingOriginRes = await app.handle(
+				new Request('http://localhost:7990/__dev/console', {
+					method: 'POST',
+					headers: { host: 'localhost:7990', 'content-type': 'application/json' },
+					body: JSON.stringify({ level: 'log', args: ['no-origin'] }),
+				})
+			)
+			expect(missingOriginRes.status).toBe(403)
+
+			// Non-local Host with matching Origin must be rejected (403)
+			const evilHostRes = await app.handle(
+				new Request('https://evil.com/__dev/console', {
+					method: 'POST',
+					headers: {
+						host: 'evil.com',
+						origin: 'https://evil.com',
+						'content-type': 'application/json',
+					},
+					body: JSON.stringify({ level: 'log', args: ['evil-host'] }),
+				})
+			)
+			expect(evilHostRes.status).toBe(403)
+
+			// Bracketed [::1] Host + Origin must succeed
+			const ipv6Res = await app.handle(
+				new Request('http://[::1]:7990/__dev/console', {
+					method: 'POST',
+					headers: {
+						host: '[::1]:7990',
+						origin: 'http://[::1]:7990',
+						'content-type': 'application/json',
+					},
+					body: JSON.stringify({
+						level: 'log',
+						args: ['\x1b]0;evil-title\x07\x1bcok\u2028next\x00\x9f'],
+					}),
+				})
+			)
+			expect(ipv6Res.status).toBe(204)
+			const ipv6Logged = String(logSpy.mock.calls[1]?.[0] ?? '')
+			expect(ipv6Logged).toBe('[browser:log] ok next')
+
+			// Oversized (> 64 KB) body must be rejected with 413
+			const bigRes = await app.handle(
+				new Request('http://localhost:7990/__dev/console', {
+					method: 'POST',
+					headers: {
+						host: 'localhost:7990',
+						origin: 'http://localhost:7990',
+						'content-type': 'application/json',
+					},
+					body: JSON.stringify({ level: 'log', args: ['x'.repeat(70 * 1024)] }),
+				})
+			)
+			expect(bigRes.status).toBe(413)
+
+			// Staging NODE_ENV must return 404
+			process.env.NODE_ENV = 'staging'
+			const stagingRes = await app.handle(
+				new Request('http://localhost:7990/__dev/console', {
+					method: 'POST',
+					headers: {
+						host: 'localhost:7990',
+						origin: 'http://localhost:7990',
+						'content-type': 'application/json',
+					},
+					body: JSON.stringify({ level: 'log', args: ['staging'] }),
+				})
+			)
+			expect(stagingRes.status).toBe(404)
 		} finally {
 			logSpy.mockRestore()
 			process.env.NODE_ENV = prevEnv

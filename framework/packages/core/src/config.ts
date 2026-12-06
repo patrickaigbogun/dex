@@ -1,4 +1,5 @@
 import path from 'node:path'
+import type { BunPlugin } from 'bun'
 import type { RenderStrategy } from '@dex/router'
 import { loadConfigFile } from '@dex/shared'
 import type { DexPlugin } from './plugins'
@@ -22,7 +23,7 @@ export type DexServerConfig = {
 	subdomains?: Record<string, string>
 	fonts?: Record<string, any>
 	compression?: boolean | { threshold?: number }
-	csrf?: boolean | { secret?: string; cookieName?: string; headerName?: string; ignorePaths?: string[] }
+	csrf?: boolean | { secret?: string; cookieName?: string; headerName?: string; ignorePaths?: string[]; trustProxy?: boolean }
 	logging?:
 		| boolean
 		| {
@@ -56,6 +57,8 @@ export type DexBuildConfig = {
 	minify?: boolean
 	splitting?: boolean
 	sourcemap?: boolean | 'inline' | 'external' | 'linked' | 'none'
+	plugins?: BunPlugin[]
+	pprAbortDelayMs?: number
 }
 
 export type DexCoreConfig = {
@@ -219,6 +222,7 @@ export async function loadProjectConfig(rootDir = process.cwd()): Promise<DexCor
 	const resolvedRoot = path.resolve(rootDir)
 	const loaded = await loadConfigFile<DexCoreConfig>(resolvedRoot, CORE_CONFIG_CANDIDATES, {
 		docsPath: '/configuration',
+		exportKeys: ['default', 'dexConfig', 'config'],
 	})
 	return normalizeConfig(loaded?.config ?? {})
 }

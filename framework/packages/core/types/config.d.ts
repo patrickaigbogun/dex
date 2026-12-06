@@ -1,3 +1,4 @@
+import type { BunPlugin } from 'bun';
 import type { RenderStrategy } from '@dex/router';
 import type { DexPlugin } from './plugins';
 export type DexRenderStrategy = RenderStrategy;
@@ -24,6 +25,7 @@ export type DexServerConfig = {
         cookieName?: string;
         headerName?: string;
         ignorePaths?: string[];
+        trustProxy?: boolean;
     };
     logging?: boolean | {
         level?: 'debug' | 'info' | 'warn' | 'error';
@@ -54,6 +56,8 @@ export type DexBuildConfig = {
     minify?: boolean;
     splitting?: boolean;
     sourcemap?: boolean | 'inline' | 'external' | 'linked' | 'none';
+    plugins?: BunPlugin[];
+    pprAbortDelayMs?: number;
 };
 export type DexCoreConfig = {
     mode?: string;

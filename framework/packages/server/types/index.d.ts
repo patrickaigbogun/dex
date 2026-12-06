@@ -34,7 +34,7 @@ export declare function dexAssetsRoute(opts: {
                 query: unknown;
                 headers: unknown;
                 response: {
-                    200: Bun.BunFile | "Bad asset path" | "Not Found";
+                    200: "Forbidden" | Bun.BunFile | "Bad asset path" | "Not Found";
                     422: {
                         type: "validation";
                         on: string;
@@ -70,7 +70,7 @@ export declare function dexAssetsRoute(opts: {
 export declare function dexDevReloadRouter(opts?: {
     watchFiles?: string[];
     watchDirs?: string[];
-    pollIntervalMs?: number;
+    enabled?: boolean;
 }): Elysia<"", {
     decorator: {};
     store: {};

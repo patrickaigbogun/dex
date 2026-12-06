@@ -61,7 +61,7 @@ func TestCmdDeploy_RejectsUnsupportedProvider(t *testing.T) {
 	}
 }
 
-func TestCmdDeploy_InvokesBunAndPrintsHonestStatus(t *testing.T) {
+func TestCmdDeploy_AllProvidersDryRunMissingCLIAndExec(t *testing.T) {
 	tmpBin := t.TempDir()
 	bunLog := filepath.Join(tmpBin, "bun-env.log")
 	fakeBun := filepath.Join(tmpBin, "bun")
@@ -73,44 +73,61 @@ func TestCmdDeploy_InvokesBunAndPrintsHonestStatus(t *testing.T) {
 	t.Setenv("PATH", tmpBin)
 	projectDir := t.TempDir()
 
-	// Config-preparation provider (netlify with --prod) should invoke bun and print honest status.
-	var out bytes.Buffer
-	if err := cmdDeploy(&out, projectDir, "netlify", false, true); err != nil {
-		t.Fatalf("cmdDeploy netlify failed: %v", err)
+	cases := []struct {
+		provider string
+		bin      string
+		prod     bool
+		wantArgs string
+		wantHint string
+	}{
+		{provider: "vercel", bin: "vercel", prod: false, wantArgs: "deploy --prebuilt", wantHint: "vercel deploy --prebuilt"},
+		{provider: "vercel", bin: "vercel", prod: true, wantArgs: "deploy --prebuilt --prod", wantHint: "vercel deploy --prebuilt --prod"},
+		{provider: "netlify", bin: "netlify", prod: false, wantArgs: "deploy --dir=build", wantHint: "netlify deploy --dir=build"},
+		{provider: "netlify", bin: "netlify", prod: true, wantArgs: "deploy --prod --dir=build", wantHint: "netlify deploy --prod --dir=build"},
+		{provider: "cloudflare", bin: "wrangler", prod: false, wantArgs: "deploy", wantHint: "wrangler deploy"},
+		{provider: "railway", bin: "railway", prod: false, wantArgs: "up", wantHint: "railway up"},
+		{provider: "render", bin: "render", prod: false, wantArgs: "blueprint apply", wantHint: "render blueprint apply"},
+		{provider: "docker", bin: "docker", prod: false, wantArgs: "compose up --build -d", wantHint: "docker compose up --build -d"},
 	}
 
-	logged, err := os.ReadFile(bunLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(logged), "PROVIDER=netlify") {
-		t.Fatalf("expected DEX_DEPLOY_PROVIDER=netlify, got %q", string(logged))
-	}
-	if !strings.Contains(string(logged), "dexPrepareProvider") {
-		t.Fatalf("expected bun -e script calling dexPrepareProvider, got %q", string(logged))
+	// 1. Missing provider CLI fails with non-zero error unless --dry-run
+	for _, tc := range cases {
+		var dryOut bytes.Buffer
+		if err := cmdDeploy(&dryOut, projectDir, tc.provider, true, tc.prod); err != nil {
+			t.Fatalf("dry-run for %s (prod=%v) failed: %v", tc.provider, tc.prod, err)
+		}
+		if !strings.Contains(dryOut.String(), "Prepared "+tc.provider+" deployment config") ||
+			!strings.Contains(dryOut.String(), tc.wantHint) {
+			t.Fatalf("unexpected dry-run output for %s: %q", tc.provider, dryOut.String())
+		}
+
+		var missingOut bytes.Buffer
+		err := cmdDeploy(&missingOut, projectDir, tc.provider, false, tc.prod)
+		if err == nil || !strings.Contains(err.Error(), "not found in PATH") {
+			t.Fatalf("expected missing CLI error for %s, got %v", tc.provider, err)
+		}
 	}
 
-	msg := out.String()
-	if !strings.Contains(msg, "Prepared netlify deployment config") {
-		t.Fatalf("expected honest prepared message, got %q", msg)
-	}
-	if !strings.Contains(msg, "did not deploy") {
-		t.Fatalf("expected explicit non-deploy notice, got %q", msg)
-	}
-	if !strings.Contains(msg, "netlify deploy --prod --dir=build") {
-		t.Fatalf("expected --prod netlify hint, got %q", msg)
-	}
+	// 2. When provider CLIs exist in PATH, invoke them with exact args
+	for _, tc := range cases {
+		cliLog := filepath.Join(tmpBin, tc.bin+".log")
+		_ = os.Remove(cliLog)
+		fakeCLI := filepath.Join(tmpBin, tc.bin)
+		if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > \""+cliLog+"\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 
-	// Verify public CmdDeploy wrapper also works end-to-end with fake bun.
-	if err := CmdDeploy(projectDir, "docker", false, false); err != nil {
-		t.Fatalf("CmdDeploy docker failed: %v", err)
-	}
-	logged, err = os.ReadFile(bunLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(logged), "PROVIDER=docker") {
-		t.Fatalf("expected DEX_DEPLOY_PROVIDER=docker, got %q", string(logged))
+		var out bytes.Buffer
+		if err := cmdDeploy(&out, projectDir, tc.provider, false, tc.prod); err != nil {
+			t.Fatalf("cmdDeploy(%s, prod=%v) failed: %v", tc.provider, tc.prod, err)
+		}
+		loggedArgs, err := os.ReadFile(cliLog)
+		if err != nil {
+			t.Fatalf("expected %s CLI to be invoked for %s: %v", tc.bin, tc.provider, err)
+		}
+		if strings.TrimSpace(string(loggedArgs)) != tc.wantArgs {
+			t.Fatalf("%s args = %q, want %q", tc.bin, strings.TrimSpace(string(loggedArgs)), tc.wantArgs)
+		}
 	}
 }
 

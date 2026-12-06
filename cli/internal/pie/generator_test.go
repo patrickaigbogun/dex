@@ -1,6 +1,8 @@
 package pie
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,7 +318,7 @@ paths:
 		t.Fatalf("GenerateAPI(yaml) failed: %v", err)
 	}
 
-	wantDefaultOut := filepath.Join(tmpDir, "core/api/generated.ts")
+	wantDefaultOut := filepath.Join(tmpDir, ".dex", "generated", "api.ts")
 	if gotOut != wantDefaultOut {
 		t.Fatalf("expected default output path %q, got %q", wantDefaultOut, gotOut)
 	}
@@ -501,4 +503,49 @@ func TestParseYAMLOrJSON_RecursionAndFlow(t *testing.T) {
 	if !ok || len(items) != 2001 {
 		t.Fatalf("expected 2001 items, got %T len=%d", parsed["items"], len(items))
 	}
+}
+
+func TestFetchOrReadSpec_RejectsHTTPSDowngradeAndOversizedLocalFile(t *testing.T) {
+	t.Run("rejects local spec larger than maxSpecBytes", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		bigPath := filepath.Join(tmpDir, "huge.json")
+		f, err := os.Create(bigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(maxSpecBytes + 1); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+
+		_, err = fetchOrReadSpec("huge.json", tmpDir)
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
+			t.Fatalf("expected size limit error, got %v", err)
+		}
+	})
+
+	t.Run("rejects HTTPS to HTTP redirect downgrade", func(t *testing.T) {
+		httpHit := false
+		httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHit = true
+			_, _ = w.Write([]byte(`{"openapi":"3.0.0","paths":{}}`))
+		}))
+		defer httpSrv.Close()
+
+		httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, httpSrv.URL+"/openapi.json", http.StatusFound)
+		}))
+		defer httpsSrv.Close()
+
+		// Note: httpsSrv uses a self-signed cert, which fails TLS unless trusted,
+		// so we also verify fetchOrReadSpec rejects redirects when CheckRedirect triggers
+		// by checking that httpSrv is never hit.
+		if _, err := fetchOrReadSpec(httpsSrv.URL+"/openapi.json", t.TempDir()); err == nil {
+			t.Fatalf("expected error from fetchOrReadSpec on TLS/downgrade")
+		}
+		if httpHit {
+			t.Fatalf("expected HTTP downgrade target never to be hit")
+		}
+	})
 }

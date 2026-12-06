@@ -35,7 +35,7 @@ export type HeadProps = Metadata & {
 };
 /**
  * Imperatively update `document.title` and `<meta>` tags from a component effect,
- * cleaning up any `<meta>` tags created by this hook on unmount.
+ * cleaning up any `<meta>` tags created by this hook and restoring modified tags on unmount.
  */
 export declare function useHead(meta?: Metadata): void;
 /**
@@ -80,7 +80,7 @@ export declare function usePrefetch(): (to: string) => Promise<void>;
  */
 export declare function Outlet<T = any>(props: {
     context?: T;
-}): any;
+}): string | number | bigint | boolean | Iterable<React.ReactNode> | Promise<string | number | bigint | boolean | React.ReactPortal | React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | Iterable<React.ReactNode> | null | undefined> | import("react/jsx-runtime").JSX.Element | null;
 /**
  * Access context passed to an `<Outlet context={...} />`.
  */
@@ -104,11 +104,12 @@ export type LinkProps = React.AnchorHTMLAttributes<HTMLAnchorElement> & {
 export type RedirectProps = {
     to: string;
     replace?: boolean;
+    external?: boolean;
 };
 /**
  * Declaratively navigate to another route on mount (defaults to `replace: true`).
  */
-export declare function Redirect({ to, replace }: RedirectProps): null;
+export declare function Redirect({ to, replace, external }: RedirectProps): null;
 /**
  * Client-side link that routes via the FileRouter context with automatic prefetching.
  */

@@ -243,4 +243,47 @@ func TestRunSaviour_UpdateRejectsPathTraversalAndSymlinks(t *testing.T) {
 			t.Errorf("expected actionable error with %s, got: %v", WebDocsBaseURL, err)
 		}
 	})
+
+	t.Run("serves cached remote topic not in embedded topicLookup", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+
+		const remoteGuide = "# Migrations Guide\n\nRemote-only topic fetched via --update.\n"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/manifest.json" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"files": map[string]string{
+						"migrations.md": remoteGuide,
+					},
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		origBaseURL := SaviourDocsBaseURL
+		SaviourDocsBaseURL = srv.URL
+		t.Cleanup(func() { SaviourDocsBaseURL = origBaseURL })
+
+		var updateOut bytes.Buffer
+		if err := RunSaviour(&updateOut, []string{"--update"}, "0.6.9"); err != nil {
+			t.Fatalf("--update failed: %v", err)
+		}
+
+		var out bytes.Buffer
+		if err := RunSaviour(&out, []string{"migrations"}, "0.6.9"); err != nil {
+			t.Fatalf("expected cached remote topic lookup to succeed, got %v", err)
+		}
+		if !strings.Contains(out.String(), "Remote-only topic fetched via --update.") ||
+			!strings.Contains(out.String(), "Docs version: v0.6.9 (cached)") {
+			t.Fatalf("unexpected remote topic output:\n%s", out.String())
+		}
+
+		// Path traversal tokens must still be rejected.
+		var badOut bytes.Buffer
+		if err := RunSaviour(&badOut, []string{"../../etc/passwd"}, "0.6.9"); err == nil {
+			t.Fatalf("expected traversal topic token to be rejected")
+		}
+	})
 }

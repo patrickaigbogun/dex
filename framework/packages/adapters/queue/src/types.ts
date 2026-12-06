@@ -41,5 +41,6 @@ export interface DexQueueDriver {
     fn: QueueProcessor<T>,
     opts?: QueueProcessorOptions,
   ): Promise<void> | void;
+  start?(): Promise<void> | void;
   close(): Promise<void>;
 }

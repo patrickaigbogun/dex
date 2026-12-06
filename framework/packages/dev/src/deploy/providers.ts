@@ -1,6 +1,14 @@
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { loadDeployConfig } from '@dex/core'
+import { assertSafeRelativePath } from '@dex/shared'
+import {
+	CLOUDFLARE_ASSETSIGNORE_CONTENT,
+	loadDevProjectConfig,
+	resolveSafeBuildDir,
+	resolveSafeSubdir,
+} from '../internal'
 import { dexBuildVercel } from './vercel'
 
 export type DeployProvider = 'vercel' | 'netlify' | 'cloudflare' | 'railway' | 'render' | 'docker'
@@ -11,48 +19,42 @@ PORT=7990
 PUBLIC_API_URL=http://localhost:7990
 `
 
-const NETLIFY_TOML_CONTENT = `# Dex static/SPA deployment configuration for Netlify.
+function buildNetlifyTomlContent(outDirRel: string, publishDir = outDirRel): string {
+	return `# Dex static/SPA deployment configuration for Netlify.
 # Note: Netlify serves static/SPA assets only; full-stack API routes
 # require a container host (Docker, Railway, Render) or Vercel.
 [build]
-  command = "dex build"
-  publish = "build"
+  command = "bun run build && rm -rf ${outDirRel}/server ${outDirRel}/server.exe ${outDirRel}/__ppr ${outDirRel}/__ssg ${outDirRel}/*.map"
+  publish = "${publishDir}"
 
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
 `
+}
 
-const RAILWAY_TOML_CONTENT = `[build]
+function buildRailwayTomlContent(healthcheckPath = '/api/v1/health'): string {
+	return `[build]
   builder = "DOCKERFILE"
   dockerfilePath = "Dockerfile"
 
 [deploy]
-  healthcheckPath = "/api/v1/health"
+  healthcheckPath = "${healthcheckPath}"
   healthcheckTimeout = 60
   restartPolicyType = "ON_FAILURE"
   restartPolicyMaxRetries = 3
 `
+}
 
-const DOCKERFILE_CONTENT = `# syntax=docker/dockerfile:1
+function buildDockerfileContent(outDirRel: string, defaultPort = 7990): string {
+	return `# syntax=docker/dockerfile:1
 
 FROM oven/bun:1-slim AS builder
 WORKDIR /app
 
-ARG DEX_VERSION=v0.6.5
-
-RUN apt-get update \\
-    && apt-get install -y --no-install-recommends ca-certificates curl \\
-    && rm -rf /var/lib/apt/lists/* \\
-    && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/\${DEX_VERSION}/install.sh | DEX_VERSION=\${DEX_VERSION} DEX_INSTALL_DIR=/usr/local/bin bash
-
-COPY package.json bun.lock* ./
-COPY packages/ ./packages/
-RUN bun install --no-progress
-
 COPY . .
-RUN mkdir -p /app/config && dex build
+RUN bun install --no-progress && mkdir -p /app/config && bun run build
 
 FROM debian:bookworm-slim AS runtime
 WORKDIR /app
@@ -61,41 +63,45 @@ RUN apt-get update \\
     && apt-get install -y --no-install-recommends ca-certificates curl \\
     && rm -rf /var/lib/apt/lists/* \\
     && groupadd --system --gid 1001 dex \\
-    && useradd --system --uid 1001 --gid dex --no-create-home dex
+    && useradd --system --uid 1001 --gid dex --no-create-home dex \\
+    && mkdir -p /app/data /app/logs /app/config \\
+    && chown -R dex:dex /app
 
-COPY --from=builder /usr/local/bin/dex /usr/local/bin/dex
-COPY --from=builder --chown=dex:dex /app/build /app/build
+COPY --from=builder --chown=dex:dex /app/${outDirRel} /app/${outDirRel}
 COPY --from=builder --chown=dex:dex /app/config /app/config
 COPY --from=builder --chown=dex:dex /app/package.json /app/package.json
+RUN chown -R dex:dex /app
 
 ENV NODE_ENV=production
-ENV PORT=7990
+ENV PORT=${defaultPort}
 
 USER dex
-EXPOSE 7990
+EXPOSE ${defaultPort}
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \\
-    CMD curl -fsS http://127.0.0.1:7990/api/v1/health || exit 1
+    CMD curl -fsS http://127.0.0.1:\${PORT:-${defaultPort}}/api/v1/health || exit 1
 
-CMD ["dex", "start", "-p"]
+CMD ["./${outDirRel}/server"]
 `
+}
 
-const DOCKER_COMPOSE_CONTENT = `services:
+function buildDockerComposeContent(defaultPort = 7990): string {
+	return `services:
   app:
     build:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "\${PORT:-7990}:7990"
+      - "\${PORT:-${defaultPort}}:\${PORT:-${defaultPort}}"
     environment:
       NODE_ENV: production
-      PORT: "7990"
+      PORT: "\${PORT:-${defaultPort}}"
     env_file:
       - path: .env
         required: false
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7990/api/v1/health"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:\${PORT:-${defaultPort}}/api/v1/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -109,18 +115,21 @@ const DOCKER_COMPOSE_CONTENT = `services:
       - .:/app
       - /app/node_modules
     ports:
-      - "\${PORT:-7990}:7990"
+      - "\${PORT:-${defaultPort}}:\${PORT:-${defaultPort}}"
     environment:
       NODE_ENV: development
-      PORT: "7990"
+      PORT: "\${PORT:-${defaultPort}}"
     env_file:
       - path: .env
         required: false
-    command: sh -c "command -v dex >/dev/null || (apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/v0.6.5/install.sh | DEX_VERSION=v0.6.5 DEX_INSTALL_DIR=/usr/local/bin bash); bun install --no-progress && dex start"
+    command: sh -c "bun install --no-progress && bun run dev"
 `
+}
 
-const DOCKERIGNORE_CONTENT = `node_modules
-build
+function buildDockerignoreContent(outDirRel: string): string {
+	const ignoreOut = outDirRel === 'build' ? 'build' : `${outDirRel}\nbuild`
+	return `node_modules
+${ignoreOut}
 .vercel
 .git
 .gitignore
@@ -137,29 +146,27 @@ build
 coverage
 .cache
 `
+}
 
-const CLOUDFLARE_ASSETSIGNORE_CONTENT = `server
-server.exe
-__ssg
-`
-
-async function resolveAppName(rootDir: string): Promise<string> {
+async function resolveAppName(rootDir: string, overrideName?: unknown): Promise<string> {
 	const fallback = path.basename(rootDir) || 'dex-app'
-	const pkgPath = path.join(rootDir, 'package.json')
-	let rawName = fallback
-	if (existsSync(pkgPath)) {
-		try {
-			const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
-			if (typeof pkg?.name === 'string' && pkg.name.trim()) {
-				rawName = pkg.name.trim()
+	let rawName = typeof overrideName === 'string' && overrideName.trim() ? overrideName.trim() : fallback
+	if (rawName === fallback) {
+		const pkgPath = path.join(rootDir, 'package.json')
+		if (existsSync(pkgPath)) {
+			try {
+				const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
+				if (typeof pkg?.name === 'string' && pkg.name.trim()) {
+					rawName = pkg.name.trim()
+				}
+			} catch (err) {
+				const cause = err instanceof Error ? err.message : String(err)
+				throw new Error(
+					`Failed to parse package.json at ${pkgPath}: ${cause}\n` +
+						`Fix: Ensure package.json contains valid JSON.`,
+					{ cause: err }
+				)
 			}
-		} catch (err) {
-			const cause = err instanceof Error ? err.message : String(err)
-			throw new Error(
-				`Failed to parse package.json at ${pkgPath}: ${cause}\n` +
-					`Fix: Ensure package.json contains valid JSON.`,
-				{ cause: err }
-			)
 		}
 	}
 	const sanitized = rawName
@@ -178,6 +185,19 @@ async function writeIfMissing(rootDir: string, relPath: string, content: string,
 	filesWritten.push(relPath)
 }
 
+async function collectFilesRelative(rootDir: string, targetDir: string): Promise<string[]> {
+	const canonicalRoot = assertSafeRelativePath(path.resolve(rootDir), '.', { allowRoot: true })
+	const canonicalTarget = assertSafeRelativePath(path.resolve(targetDir), '.', { allowRoot: true })
+	const files: string[] = []
+	const glob = new Bun.Glob('**/*')
+	for await (const rel of glob.scan({ cwd: canonicalTarget, onlyFiles: true, dot: true })) {
+		const abs = path.join(canonicalTarget, rel)
+		files.push(path.relative(canonicalRoot, abs).split(path.sep).join('/'))
+	}
+	files.sort()
+	return files
+}
+
 /**
  * Prepare deployment artifacts and configuration files for a target provider.
  */
@@ -188,68 +208,136 @@ export async function dexPrepareProvider(opts: {
 	const rootDir = path.resolve(opts.rootDir)
 	const filesWritten: string[] = []
 
+	const deployCfg = await loadDeployConfig(rootDir)
+	const providerEntry = deployCfg?.[opts.provider]
+	if (providerEntry === false) {
+		throw new Error(
+			`Deploy provider "${opts.provider}" is disabled in Dex deploy configuration (set to false).`
+		)
+	}
+	const providerOpts =
+		providerEntry && typeof providerEntry === 'object' ? (providerEntry as Record<string, any>) : {}
+
+	const projectCfg = await loadDevProjectConfig(rootDir)
+	const { outDirRel } = resolveSafeBuildDir(rootDir, projectCfg)
+
 	switch (opts.provider) {
 		case 'vercel': {
-			const { outputDir } = await dexBuildVercel({ rootDir })
-			const relOut = path.relative(rootDir, outputDir) || '.vercel/output'
-			filesWritten.push(
-				path.join(relOut, 'config.json'),
-				path.join(relOut, 'static'),
-				path.join(relOut, 'functions', 'api.func', 'index.mjs'),
-				path.join(relOut, 'functions', 'api.func', '.vc-config.json'),
-				path.join(relOut, 'functions', 'api.func', 'package.json')
-			)
+			const outDir =
+				typeof providerOpts.outDir === 'string' && providerOpts.outDir.trim()
+					? providerOpts.outDir.trim()
+					: undefined
+			const defineArgs = Array.isArray(providerOpts.defineArgs)
+				? (providerOpts.defineArgs as string[])
+				: undefined
+			const { outputDir } = await dexBuildVercel({ rootDir, outDir, defineArgs })
+			const vercelFiles = await collectFilesRelative(rootDir, outputDir)
+			filesWritten.push(...vercelFiles)
 			break
 		}
 		case 'netlify': {
-			await writeIfMissing(rootDir, 'netlify.toml', NETLIFY_TOML_CONTENT, filesWritten)
+			const publishDir =
+				typeof providerOpts.publish === 'string' && providerOpts.publish.trim()
+					? providerOpts.publish.trim()
+					: outDirRel
+			await writeIfMissing(
+				rootDir,
+				'netlify.toml',
+				buildNetlifyTomlContent(outDirRel, publishDir),
+				filesWritten
+			)
 			break
 		}
 		case 'cloudflare': {
-			const appName = await resolveAppName(rootDir)
+			const appName = await resolveAppName(rootDir, providerOpts.name)
+			const compatibilityDate =
+				typeof providerOpts.compatibilityDate === 'string' && providerOpts.compatibilityDate.trim()
+					? providerOpts.compatibilityDate.trim()
+					: '2025-01-01'
+			const canonicalRoot = assertSafeRelativePath(path.resolve(rootDir), '.', { allowRoot: true })
+			const assetsDirRel =
+				typeof providerOpts.directory === 'string' && providerOpts.directory.trim()
+					? path
+							.relative(
+								canonicalRoot,
+								resolveSafeSubdir(rootDir, providerOpts.directory, 'cloudflare.directory')
+							)
+							.split(path.sep)
+							.join('/')
+					: outDirRel
 			const wranglerToml = `# Dex static/SPA assets mode for Cloudflare Workers/Assets.
 # Note: Static/SPA assets only; full-stack API routes require a container host (Docker, Railway, Render) or Vercel.
 name = "${appName}"
-compatibility_date = "2025-01-01"
+compatibility_date = "${compatibilityDate}"
 compatibility_flags = ["nodejs_compat"]
 
 [assets]
-  directory = "build"
+  directory = "${assetsDirRel}"
   not_found_handling = "single-page-application"
 `
 			await writeIfMissing(rootDir, 'wrangler.toml', wranglerToml, filesWritten)
-			await writeIfMissing(rootDir, 'build/.assetsignore', CLOUDFLARE_ASSETSIGNORE_CONTENT, filesWritten)
+			await writeIfMissing(
+				rootDir,
+				path.posix.join(assetsDirRel, '.assetsignore'),
+				CLOUDFLARE_ASSETSIGNORE_CONTENT,
+				filesWritten
+			)
 			break
 		}
 		case 'railway': {
-			await writeIfMissing(rootDir, 'railway.toml', RAILWAY_TOML_CONTENT, filesWritten)
-			await writeIfMissing(rootDir, 'Dockerfile', DOCKERFILE_CONTENT, filesWritten)
-			await writeIfMissing(rootDir, '.dockerignore', DOCKERIGNORE_CONTENT, filesWritten)
+			const healthcheckPath =
+				typeof providerOpts.healthcheckPath === 'string' && providerOpts.healthcheckPath.trim()
+					? providerOpts.healthcheckPath.trim()
+					: '/api/v1/health'
+			await writeIfMissing(rootDir, 'railway.toml', buildRailwayTomlContent(healthcheckPath), filesWritten)
+			await writeIfMissing(rootDir, 'Dockerfile', buildDockerfileContent(outDirRel), filesWritten)
+			await writeIfMissing(rootDir, '.dockerignore', buildDockerignoreContent(outDirRel), filesWritten)
 			break
 		}
 		case 'render': {
-			const appName = await resolveAppName(rootDir)
+			const appName = await resolveAppName(rootDir, providerOpts.name)
+			const plan =
+				typeof providerOpts.plan === 'string' && providerOpts.plan.trim()
+					? providerOpts.plan.trim()
+					: 'free'
+			const healthCheckPath =
+				typeof providerOpts.healthCheckPath === 'string' && providerOpts.healthCheckPath.trim()
+					? providerOpts.healthCheckPath.trim()
+					: '/api/v1/health'
+			const renderPort =
+				typeof providerOpts.port === 'number' && Number.isFinite(providerOpts.port) && providerOpts.port > 0
+					? Math.floor(providerOpts.port)
+					: 7990
 			const renderYaml = `services:
   - type: web
     name: ${appName}
     runtime: docker
-    plan: free
-    healthCheckPath: /api/v1/health
+    plan: ${plan}
+    healthCheckPath: ${healthCheckPath}
     envVars:
       - key: NODE_ENV
         value: production
       - key: PORT
-        value: "7990"
+        value: "${renderPort}"
 `
 			await writeIfMissing(rootDir, 'render.yaml', renderYaml, filesWritten)
-			await writeIfMissing(rootDir, 'Dockerfile', DOCKERFILE_CONTENT, filesWritten)
-			await writeIfMissing(rootDir, '.dockerignore', DOCKERIGNORE_CONTENT, filesWritten)
+			await writeIfMissing(rootDir, 'Dockerfile', buildDockerfileContent(outDirRel, renderPort), filesWritten)
+			await writeIfMissing(rootDir, '.dockerignore', buildDockerignoreContent(outDirRel), filesWritten)
 			break
 		}
 		case 'docker': {
-			await writeIfMissing(rootDir, 'Dockerfile', DOCKERFILE_CONTENT, filesWritten)
-			await writeIfMissing(rootDir, 'docker-compose.yml', DOCKER_COMPOSE_CONTENT, filesWritten)
-			await writeIfMissing(rootDir, '.dockerignore', DOCKERIGNORE_CONTENT, filesWritten)
+			const dockerPort =
+				typeof providerOpts.port === 'number' && Number.isFinite(providerOpts.port) && providerOpts.port > 0
+					? Math.floor(providerOpts.port)
+					: 7990
+			await writeIfMissing(rootDir, 'Dockerfile', buildDockerfileContent(outDirRel, dockerPort), filesWritten)
+			await writeIfMissing(
+				rootDir,
+				'docker-compose.yml',
+				buildDockerComposeContent(dockerPort),
+				filesWritten
+			)
+			await writeIfMissing(rootDir, '.dockerignore', buildDockerignoreContent(outDirRel), filesWritten)
 			break
 		}
 		default: {

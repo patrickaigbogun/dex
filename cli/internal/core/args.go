@@ -16,12 +16,22 @@ type ParsedArgs struct {
 	Positional []string
 	Flags      map[string]string
 	BoolFlags  map[string]bool
+	posIndices []int
+}
+
+// PositionalIndex returns the original argv index of the pos-th positional argument, or -1 if out of bounds.
+func (p ParsedArgs) PositionalIndex(pos int) int {
+	if pos < 0 || pos >= len(p.posIndices) {
+		return -1
+	}
+	return p.posIndices[pos]
 }
 
 var knownBoolFlags = map[string]bool{
 	"--no-install":       true,
 	"--no-cache":         true,
 	"--no-watch":         true,
+	"--no-push":          true,
 	"--fresh":            true,
 	"--all":              true,
 	"--force":            true,
@@ -55,8 +65,16 @@ func ParseArgs(argv []string) ParsedArgs {
 
 	for i := 0; i < len(argv); i++ {
 		a := argv[i]
-		if !strings.HasPrefix(a, "-") {
+		if a == "--" {
+			for j := i + 1; j < len(argv); j++ {
+				parsed.Positional = append(parsed.Positional, argv[j])
+				parsed.posIndices = append(parsed.posIndices, j)
+			}
+			break
+		}
+		if a == "-" || !strings.HasPrefix(a, "-") {
 			parsed.Positional = append(parsed.Positional, a)
+			parsed.posIndices = append(parsed.posIndices, i)
 			continue
 		}
 

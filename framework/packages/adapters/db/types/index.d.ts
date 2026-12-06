@@ -5,14 +5,34 @@ export interface DexDbClient {
     ping?: () => Promise<boolean> | boolean;
     close?: () => Promise<void> | void;
     getDrizzle?: () => Promise<unknown> | unknown;
+    transaction?: <T>(fn: (tx: any) => Promise<T> | T) => Promise<T>;
+    begin?: <T>(fn: (tx: any) => Promise<T> | T) => Promise<T>;
     query?: (...args: any[]) => any;
     [key: string]: any;
+}
+export interface DexSqlitePragmasConfig {
+    journal_mode?: string | false;
+    journalMode?: string | false;
+    busy_timeout?: number | false;
+    busyTimeout?: number | false;
+    foreign_keys?: boolean | 'ON' | 'OFF' | 0 | 1;
+    foreignKeys?: boolean | 'ON' | 'OFF' | 0 | 1;
+    [pragma: string]: string | number | boolean | undefined;
+}
+export interface DexDbPoolConfig {
+    max?: number;
+    idleTimeout?: number;
+    connectionTimeout?: number;
+    maxLifetime?: number;
 }
 export interface DexDbConfig {
     driver?: DexDbDriver;
     url?: string | (() => string | undefined);
     schema?: Record<string, unknown> | string | string[];
     casing?: 'snake_case' | 'camelCase';
+    sqlitePragmas?: false | DexSqlitePragmasConfig;
+    pool?: DexDbPoolConfig;
+    tls?: boolean | Bun.BunFile | Bun.TLSOptions;
     provider?: DexDbClient;
 }
 export interface DexDbAdapter {
@@ -20,6 +40,7 @@ export interface DexDbAdapter {
     resolveUrl: () => string;
     getClient: () => DexDbClient | SQL | Database;
     getDrizzle: () => Promise<any>;
+    transaction: <T>(fn: (tx: any) => Promise<T> | T) => Promise<T>;
     ping: () => Promise<boolean>;
     close: () => Promise<void>;
 }
