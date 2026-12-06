@@ -9,9 +9,15 @@ import {
 	resolveSafeBuildDir,
 	resolveSafeSubdir,
 } from '../internal'
+import { scanFrontendBunUsage, scanUnsupportedStaticRoutes } from './checks'
 import { dexBuildVercel } from './vercel'
 
 export type DeployProvider = 'vercel' | 'netlify' | 'cloudflare' | 'railway' | 'render' | 'docker'
+
+export type PrepareProviderResult = {
+	filesWritten: string[]
+	warnings: string[]
+}
 
 const ENV_EXAMPLE_CONTENT = `# Dex environment configuration
 NODE_ENV=production
@@ -198,15 +204,49 @@ async function collectFilesRelative(rootDir: string, targetDir: string): Promise
 	return files
 }
 
+async function assertStaticProviderCompatibility(
+	provider: 'cloudflare' | 'netlify',
+	rootDir: string,
+	projectCfg: any,
+	warnings: string[]
+): Promise<void> {
+	const { defaultStrategy, pages, hasApiRoutes } = await scanUnsupportedStaticRoutes(rootDir, projectCfg)
+	if (
+		defaultStrategy === 'ssr' ||
+		defaultStrategy === 'isr' ||
+		defaultStrategy === 'ppr' ||
+		pages.length > 0
+	) {
+		const offending: string[] = []
+		if (defaultStrategy) {
+			offending.push(`config/core/ default renderStrategy: "${defaultStrategy}"`)
+		}
+		for (const page of pages) {
+			offending.push(`${page.file} (${page.strategy})`)
+		}
+		throw new Error(
+			`Deploy provider "${provider}" only supports static/SPA deployments and cannot serve SSR/ISR/PPR routes.\n` +
+				`Unsupported render configuration detected:\n  - ${offending.join('\n  - ')}\n` +
+				`Fix: Switch renderStrategy to "spa" or "ssg", or choose a full-stack deploy target (docker, railway, render, or vercel).`
+		)
+	}
+	if (hasApiRoutes) {
+		warnings.push(
+			`API routes in routes/api/ are not deployed in "${provider}" static/assets mode. To deploy API routes, choose a full-stack target (docker, railway, render, or vercel).`
+		)
+	}
+}
+
 /**
  * Prepare deployment artifacts and configuration files for a target provider.
  */
 export async function dexPrepareProvider(opts: {
 	rootDir: string
 	provider: DeployProvider
-}): Promise<{ filesWritten: string[] }> {
+}): Promise<PrepareProviderResult> {
 	const rootDir = path.resolve(opts.rootDir)
 	const filesWritten: string[] = []
+	const warnings: string[] = []
 
 	const deployCfg = await loadDeployConfig(rootDir)
 	const providerEntry = deployCfg?.[opts.provider]
@@ -233,9 +273,15 @@ export async function dexPrepareProvider(opts: {
 			const { outputDir } = await dexBuildVercel({ rootDir, outDir, defineArgs })
 			const vercelFiles = await collectFilesRelative(rootDir, outputDir)
 			filesWritten.push(...vercelFiles)
+			warnings.push(
+				`Vercel's serverless filesystem is ephemeral, so local logs/dex.log files are not persisted across invocations. ` +
+					`Dex automatically outputs structured JSON logs to stdout/stderr for Vercel Runtime Logs & Observability; ` +
+					`for persistent log files, store logs in Vercel Blob or configure an external log drain.`
+			)
 			break
 		}
 		case 'netlify': {
+			await assertStaticProviderCompatibility('netlify', rootDir, projectCfg, warnings)
 			const publishDir =
 				typeof providerOpts.publish === 'string' && providerOpts.publish.trim()
 					? providerOpts.publish.trim()
@@ -249,6 +295,7 @@ export async function dexPrepareProvider(opts: {
 			break
 		}
 		case 'cloudflare': {
+			await assertStaticProviderCompatibility('cloudflare', rootDir, projectCfg, warnings)
 			const appName = await resolveAppName(rootDir, providerOpts.name)
 			const compatibilityDate =
 				typeof providerOpts.compatibilityDate === 'string' && providerOpts.compatibilityDate.trim()
@@ -346,5 +393,17 @@ compatibility_flags = ["nodejs_compat"]
 	}
 
 	await writeIfMissing(rootDir, '.env.example', ENV_EXAMPLE_CONTENT, filesWritten)
-	return { filesWritten }
+
+	const frontendBunMatches = await scanFrontendBunUsage(rootDir, projectCfg)
+	for (const match of frontendBunMatches) {
+		warnings.push(
+			`Client file "${match.file}" ${match.reason}, which cannot run in browser bundles. Move Bun-specific APIs into a page loader() or routes/api/.`
+		)
+	}
+
+	for (const warning of warnings) {
+		console.warn(`[dex deploy] Warning: ${warning}`)
+	}
+
+	return { filesWritten, warnings }
 }

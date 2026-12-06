@@ -2,6 +2,19 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.12] - 2026-12-06
+
+### Added
+- Native Bun runtime support for Vercel deployments, enabling API routes, server-side rendering, and Bun-native adapters with structured JSON stdout logging for Vercel Runtime Logs and Observability.
+- Explicit deployment guardrails that block Cloudflare and Netlify deployments when server-rendered routes are detected, listing the affected pages and advising static alternatives or full-stack targets.
+- Explicit CLI warnings for ephemeral log files on Vercel, undeployed API routes on static targets, and Bun-specific APIs referenced in browser frontend code.
+
+### Fixed
+- Respected custom build output directories when invoking the Netlify CLI during deployment.
+
+### Changed
+- Updated deployment and logging documentation with a clear target capability breakdown across container hosts, Vercel, Cloudflare, and Netlify.
+
 ## [v0.6.11] - 2026-12-06
 
 ### Fixed

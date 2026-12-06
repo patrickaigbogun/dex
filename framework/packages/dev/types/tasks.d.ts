@@ -26,7 +26,9 @@ export type ResolvedProjectPaths = {
  * while honoring `config.router.*` overrides.
  */
 export declare function resolveProjectPaths(rootDir: string, cfg?: Record<string, any>): ResolvedProjectPaths;
+export declare function resolveGlobalLayoutPath(rootDir: string, layoutsDirRel: string): string | null;
 export declare function ensureGeneratedClientEntry(rootDir: string, paths?: ResolvedProjectPaths, cfg?: Record<string, any>): Promise<void>;
+export declare function stripLoaderExports(source: string, filePath?: string): string;
 /**
  * Bun bundler plugin that strips server-only `loader` exports from page modules
  * so `Bun.build()` drops unused server-only imports and secrets from client bundles.

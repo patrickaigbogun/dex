@@ -21,6 +21,7 @@ export type DexDeployPrepareResult = {
 	filesWritten: string[]
 	outputDir?: string
 	config?: VercelBuildOutputConfig
+	warnings?: string[]
 }
 
 export type DexDeployAdapter = {

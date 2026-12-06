@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { dexPrepareProvider } from '../src/deploy'
+import { dexPrepareProvider, scanFrontendBunUsage, scanUnsupportedStaticRoutes } from '../src/deploy'
 
 const tempDirs: string[] = []
 
@@ -224,5 +224,192 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 		expect(await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')).toBe(customDockerfile)
 		expect(await readFile(path.join(tmpDir, 'railway.toml'), 'utf8')).toBe(customRailway)
 		expect(await readFile(path.join(tmpDir, '.env.example'), 'utf8')).toBe(customEnvExample)
+	})
+})
+
+describe('deploy guardrails and warnings', () => {
+	test('blocks cloudflare and netlify deploys when SSR/ISR/PPR default or per-page strategies exist', async () => {
+		for (const provider of ['cloudflare', 'netlify'] as const) {
+			// 1. Default renderStrategy in config
+			const cfgDir = await makeTempDir(`dex-block-cfg-${provider}-`)
+			await writeFile(
+				path.join(cfgDir, 'dex.config.ts'),
+				`export default { renderStrategy: 'ssr' }\n`,
+				'utf8'
+			)
+			await expect(dexPrepareProvider({ rootDir: cfgDir, provider })).rejects.toThrow(
+				/ssr[\s\S]*spa[\s\S]*ssg[\s\S]*docker, railway, render, or vercel/i
+			)
+			expect(existsSync(path.join(cfgDir, 'wrangler.toml'))).toBe(false)
+			expect(existsSync(path.join(cfgDir, 'netlify.toml'))).toBe(false)
+
+			// 2. Per-page metadata.renderStrategy and export const render
+			const pageDir = await makeTempDir(`dex-block-page-${provider}-`)
+			await mkdir(path.join(pageDir, 'web', 'pages', 'admin'), { recursive: true })
+			await writeFile(
+				path.join(pageDir, 'web', 'pages', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'spa' }\nexport default function Home() { return <main>Home</main> }\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(pageDir, 'web', 'pages', 'dash.tsx'),
+				`export const metadata = { renderStrategy: 'ppr' }\nexport default function Dash() { return <main>Dash</main> }\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(pageDir, 'web', 'pages', 'admin', 'stats.tsx'),
+				`export const render = 'isr'\nexport default function Stats() { return <main>Stats</main> }\n`,
+				'utf8'
+			)
+
+			const scan = await scanUnsupportedStaticRoutes(pageDir, {})
+			expect(scan.defaultStrategy).toBeUndefined()
+			expect(scan.pages).toEqual([
+				{ file: 'web/pages/admin/stats.tsx', strategy: 'isr' },
+				{ file: 'web/pages/dash.tsx', strategy: 'ppr' },
+			])
+
+			await expect(dexPrepareProvider({ rootDir: pageDir, provider })).rejects.toThrow(
+				/web\/pages\/admin\/stats\.tsx \(isr\)[\s\S]*web\/pages\/dash\.tsx \(ppr\)/
+			)
+		}
+	})
+
+	test('warns on cloudflare and netlify when routes/api/ exists', async () => {
+		for (const provider of ['cloudflare', 'netlify'] as const) {
+			const dir = await makeTempDir(`dex-api-warn-${provider}-`)
+			await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+			await writeFile(
+				path.join(dir, 'routes', 'api', 'index.ts'),
+				`export const api = {}\n`,
+				'utf8'
+			)
+
+			const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const res = await dexPrepareProvider({ rootDir: dir, provider })
+				expect(res.warnings.length).toBeGreaterThanOrEqual(1)
+				expect(
+					res.warnings.some(
+						(w) =>
+							w.includes('routes/api/') &&
+							w.includes('static/assets mode') &&
+							w.includes('vercel')
+					)
+				).toBe(true)
+				expect(warnSpy).toHaveBeenCalled()
+				expect(String(warnSpy.mock.calls[0]?.[0])).toContain('[dex deploy] Warning:')
+			} finally {
+				warnSpy.mockRestore()
+			}
+		}
+	})
+
+	test('warns on client-side Bun.* / bun: usage while ignoring server-only loader() code', async () => {
+		const dir = await makeTempDir('dex-frontend-bun-')
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'components'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+
+		// Server-only loader() using Bun.file and bun:sqlite should NOT be flagged
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'safe-loader.tsx'),
+			`import { Database } from 'bun:sqlite'
+export async function loader() {
+	const db = new Database(':memory:')
+	const text = await Bun.file('README.md').text()
+	return { ok: Boolean(db), text }
+}
+export default function SafePage() {
+	return <main>Safe client component</main>
+}
+`,
+			'utf8'
+		)
+
+		// Public asset script should NOT be scanned
+		await writeFile(
+			path.join(dir, 'web', 'public', 'ignored.js'),
+			`console.log(Bun.version)\n`,
+			'utf8'
+		)
+
+		// Client component using Bun.version SHOULD be flagged
+		await writeFile(
+			path.join(dir, 'web', 'components', 'BadBanner.tsx'),
+			`export function BadBanner() {
+	return <div>{Bun.version}</div>
+}
+`,
+			'utf8'
+		)
+
+		// Client module importing bun:sqlite directly SHOULD be flagged
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'bad-client.tsx'),
+			`import { Database } from 'bun:sqlite'
+export default function BadClient() {
+	const db = new Database(':memory:')
+	return <main>{String(Boolean(db))}</main>
+}
+`,
+			'utf8'
+		)
+
+		const matches = await scanFrontendBunUsage(dir, {})
+		expect(matches.map((m) => m.file)).toEqual([
+			'web/components/BadBanner.tsx',
+			'web/pages/bad-client.tsx',
+		])
+
+		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const res = await dexPrepareProvider({ rootDir: dir, provider: 'docker' })
+			expect(
+				res.warnings.some(
+					(w) =>
+						w.includes('web/components/BadBanner.tsx') &&
+						w.includes('loader()') &&
+						w.includes('routes/api/')
+				)
+			).toBe(true)
+			expect(
+				res.warnings.some(
+					(w) =>
+						w.includes('web/pages/bad-client.tsx') &&
+						w.includes('bun:sqlite') &&
+						w.includes('loader()')
+				)
+			).toBe(true)
+			expect(res.warnings.some((w) => w.includes('safe-loader.tsx'))).toBe(false)
+			expect(res.warnings.some((w) => w.includes('ignored.js'))).toBe(false)
+		} finally {
+			warnSpy.mockRestore()
+		}
+	})
+
+	test('emits Vercel ephemeral logs/dex.log and Observability warning', async () => {
+		const dir = await makeTempDir('dex-vercel-log-warn-')
+		const { symlink } = await import('node:fs/promises')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+
+		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const res = await dexPrepareProvider({ rootDir: dir, provider: 'vercel' })
+			expect(
+				res.warnings.some(
+					(w) =>
+						w.includes('ephemeral') &&
+						w.includes('logs/dex.log') &&
+						w.includes('stdout') &&
+						w.includes('Vercel Runtime Logs & Observability') &&
+						w.includes('Vercel Blob')
+				)
+			).toBe(true)
+			expect(warnSpy).toHaveBeenCalled()
+			expect(String(warnSpy.mock.calls[0]?.[0])).toContain('[dex deploy] Warning:')
+		} finally {
+			warnSpy.mockRestore()
+		}
 	})
 })

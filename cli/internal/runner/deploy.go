@@ -5,8 +5,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/patrickaigbogun/dex/cli/internal/core"
 )
 
 // ValidDeployProviders lists the supported deployment targets for `dex deploy`.
@@ -57,22 +60,73 @@ var deploySpecs = map[string]deployCommandSpec{
 }
 
 func deployCommandFor(provider string, prod bool) (string, []string, bool) {
+	return deployCommandForOutDir(provider, prod, "build")
+}
+
+func deployCommandForOutDir(provider string, prod bool, outDir string) (string, []string, bool) {
 	spec, ok := deploySpecs[provider]
 	if !ok {
 		return "", nil, false
 	}
+	var args []string
 	if prod {
-		return spec.bin, slices.Clone(spec.prodArgs), true
+		args = slices.Clone(spec.prodArgs)
+	} else {
+		args = slices.Clone(spec.args)
 	}
-	return spec.bin, slices.Clone(spec.args), true
+	if provider == "netlify" {
+		if strings.TrimSpace(outDir) == "" {
+			outDir = "build"
+		}
+		for i, a := range args {
+			if strings.HasPrefix(a, "--dir=") {
+				args[i] = "--dir=" + outDir
+			}
+		}
+	}
+	return spec.bin, args, true
 }
 
 func deployCommandHint(provider string, prod bool) string {
-	bin, args, ok := deployCommandFor(provider, prod)
+	return deployCommandHintForOutDir(provider, prod, "build")
+}
+
+func deployCommandHintForOutDir(provider string, prod bool, outDir string) string {
+	bin, args, ok := deployCommandForOutDir(provider, prod, outDir)
 	if !ok {
 		return ""
 	}
 	return bin + " " + strings.Join(args, " ")
+}
+
+func resolveDeployOutDir(projectRoot string) (string, error) {
+	outDir := "build"
+	absRoot, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return "", err
+	}
+	loc, err := core.FindProjectRoot(absRoot)
+	if err != nil {
+		return "", err
+	}
+	if loc != nil && filepath.Clean(loc.Root) == filepath.Clean(absRoot) {
+		cfg, err := core.LoadDexConfig(loc)
+		if err != nil {
+			return "", fmt.Errorf("failed to load Dex config (%s): %w", loc.ConfigPath, err)
+		}
+		if cfg != nil && strings.TrimSpace(cfg.BuildOutDir) != "" {
+			outDir = strings.TrimSpace(cfg.BuildOutDir)
+		}
+	}
+	resolvedOutDir, err := core.SafeJoin(projectRoot, outDir)
+	if err != nil {
+		return "", err
+	}
+	relOutDir, err := filepath.Rel(filepath.Clean(projectRoot), resolvedOutDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(relOutDir), nil
 }
 
 // CmdDeploy prepares deployment artifacts for the target provider and invokes its CLI unless --dry-run is set.
@@ -85,7 +139,12 @@ func cmdDeploy(out io.Writer, projectRoot, provider string, dryRun, prod bool) e
 		return fmt.Errorf("unsupported deploy provider %q (expected one of: %s)", provider, strings.Join(ValidDeployProviders, ", "))
 	}
 
-	script := "import { dexPrepareProvider } from '@dex/dev'; const provider = process.env.DEX_DEPLOY_PROVIDER; if (!provider) throw new Error('Missing DEX_DEPLOY_PROVIDER'); const res = await dexPrepareProvider({ rootDir: process.cwd(), provider: provider as any }); if (res.filesWritten.length > 0) { console.log('Generated deployment files:'); for (const f of res.filesWritten) console.log('  - ' + f); }"
+	outDir, err := resolveDeployOutDir(projectRoot)
+	if err != nil {
+		return err
+	}
+
+	script := "import { dexPrepareProvider } from '@dex/dev'; const provider = process.env.DEX_DEPLOY_PROVIDER; if (!provider) throw new Error('Missing DEX_DEPLOY_PROVIDER'); const res = (await dexPrepareProvider({ rootDir: process.cwd(), provider: provider as any })) as { filesWritten: string[]; warnings?: string[] }; if (res.filesWritten.length > 0) { console.log('Generated deployment files:'); for (const f of res.filesWritten) console.log('  - ' + f); } if (Array.isArray(res.warnings) && res.warnings.length > 0) { console.warn('Warnings:'); for (const w of res.warnings) console.warn('  - ' + w); }"
 
 	extraEnv := map[string]string{
 		"DEX_DEPLOY_PROVIDER": provider,
@@ -94,8 +153,8 @@ func cmdDeploy(out io.Writer, projectRoot, provider string, dryRun, prod bool) e
 		return err
 	}
 
-	bin, args, _ := deployCommandFor(provider, prod)
-	hint := deployCommandHint(provider, prod)
+	bin, args, _ := deployCommandForOutDir(provider, prod, outDir)
+	hint := deployCommandHintForOutDir(provider, prod, outDir)
 
 	if dryRun {
 		fmt.Fprintf(out, "\nPrepared %s deployment config (dry-run; did not deploy). Run: %s\n", provider, hint)

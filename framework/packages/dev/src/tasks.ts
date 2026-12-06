@@ -179,7 +179,7 @@ function toRelativeImportSpecifier(fromDir: string, targetAbs: string, stripTsEx
 	return rel.startsWith('.') ? rel : `./${rel}`
 }
 
-function resolveGlobalLayoutPath(rootDir: string, layoutsDirRel: string): string | null {
+export function resolveGlobalLayoutPath(rootDir: string, layoutsDirRel: string): string | null {
 	const searchDirs = [layoutsDirRel]
 	if (layoutsDirRel !== 'web/layouts') {
 		searchDirs.push('web/layouts')
@@ -584,7 +584,7 @@ function isDefinePropertyLoaderCall(node: ts.CallExpression): boolean {
 	)
 }
 
-function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
+export function stripLoaderExports(source: string, filePath = 'page.tsx'): string {
 	const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, getScriptKind(filePath))
 	const edits: TextEdit[] = []
 

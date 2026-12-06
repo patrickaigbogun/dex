@@ -33,6 +33,9 @@ describe('@dex/deploy-vercel', () => {
 		expect(res.filesWritten).toContain('.vercel/output/config.json')
 		expect(res.filesWritten).toContain('.vercel/output/functions/api.func/index.mjs')
 		expect(res.filesWritten).toContain('.env.example')
+		expect(
+			res.warnings?.some((w) => w.includes('logs/dex.log') && w.includes('Observability'))
+		).toBe(true)
 
 		const configPath = path.join(dir, '.vercel', 'output', 'config.json')
 		expect(existsSync(configPath)).toBe(true)
@@ -64,7 +67,7 @@ describe('@dex/deploy-vercel', () => {
 		expect(existsSync(funcEntryPath)).toBe(true)
 
 		expect(JSON.parse(await readFile(vcConfigPath, 'utf8'))).toEqual({
-			runtime: 'nodejs20.x',
+			runtime: 'bun1.x',
 			handler: 'index.mjs',
 			launcherType: 'Nodejs',
 			shouldAddHelpers: true,

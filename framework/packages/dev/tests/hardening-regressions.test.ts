@@ -387,7 +387,7 @@ export default function DashPage() {
 			'utf8'
 		)
 
-		const { outputDir } = await dexBuildVercel({ rootDir: dir })
+		const { outputDir, config } = await dexBuildVercel({ rootDir: dir })
 
 		// __ppr/ was generated in build/ by dexPrerender, but MUST be excluded from .vercel/output/static/
 		expect(existsSync(path.join(dir, 'build', '__ppr', 'dash', 'prelude.html'))).toBe(true)
@@ -395,11 +395,22 @@ export default function DashPage() {
 		expect(existsSync(path.join(outputDir, 'static', '__ssg'))).toBe(false)
 		expect(existsSync(path.join(outputDir, 'static', 'server'))).toBe(false)
 
+		const fsIdx = config.routes.findIndex((r) => r.handle === 'filesystem')
+		const catchAllIdx = config.routes.findIndex((r) => r.src === '/(.*)' && r.dest === '/api')
+		expect(fsIdx).toBeGreaterThanOrEqual(0)
+		expect(catchAllIdx).toBeGreaterThan(fsIdx)
+
 		const funcEntryPath = path.join(outputDir, 'functions', 'api.func', 'index.mjs')
 		const funcMod = await import(pathToFileURL(funcEntryPath).href + `?t=${Date.now()}`)
 		const res = await funcMod.default.fetch(new Request('http://localhost/api/ping'))
 		expect(res.status).toBe(200)
 		expect(await res.json()).toEqual({ pong: true, via: 'export-const-api' })
+
+		const dashRes = await funcMod.default.fetch(
+			new Request('http://localhost/dash', { headers: { accept: 'text/html' } })
+		)
+		expect(dashRes.status).toBe(200)
+		expect(dashRes.headers.get('x-dex-render')).toBe('ppr')
 	})
 
 	it('rejects apiPrefix: "/" for Vercel builds', async () => {
@@ -410,7 +421,7 @@ export default function DashPage() {
 		await expect(dexBuildVercel({ rootDir: dir })).rejects.toThrow(/non-root apiPrefix/)
 	})
 
-	it('rejects bun:sqlite imports when targeting Vercel Node 20 serverless runtime', async () => {
+	it('supports bun:sqlite imports when targeting Vercel bun1.x serverless runtime', async () => {
 		const dir = await makeTempDir('dex-vercel-bun-sqlite-')
 		await symlink(NODE_MODULES_SRC, path.join(dir, 'node_modules'))
 		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
@@ -426,6 +437,16 @@ export const api = new Elysia().get('/db', () => {
 			'utf8'
 		)
 
-		await expect(dexBuildVercel({ rootDir: dir })).rejects.toThrow(/nodejs20\.x[\s\S]*bun:sqlite/)
+		const { outputDir } = await dexBuildVercel({ rootDir: dir })
+		const vcConfig = JSON.parse(
+			await readFile(path.join(outputDir, 'functions', 'api.func', '.vc-config.json'), 'utf8')
+		)
+		expect(vcConfig.runtime).toBe('bun1.x')
+
+		const funcEntryPath = path.join(outputDir, 'functions', 'api.func', 'index.mjs')
+		const funcMod = await import(pathToFileURL(funcEntryPath).href + `?t=${Date.now()}`)
+		const res = await funcMod.default.fetch(new Request('http://localhost/api/db'))
+		expect(res.status).toBe(200)
+		expect(await res.json()).toEqual({ ok: 1 })
 	})
 })

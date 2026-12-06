@@ -90,6 +90,9 @@ func assertDeployBunLog(t *testing.T, bunLog, wantProjectDir, wantProvider strin
 	if !strings.Contains(gotArgs, "dexPrepareProvider") {
 		t.Fatalf("expected bun args to invoke dexPrepareProvider, got %q", gotArgs)
 	}
+	if !strings.Contains(gotArgs, "Array.isArray(res.warnings) && res.warnings.length > 0") {
+		t.Fatalf("expected bun args to check and print res.warnings, got %q", gotArgs)
+	}
 }
 
 func TestCmdDeploy_AllProvidersDryRunMissingCLIAndExec(t *testing.T) {
@@ -250,4 +253,98 @@ func TestCmdDeploy_BunFailureAbortsBeforeVercel(t *testing.T) {
 	if _, err := os.Stat(vercelLog); !os.IsNotExist(err) {
 		t.Fatalf("expected vercel CLI NOT to be invoked after bun failure, stat err=%v", err)
 	}
+}
+
+func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
+	tmpBin := t.TempDir()
+	bunLog := filepath.Join(tmpBin, "bun.log")
+	netlifyLog := filepath.Join(tmpBin, "netlify.log")
+
+	fakeBun := filepath.Join(tmpBin, "bun")
+	if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nprintf 'CWD=%s\\nPROVIDER=%s\\nARGS=%s\\n' \"$(pwd)\" \"$DEX_DEPLOY_PROVIDER\" \"$*\" > \""+bunLog+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeNetlify := filepath.Join(tmpBin, "netlify")
+	if err := os.WriteFile(fakeNetlify, []byte("#!/bin/sh\nprintf '%s\\n%s\\n' \"$(pwd)\" \"$*\" > \""+netlifyLog+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmpBin)
+
+	t.Run("config/core/build.ts custom outDir", func(t *testing.T) {
+		projectDir := t.TempDir()
+		coreDir := filepath.Join(projectDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "index.ts"), []byte("import build from './build'\nexport default { ...build, build }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "build.ts"), []byte("export default {\n  mode: 'spa',\n  outDir: 'dist',\n}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_ = os.Remove(bunLog)
+		_ = os.Remove(netlifyLog)
+		var dryOut bytes.Buffer
+		if err := cmdDeploy(&dryOut, projectDir, "netlify", true, false); err != nil {
+			t.Fatalf("cmdDeploy netlify dry-run failed: %v", err)
+		}
+		assertDeployBunLog(t, bunLog, projectDir, "netlify")
+		if !strings.Contains(dryOut.String(), "netlify deploy --dir=dist") {
+			t.Fatalf("expected dry-run hint to contain 'netlify deploy --dir=dist', got %q", dryOut.String())
+		}
+		if _, err := os.Stat(netlifyLog); !os.IsNotExist(err) {
+			t.Fatalf("expected netlify CLI not to be invoked on --dry-run")
+		}
+
+		_ = os.Remove(bunLog)
+		_ = os.Remove(netlifyLog)
+		var prodOut bytes.Buffer
+		if err := cmdDeploy(&prodOut, projectDir, "netlify", false, true); err != nil {
+			t.Fatalf("cmdDeploy netlify prod failed: %v", err)
+		}
+		assertDeployBunLog(t, bunLog, projectDir, "netlify")
+		raw, err := os.ReadFile(netlifyLog)
+		if err != nil {
+			t.Fatalf("expected netlify CLI to be invoked: %v", err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 2 || strings.TrimSpace(lines[1]) != "deploy --prod --dir=dist" {
+			t.Fatalf("unexpected netlify invocation: %q", string(raw))
+		}
+	})
+
+	t.Run("dex.config.json custom outDir", func(t *testing.T) {
+		projectDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"custom/out"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_ = os.Remove(bunLog)
+		var dryOut bytes.Buffer
+		if err := cmdDeploy(&dryOut, projectDir, "netlify", true, false); err != nil {
+			t.Fatalf("cmdDeploy netlify dry-run failed: %v", err)
+		}
+		assertDeployBunLog(t, bunLog, projectDir, "netlify")
+		if !strings.Contains(dryOut.String(), "netlify deploy --dir=custom/out") {
+			t.Fatalf("expected dry-run hint to contain 'netlify deploy --dir=custom/out', got %q", dryOut.String())
+		}
+	})
+
+	t.Run("rejects escaping outDir before invoking bun", func(t *testing.T) {
+		projectDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"../escape"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_ = os.Remove(bunLog)
+		var dryOut bytes.Buffer
+		err := cmdDeploy(&dryOut, projectDir, "netlify", true, false)
+		if err == nil || !strings.Contains(err.Error(), "unsafe path") {
+			t.Fatalf("expected unsafe path error, got %v", err)
+		}
+		if _, statErr := os.Stat(bunLog); !os.IsNotExist(statErr) {
+			t.Fatalf("expected bun NOT to be invoked when outDir is unsafe, stat err=%v", statErr)
+		}
+	})
 }

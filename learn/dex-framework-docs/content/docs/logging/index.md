@@ -5,7 +5,7 @@ description: "Use structured logging with request correlation IDs, rotating logs
 
 # Logging
 
-Dex includes structured logging for both development and production. Logs write to stdout and rotate into `logs/dex.log` without any external logging packages.
+Dex includes structured logging for both development and production. On server and container runtimes, logs write to `stdout` and rotate into `logs/dex.log` without any external logging packages. See [Deployment Target Behavior](#deployment-target-behavior) for serverless and static hosting targets.
 
 ## Enabling Server Logging
 
@@ -81,6 +81,14 @@ If you assemble a custom server entry, you can wire these pieces directly using 
 
 Set `DEX_LOG_LEVEL` to `debug`, `info`, `warn`, or `error` at runtime to change log verbosity without rebuilding.
 
+## Deployment Target Behavior
+
+How `logs/dex.log` and `stdout`/`stderr` behave depends on where you host your application:
+
+- **Full-Stack Container Targets (`docker`, `railway`, `render`)**: Running the compiled `build/server` binary supports persistent `logs/dex.log` rotation alongside `stdout` and `stderr`. Mount persistent storage on your configured `dir` (default `logs`) if you want rotated log files kept across container restarts.
+- **Vercel (`bun1.x` Serverless Runtime)**: Vercel's serverless filesystem is ephemeral, so `logs/dex.log` is not persisted across invocations. Dex outputs structured JSON logs to `stdout` and `stderr` for Vercel Runtime Logs and Observability. Running `dex deploy vercel` prints a warning reminding you of this behavior and notes Vercel Blob or log drains if you need persistent log files.
+- **Cloudflare Assets and Netlify**: These targets host static, SPA, and SSG output only. Because no Dex server process runs on these hosts, server-side `logger` output and `logs/dex.log` rotation do not apply.
+
 ## Next
 
-Read [Security](../security/) to configure CSRF protection and security defaults, [Server Package Reference](../packages/server) for compression and fonts, and [Production Build](../deployment/production-build) for running the compiled server.
+Read [Security](../security/) to configure CSRF protection and security defaults, [Server Package Reference](../packages/server) for compression and fonts, [Production Build](../deployment/production-build) for running the compiled server, and [Deployment Platforms](../deployment/platforms) for target-specific behavior.

@@ -1,10 +1,9 @@
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
 import { assertSafeRelativePath } from '@dex/shared'
-import ts from 'typescript'
 import {
 	computeShortHash,
 	ensureTailwindAvailable,
@@ -15,7 +14,14 @@ import {
 	resolveSafeSubdir,
 	updateBuildHtmlCacheBusting,
 } from '../internal'
-import { dexBuildClient, dexPrepareBuild, dexPrerender, resolveProjectPaths } from '../tasks'
+import {
+	dexBuildClient,
+	dexPrepareBuild,
+	dexPrerender,
+	resolveGlobalLayoutPath,
+	resolveProjectPaths,
+} from '../tasks'
+import { scanUnsupportedStaticRoutes } from './checks'
 
 export type VercelBuildOptions = {
 	rootDir: string
@@ -83,40 +89,10 @@ async function copyStaticArtifacts(buildDir: string, staticDir: string): Promise
 	}
 }
 
-function findBunBuiltinImportsInBundle(code: string, filename = 'index.mjs'): string[] {
-	const found = new Set<string>()
-	const sf = ts.createSourceFile(filename, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-	const isBunSpecifier = (spec: string): boolean => spec === 'bun' || spec.startsWith('bun:')
-
-	const visit = (node: ts.Node) => {
-		if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-			if (isBunSpecifier(node.moduleSpecifier.text)) {
-				found.add(node.moduleSpecifier.text)
-			}
-		} else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-			if (isBunSpecifier(node.moduleSpecifier.text)) {
-				found.add(node.moduleSpecifier.text)
-			}
-		} else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
-			const arg = node.arguments[0]!
-			if (ts.isStringLiteralLike(arg) && isBunSpecifier(arg.text)) {
-				const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require'
-				const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword
-				if (isRequire || isDynamicImport) {
-					found.add(arg.text)
-				}
-			}
-		}
-		ts.forEachChild(node, visit)
-	}
-
-	visit(sf)
-	return [...found]
-}
-
 function buildVercelConfig(
 	subdomains: Record<string, string>,
-	apiPrefix = '/api'
+	apiPrefix = '/api',
+	hasServerRoutes = false
 ): VercelBuildOutputConfig {
 	const routes: VercelConfigRoute[] = [
 		{
@@ -166,7 +142,7 @@ function buildVercelConfig(
 
 	routes.push(
 		{ handle: 'filesystem' },
-		{ src: '/(.*)', dest: '/index.html' }
+		{ src: '/(.*)', dest: hasServerRoutes ? '/api' : '/index.html' }
 	)
 
 	return {
@@ -271,6 +247,11 @@ export async function dexBuildVercel(
 
 	await copyStaticArtifacts(buildDir, staticDir)
 
+	// Check if SSR/ISR/PPR routes exist so we can mount createDexRenderer + dexSpaFallback on bun1.x
+	const staticScan = await scanUnsupportedStaticRoutes(rootDir, projectCfg)
+	const hasServerRoutes =
+		Boolean(staticScan.defaultStrategy) || staticScan.pages.length > 0
+
 	// Check if generated routes declare any loaders so /__dex/data can serve loader data when present
 	let hasAnyLoader = false
 	const routesAbs = path.join(rootDir, paths.outRoutesTs)
@@ -284,23 +265,85 @@ export async function dexBuildVercel(
 		}
 	}
 
-	// 8. Bundle Elysia API routes into serverless function
+	const buildIndexHtml = path.join(buildDir, 'index.html')
+	const mountSsrRenderer = hasServerRoutes && existsSync(routesAbs) && existsSync(buildIndexHtml)
+	if (mountSsrRenderer) {
+		const runtimeDir = path.join(funcDir, '__dex')
+		await mkdir(runtimeDir, { recursive: true })
+		await cp(buildIndexHtml, path.join(runtimeDir, 'index.html'), { force: true })
+		const buildPprDir = path.join(buildDir, '__ppr')
+		if (existsSync(buildPprDir)) {
+			await cp(buildPprDir, path.join(runtimeDir, '__ppr'), { recursive: true, force: true })
+		}
+		const buildSsgDir = path.join(buildDir, '__ssg')
+		if (existsSync(buildSsgDir)) {
+			await cp(buildSsgDir, path.join(runtimeDir, '__ssg'), { recursive: true, force: true })
+		}
+	}
+
+	// 8. Bundle Elysia API routes into serverless function (targeting native bun1.x)
 	const tempEntryPath = path.join(rootDir, `.dex-vercel-api-${process.pid}-${Date.now()}.ts`)
 	const apiEntryRelRaw = resolveApiEntryRel(rootDir)
 	const apiEntryRel = apiEntryRelRaw ? `./${apiEntryRelRaw.split(path.sep).join('/')}` : null
-	const routesImportRel = hasAnyLoader
+	const shouldImportRoutes = mountSsrRenderer || hasAnyLoader
+	const routesImportRel = shouldImportRoutes
 		? `./${path.relative(rootDir, routesAbs).split(path.sep).join('/')}`
 		: null
+	const layoutsAbs = path.join(rootDir, paths.outLayoutsTs)
+	const layoutsImportRel =
+		mountSsrRenderer && existsSync(layoutsAbs)
+			? `./${path.relative(rootDir, layoutsAbs).split(path.sep).join('/')}`
+			: null
+	const globalLayoutRelRaw = mountSsrRenderer
+		? resolveGlobalLayoutPath(rootDir, paths.layoutsDir)
+		: null
+	const globalLayoutImportRel = globalLayoutRelRaw
+		? `./${globalLayoutRelRaw.split(path.sep).join('/')}`
+		: null
 
-	const entryLines: string[] = [`import { Elysia } from 'elysia'`]
+	const serverImports = mountSsrRenderer
+		? ['createDexRenderer', 'createLogger', 'dexLoggerPlugin', 'dexSpaFallback', 'setDefaultLogger']
+		: ['createLogger', 'dexLoggerPlugin', 'setDefaultLogger']
+
+	const entryLines: string[] = [
+		`import { Elysia } from 'elysia'`,
+		`import { ${serverImports.join(', ')} } from '@dex/server'`,
+	]
+	if (mountSsrRenderer) {
+		entryLines.push(`import path from 'node:path'`)
+		entryLines.push(`import { fileURLToPath } from 'node:url'`)
+	}
 	if (apiEntryRel) {
 		entryLines.push(`import * as apiMod from ${JSON.stringify(apiEntryRel)}`)
 	}
 	if (routesImportRel) {
-		entryLines.push(`import { findMatchingRoute } from '@dex/router/client'`)
+		if (!mountSsrRenderer) {
+			entryLines.push(`import { findMatchingRoute } from '@dex/router/client'`)
+		}
 		entryLines.push(`import { routes as dexRoutes } from ${JSON.stringify(routesImportRel)}`)
 	}
+	if (layoutsImportRel) {
+		entryLines.push(`import { layouts as dexLayouts } from ${JSON.stringify(layoutsImportRel)}`)
+	}
+	if (globalLayoutImportRel) {
+		entryLines.push(`import * as globalLayoutMod from ${JSON.stringify(globalLayoutImportRel)}`)
+	}
 	entryLines.push(``)
+
+	const rawLogLevel =
+		typeof projectCfg?.server?.logging === 'object' && projectCfg.server.logging
+			? projectCfg.server.logging.level
+			: undefined
+	const logLevelPart =
+		rawLogLevel === 'debug' || rawLogLevel === 'info' || rawLogLevel === 'warn' || rawLogLevel === 'error'
+			? `level: ${JSON.stringify(rawLogLevel)}, `
+			: ''
+
+	entryLines.push(
+		`const dexLogger = createLogger({ ${logLevelPart}format: 'json', file: false })`,
+		`setDefaultLogger(dexLogger)`,
+		``
+	)
 
 	if (apiEntryRel) {
 		entryLines.push(
@@ -308,22 +351,65 @@ export async function dexBuildVercel(
 		)
 		entryLines.push(`const resolved = typeof candidate === 'function' ? candidate() : candidate`)
 		if (apiPrefix === '/') {
-			entryLines.push(`const app = resolved ? new Elysia().use(resolved) : new Elysia()`)
+			entryLines.push(
+				`const baseApp = new Elysia().use(dexLoggerPlugin({ logger: dexLogger }))`,
+				`const app = resolved ? baseApp.use(resolved) : baseApp`
+			)
 		} else {
 			entryLines.push(
-				`const app = resolved ? new Elysia().group(${JSON.stringify(apiPrefix)}, (api) => api.use(resolved)) : new Elysia()`
+				`const baseApp = new Elysia().use(dexLoggerPlugin({ logger: dexLogger }))`,
+				`const app = resolved ? baseApp.group(${JSON.stringify(apiPrefix)}, (api) => api.use(resolved)) : baseApp`
 			)
 		}
 	} else {
 		const healthBase = apiPrefix === '/' ? '/api' : apiPrefix
 		entryLines.push(
 			`const app = new Elysia()`,
+			`\t.use(dexLoggerPlugin({ logger: dexLogger }))`,
 			`\t.get(${JSON.stringify(`${healthBase}/v1/health`)}, () => ({ ok: true }))`,
 			`\t.get(${JSON.stringify(`${healthBase}/health`)}, () => ({ ok: true }))`
 		)
 	}
 
-	if (routesImportRel) {
+	if (mountSsrRenderer) {
+		const defaultStrategy = projectCfg?.renderStrategy ?? projectCfg?.build?.renderStrategy
+		const fonts = projectCfg?.fonts ?? projectCfg?.server?.fonts
+		const allowedHosts = Array.isArray(projectCfg?.server?.allowedHosts)
+			? projectCfg.server.allowedHosts
+			: undefined
+		const hasAllowedHosts = Boolean(allowedHosts && allowedHosts.length > 0)
+		const trustProxy = hasAllowedHosts ? projectCfg?.server?.trustProxy : undefined
+		const ssrSubdomains = hasAllowedHosts ? subdomains : {}
+
+		entryLines.push(
+			``,
+			`const funcDir = import.meta.dir ?? path.dirname(fileURLToPath(import.meta.url))`,
+			`const runtimeDir = path.join(funcDir, '__dex')`,
+			`const indexHtmlPath = path.join(runtimeDir, 'index.html')`,
+			globalLayoutImportRel
+				? `const GlobalLayout = (globalLayoutMod as any)?.default ?? globalLayoutMod`
+				: `const GlobalLayout = undefined`,
+			`const renderer = createDexRenderer({`,
+			`\troutes: dexRoutes,`,
+			layoutsImportRel ? `\tlayouts: dexLayouts,` : `\tlayouts: undefined,`,
+			`\tGlobalLayout,`,
+			`\tindexHtmlPath,`,
+			defaultStrategy ? `\tdefaultStrategy: ${JSON.stringify(defaultStrategy)},` : `\tdefaultStrategy: undefined,`,
+			fonts ? `\tfonts: ${JSON.stringify(fonts)},` : `\tfonts: undefined,`,
+			`\tpprDir: path.join(runtimeDir, '__ppr'),`,
+			`})`,
+			`app.use(dexSpaFallback({`,
+			`\tindexHtmlPath,`,
+			`\tssgDir: path.join(runtimeDir, '__ssg'),`,
+			`\tsubdomains: ${JSON.stringify(ssrSubdomains)},`,
+			fonts ? `\tfonts: ${JSON.stringify(fonts)},` : `\tfonts: {},`,
+			...(trustProxy !== undefined ? [`\ttrustProxy: ${JSON.stringify(trustProxy)},`] : []),
+			...(hasAllowedHosts ? [`\tallowedHosts: ${JSON.stringify(allowedHosts)},`] : []),
+			`\trenderRoute: renderer.renderRoute,`,
+			`\tloadRouteData: renderer.loadRouteData,`,
+			`}))`
+		)
+	} else if (routesImportRel) {
 		entryLines.push(
 			``,
 			`app.get('/__dex/data', async ({ request }) => {`,
@@ -373,29 +459,17 @@ export async function dexBuildVercel(
 
 	await writeFile(tempEntryPath, entryLines.join('\n'), 'utf8')
 	try {
-		const detectedBunBuiltins = new Set<string>()
 		let apiBuildResult: Bun.BuildOutput
 		try {
 			apiBuildResult = await Bun.build({
 				entrypoints: [tempEntryPath],
 				outdir: funcDir,
-				target: 'node',
+				target: 'bun',
 				format: 'esm',
 				minify: buildMinify,
 				naming: {
 					entry: 'index.mjs',
 				},
-				plugins: [
-					{
-						name: 'dex-detect-bun-builtins',
-						setup(build) {
-							build.onResolve({ filter: /^bun(:.*)?$/ }, (args) => {
-								detectedBunBuiltins.add(args.path)
-								return undefined
-							})
-						},
-					},
-				],
 			})
 		} catch (err: any) {
 			const logs = Array.isArray(err?.errors) ? err.errors : []
@@ -407,22 +481,6 @@ export async function dexBuildVercel(
 			const details = formatBuildLogs(apiBuildResult.logs)
 			throw new Error(`bun build api.func failed:\n${details || 'Unknown Bun.build() error'}`)
 		}
-
-		const builtFuncPath = path.join(funcDir, 'index.mjs')
-		if (existsSync(builtFuncPath)) {
-			const builtCode = await readFile(builtFuncPath, 'utf8')
-			for (const spec of findBunBuiltinImportsInBundle(builtCode, 'index.mjs')) {
-				detectedBunBuiltins.add(spec)
-			}
-		}
-
-		if (detectedBunBuiltins.size > 0) {
-			const list = [...detectedBunBuiltins].sort().join(', ')
-			throw new Error(
-				`Vercel serverless build (${funcDir}) targets nodejs20.x, which cannot execute Bun-only builtins (${list}).\n` +
-					`Fix: Replace Bun-only imports (such as "bun" or "bun:sqlite") with Node-compatible alternatives, or deploy to a Bun container host (Docker, Railway, Render).`
-			)
-		}
 	} finally {
 		await rm(tempEntryPath, { force: true })
 	}
@@ -431,7 +489,7 @@ export async function dexBuildVercel(
 		path.join(funcDir, '.vc-config.json'),
 		JSON.stringify(
 			{
-				runtime: 'nodejs20.x',
+				runtime: 'bun1.x',
 				handler: 'index.mjs',
 				launcherType: 'Nodejs',
 				shouldAddHelpers: true,
@@ -449,7 +507,7 @@ export async function dexBuildVercel(
 	)
 
 	// 9. Write .vercel/output/config.json
-	const config = buildVercelConfig(subdomains, apiPrefix)
+	const config = buildVercelConfig(subdomains, apiPrefix, hasServerRoutes)
 	await writeFile(path.join(outputDir, 'config.json'), JSON.stringify(config, null, 2) + '\n', 'utf8')
 
 	return { outputDir, config }

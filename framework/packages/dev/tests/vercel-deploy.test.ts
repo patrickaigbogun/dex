@@ -26,23 +26,22 @@ describe('Vercel Build Output API v3 adapter', () => {
 					},
 				})
 
-				// Ensure all workspace packages exist in tmpDir/packages/
+				// Sync current framework workspace packages into tmpDir/packages/
 				const packagesDir = path.join(tmpDir, 'packages')
 				await mkdir(packagesDir, { recursive: true })
-				for (const pkgName of ['core', 'router', 'server', 'pie', 'dev', 'validation']) {
+				for (const pkgName of ['shared', 'core', 'router', 'server', 'pie', 'dev', 'validation']) {
 					const dstPkg = path.join(packagesDir, pkgName)
-					if (!existsSync(dstPkg)) {
-						const srcPkg = path.join(FRAMEWORK_PACKAGES_DIR, pkgName)
-						await cp(srcPkg, dstPkg, {
-							recursive: true,
-							filter: (src) => {
-								const rel = path.relative(srcPkg, src)
-								if (!rel) return true
-								const top = rel.split(path.sep)[0]
-								return top !== 'node_modules' && top !== 'tests'
-							},
-						})
-					}
+					const srcPkg = path.join(FRAMEWORK_PACKAGES_DIR, pkgName)
+					await rm(dstPkg, { recursive: true, force: true })
+					await cp(srcPkg, dstPkg, {
+						recursive: true,
+						filter: (src) => {
+							const rel = path.relative(srcPkg, src)
+							if (!rel) return true
+							const top = rel.split(path.sep)[0]
+							return top !== 'node_modules' && top !== 'tests'
+						},
+					})
 				}
 
 				const installProc = Bun.spawn(['bun', 'install', '--no-progress'], {
@@ -103,7 +102,7 @@ describe('Vercel Build Output API v3 adapter', () => {
 				expect(existsSync(funcEntryPath)).toBe(true)
 
 				const vcConfig = JSON.parse(await readFile(vcConfigPath, 'utf8'))
-				expect(vcConfig.runtime).toBe('nodejs20.x')
+				expect(vcConfig.runtime).toBe('bun1.x')
 				expect(vcConfig.handler).toBe('index.mjs')
 				expect(vcConfig.launcherType).toBe('Nodejs')
 				expect(vcConfig.shouldAddHelpers).toBe(true)
@@ -249,6 +248,8 @@ export default function Home() { return <main>Vercel Home</main> }\n`,
 			expect(res.filesWritten).toContain('.vercel/output/static/index.html')
 			expect(res.filesWritten).toContain('.vercel/output/static/assets/client.js')
 			expect(res.filesWritten).toContain('.env.example')
+			expect(res.warnings.some((w) => w.includes('logs/dex.log') && w.includes('Observability'))).toBe(true)
+			expect(existsSync(path.join(appDir, 'logs', 'dex.log'))).toBe(false)
 			for (const rel of res.filesWritten) {
 				expect(existsSync(path.join(appDir, rel))).toBe(true)
 			}
@@ -271,6 +272,80 @@ export default function Home() { return <main>Vercel Home</main> }\n`,
 				new Request('http://localhost/__dex/data?path=%2Fnonexistent')
 			)
 			expect(missingRes.status).toBe(404)
+		} finally {
+			await rm(appDir, { recursive: true, force: true })
+		}
+	})
+
+	test('dexBuildVercel mounts SSR renderer and routes /(.*) -> /api when SSR routes exist, with structured JSON logging', async () => {
+		const appDir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-ssr-'))
+		try {
+			const { symlink } = await import('node:fs/promises')
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(appDir, 'node_modules'))
+			await mkdir(path.join(appDir, 'web', 'public'), { recursive: true })
+			await mkdir(path.join(appDir, 'web', 'pages'), { recursive: true })
+			await writeFile(
+				path.join(appDir, 'web', 'public', 'index.html'),
+				`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(appDir, 'web', 'pages', 'ssr.tsx'),
+				`import { useLoaderData } from '@dex/router/client'
+export const metadata = { renderStrategy: 'ssr' }
+export async function loader() {
+	return { msg: 'hello-vercel-ssr' }
+}
+export default function SsrPage() {
+	const data = useLoaderData<{ msg: string }>()
+	return <main><h1>SSR: {data?.msg}</h1></main>
+}
+`,
+				'utf8'
+			)
+
+			const { outputDir, config } = await dexBuildVercel({ rootDir: appDir })
+			const routes = config.routes
+			const fsIdx = routes.findIndex((r) => r.handle === 'filesystem')
+			const fallbackIdx = routes.findIndex((r) => r.src === '/(.*)' && r.dest === '/api')
+			expect(fsIdx).toBeGreaterThanOrEqual(0)
+			expect(fallbackIdx).toBeGreaterThan(fsIdx)
+
+			const funcEntryPath = path.join(outputDir, 'functions', 'api.func', 'index.mjs')
+			const funcMod = await import(pathToFileURL(funcEntryPath).href + `?t=${Date.now()}`)
+
+			// Capture stdout to verify structured JSON log line is emitted without creating logs/dex.log
+			const origStdoutWrite = process.stdout.write.bind(process.stdout)
+			const loggedChunks: string[] = []
+			process.stdout.write = ((chunk: string | Uint8Array, ...args: any[]) => {
+				loggedChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+				return origStdoutWrite(chunk, ...args)
+			}) as typeof process.stdout.write
+
+			let ssrRes: Response
+			let html = ''
+			try {
+				ssrRes = await funcMod.default.fetch(
+					new Request('http://localhost/ssr', { headers: { accept: 'text/html' } })
+				)
+				html = await ssrRes.text()
+				await Bun.sleep(10)
+			} finally {
+				process.stdout.write = origStdoutWrite
+			}
+
+			expect(ssrRes.status).toBe(200)
+			expect(ssrRes.headers.get('x-dex-render')).toBe('ssr')
+			expect(html).toContain('hello-vercel-ssr')
+			expect(existsSync(path.join(appDir, 'logs', 'dex.log'))).toBe(false)
+
+			const jsonLogLines = loggedChunks
+				.join('')
+				.split('\n')
+				.map((l) => l.trim())
+				.filter((l) => l.startsWith('{'))
+				.map((l) => JSON.parse(l))
+			expect(jsonLogLines.some((entry) => entry.msg === 'request completed' && entry.path === '/ssr')).toBe(true)
 		} finally {
 			await rm(appDir, { recursive: true, force: true })
 		}
