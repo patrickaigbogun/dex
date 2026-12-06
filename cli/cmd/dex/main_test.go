@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,21 +10,68 @@ import (
 	"testing"
 )
 
+func captureOutput(t *testing.T, fn func() error) (string, string, error) {
+	t.Helper()
+	origOut := os.Stdout
+	origErr := os.Stderr
+	rOut, wOut, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rErr, wErr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = wOut
+	os.Stderr = wErr
+	defer func() {
+		os.Stdout = origOut
+		os.Stderr = origErr
+	}()
+
+	runErr := fn()
+	_ = wOut.Close()
+	_ = wErr.Close()
+
+	var outBuf, errBuf bytes.Buffer
+	_, _ = io.Copy(&outBuf, rOut)
+	_, _ = io.Copy(&errBuf, rErr)
+	_ = rOut.Close()
+	_ = rErr.Close()
+	return outBuf.String(), errBuf.String(), runErr
+}
+
 func TestRunHelpAndVersion(t *testing.T) {
-	if err := run([]string{"--version"}); err != nil {
+	out, _, err := captureOutput(t, func() error {
+		return run([]string{"--version"})
+	})
+	if err != nil {
 		t.Fatalf("expected --version to succeed, got %v", err)
 	}
-	if err := run([]string{"--help"}); err != nil {
-		t.Fatalf("expected --help to succeed, got %v", err)
+	if strings.TrimSpace(out) != "dex "+Version {
+		t.Fatalf("expected --version stdout %q, got %q", "dex "+Version, strings.TrimSpace(out))
 	}
-	if err := run([]string{"pie", "--help"}); err != nil {
-		t.Fatalf("expected pie --help to succeed, got %v", err)
+
+	for _, args := range [][]string{{"--help"}, {"pie", "--help"}, {"api", "-h"}} {
+		helpOut, _, helpErr := captureOutput(t, func() error {
+			return run(args)
+		})
+		if helpErr != nil {
+			t.Fatalf("expected %v to succeed, got %v", args, helpErr)
+		}
+		if !strings.Contains(helpOut, "Usage:") || !strings.Contains(helpOut, "dex pie") {
+			t.Fatalf("expected usage text in stdout for %v, got:\n%s", args, helpOut)
+		}
 	}
-	if err := run([]string{"api", "-h"}); err != nil {
-		t.Fatalf("expected api -h to succeed, got %v", err)
+
+	_, errOut, unknownErr := captureOutput(t, func() error {
+		return run([]string{"unknown-cmd"})
+	})
+	if unknownErr == nil || !strings.Contains(unknownErr.Error(), "Unknown command: unknown-cmd") {
+		t.Fatalf("expected 'Unknown command: unknown-cmd' error, got %v", unknownErr)
 	}
-	if err := run([]string{"unknown-cmd"}); err == nil {
-		t.Fatalf("expected unknown command to return error")
+	if !strings.Contains(errOut, "Usage:") {
+		t.Fatalf("expected usage text on stderr for unknown command, got:\n%s", errOut)
 	}
 }
 
@@ -92,8 +141,18 @@ func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 	if err := run([]string{"db", "drop"}); err == nil {
 		t.Fatalf("expected `dex db drop` to return error")
 	}
-	if err := run([]string{"db", "--help"}); err != nil {
-		t.Fatalf("expected `dex db --help` to return nil, got %v", err)
+	_ = os.Remove(logFile)
+	dbHelpOut, _, dbHelpErr := captureOutput(t, func() error {
+		return run([]string{"db", "--help"})
+	})
+	if dbHelpErr != nil {
+		t.Fatalf("expected `dex db --help` to return nil, got %v", dbHelpErr)
+	}
+	if !strings.Contains(dbHelpOut, "Usage: dex db") {
+		t.Fatalf("expected `dex db --help` stdout to contain 'Usage: dex db', got:\n%s", dbHelpOut)
+	}
+	if _, statErr := os.Stat(logFile); !os.IsNotExist(statErr) {
+		t.Fatalf("expected `dex db --help` NOT to invoke bunx, but %s exists", logFile)
 	}
 
 	// `dex db <subcmd> --help` must forward --help to drizzle-kit
@@ -148,7 +207,12 @@ func TestPiePositionalSpecDispatch(t *testing.T) {
 		t.Fatalf("expected `dex pie openapi.json` to succeed, got %v", err)
 	}
 	defaultOut := filepath.Join(projectDir, ".dex", "generated", "api.ts")
-	if _, err := os.Stat(defaultOut); err != nil {
+	apiBytes, err := os.ReadFile(defaultOut)
+	if err != nil {
 		t.Fatalf("expected generated API at %s, got %v", defaultOut, err)
+	}
+	apiCode := string(apiBytes)
+	if !strings.Contains(apiCode, `prefix: "/api"`) || !strings.Contains(apiCode, "ping: {") || !strings.Contains(apiCode, "get:") {
+		t.Fatalf("expected generated api.ts to contain /api/ping GET route, got:\n%s", apiCode)
 	}
 }

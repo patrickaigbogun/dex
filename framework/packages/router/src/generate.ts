@@ -104,15 +104,14 @@ export function compareRouteSegments(a: RouteSegment[], b: RouteSegment[]): numb
 		}
 	}
 
-	// Fixed-length routes must precede catch-all siblings sharing the same prefix
-	const aHasCatchAll = a.some((s) => s.kind === 'catchAll')
-	const bHasCatchAll = b.some((s) => s.kind === 'catchAll')
-	if (aHasCatchAll !== bHasCatchAll) {
-		return aHasCatchAll ? 1 : -1
-	}
-
-	// More specific route (more segments) comes first
+	// When one route is a prefix of the other, fixed-length routes must precede
+	// catch-all siblings sharing that prefix (e.g. /users/[id] before /users/[id]/[...rest]
+	// and / before /[...catchAll]), while routes with extra static/param segments come first.
 	if (a.length !== b.length) {
+		const nextSeg = a.length < b.length ? b[minLen]! : a[minLen]!
+		if (nextSeg.kind === 'catchAll') {
+			return a.length < b.length ? -1 : 1
+		}
 		return b.length - a.length
 	}
 

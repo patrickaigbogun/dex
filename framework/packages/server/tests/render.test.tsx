@@ -321,6 +321,86 @@ describe('SSR / ISR / PPR server rendering', () => {
 		)
 	})
 
+	it('PPR: streams shell and resumed Suspense hole over real TCP app.listen(0)', async () => {
+		function DynamicHole({ promise }: { promise: Promise<string> }) {
+			const resolved = use(promise)
+			return <div data-hole="tcp-resolved">{resolved}</div>
+		}
+
+		function TcpPprPage() {
+			const asyncHolePromise = new Promise<string>((resolve) => {
+				setTimeout(() => resolve('TCP Dynamic Content'), 35)
+			})
+
+			return (
+				<div>
+					<header>TCP Static Shell</header>
+					<Suspense fallback={<div>TCP Shell Fallback</div>}>
+						<DynamicHole promise={asyncHolePromise} />
+					</Suspense>
+				</div>
+			)
+		}
+
+		const routes = [
+			{
+				file: 'ppr-tcp.tsx',
+				path: '/ppr-tcp',
+				segments: [{ kind: 'static', value: 'ppr-tcp' }],
+				importPage: async () => ({
+					default: TcpPprPage,
+					metadata: {
+						title: 'TCP PPR Page',
+						renderStrategy: 'ppr',
+					},
+				}),
+			},
+		]
+
+		const renderer = createDexRenderer({ routes, indexHtmlPath })
+		const app = new Elysia().use(
+			dexSpaFallback({
+				indexHtmlPath,
+				renderRoute: renderer.renderRoute,
+			})
+		)
+
+		try {
+			app.listen(0)
+			const port = app.server!.port
+			const res = await fetch(`http://127.0.0.1:${port}/ppr-tcp`, {
+				headers: { accept: 'text/html' },
+			})
+			expect(res.status).toBe(200)
+			expect(res.headers.get('x-dex-render')).toBe('ppr')
+			expect(res.headers.get('content-type')).toContain('text/html')
+
+			const reader = res.body!.getReader()
+			const decoder = new TextDecoder()
+			const chunks: string[] = []
+			while (true) {
+				const { done, value } = await reader.read()
+				if (done) break
+				chunks.push(decoder.decode(value, { stream: true }))
+			}
+			chunks.push(decoder.decode())
+			const fullHtml = chunks.join('')
+
+			expect(chunks.length).toBeGreaterThanOrEqual(2)
+			expect(chunks[0]).toContain('TCP Static Shell')
+			expect(chunks[0]).toContain('TCP Shell Fallback')
+			expect(fullHtml).toContain('<title>TCP PPR Page</title>')
+			expect(fullHtml).toContain('TCP Dynamic Content')
+			expect(fullHtml.indexOf('TCP Shell Fallback')).toBeLessThan(
+				fullHtml.indexOf('TCP Dynamic Content')
+			)
+		} finally {
+			if (app.server) {
+				await app.stop(true).catch(() => {})
+			}
+		}
+	})
+
 	it('falls back to SPA index.html when route strategy is spa or unmatched', async () => {
 		function SpaPage() {
 			return <div>Client Only</div>
@@ -728,14 +808,57 @@ describe('SSR / ISR / PPR server rendering', () => {
 		expect(await res2Hit.text()).toContain('data-page="2"')
 		expect(calls).toBe(2)
 
-		// Revalidate and evict via LRU to ensure versions map does not grow unbounded
+		// Revalidate /items?page=2 observably: next request misses cache and re-runs loader
 		isrCache.revalidatePath('/items?page=2')
-		expect((isrCache as any).versions.has('localhost/items?page=2')).toBe(true)
-		isrCache.set('localhost/items?page=2', '<html>p2</html>', 60)
-		// Refresh localhost/items?page=1 so localhost/items?page=2 is oldest
-		isrCache.get('localhost/items?page=1')
-		isrCache.set('localhost/items?page=3', '<html>p3</html>', 60)
-		expect((isrCache as any).versions.has('localhost/items?page=2')).toBe(false)
+		expect(isrCache.get('localhost/items?page=2')).toBeNull()
+		const res2Revalidated = await app.handle(
+			new Request('http://localhost/items?page=2', { headers: { accept: 'text/html' } })
+		)
+		expect(res2Revalidated.status).toBe(200)
+		expect(res2Revalidated.headers.get('x-dex-cache')).toBe('MISS')
+		expect(await res2Revalidated.text()).toContain('data-page="2"')
+		expect(calls).toBe(3)
+
+		// Refresh page=1 so page=2 is LRU, then render page=3 to evict page=2 (maxEntries=2)
+		const res1Refresh = await app.handle(
+			new Request('http://localhost/items?page=1', { headers: { accept: 'text/html' } })
+		)
+		expect(res1Refresh.headers.get('x-dex-cache')).toBe('HIT')
+
+		const res3 = await app.handle(
+			new Request('http://localhost/items?page=3', { headers: { accept: 'text/html' } })
+		)
+		expect(res3.status).toBe(200)
+		expect(res3.headers.get('x-dex-cache')).toBe('MISS')
+		expect(await res3.text()).toContain('data-page="3"')
+		expect(calls).toBe(4)
+
+		// Observable LRU state: page=1 and page=3 are still cached (HIT), page=2 was evicted (MISS)
+		expect(
+			(await app.handle(new Request('http://localhost/items?page=1', { headers: { accept: 'text/html' } }))).headers.get('x-dex-cache')
+		).toBe('HIT')
+		expect(
+			(await app.handle(new Request('http://localhost/items?page=3', { headers: { accept: 'text/html' } }))).headers.get('x-dex-cache')
+		).toBe('HIT')
+		const res2Evicted = await app.handle(
+			new Request('http://localhost/items?page=2', { headers: { accept: 'text/html' } })
+		)
+		expect(res2Evicted.headers.get('x-dex-cache')).toBe('MISS')
+		expect(calls).toBe(5)
+
+		// Revalidating while getOrRender is in-flight prevents stale render from populating cache
+		let releaseInFlight!: () => void
+		const inFlightGate = new Promise<void>((resolve) => {
+			releaseInFlight = resolve
+		})
+		const pendingRender = isrCache.getOrRender('localhost/items?page=99', async () => {
+			await inFlightGate
+			return { html: '<html>stale-99</html>', revalidateSec: 60 }
+		})
+		isrCache.revalidatePath('/items?page=99')
+		releaseInFlight()
+		await pendingRender
+		expect(isrCache.get('localhost/items?page=99')).toBeNull()
 	})
 
 	it('throws explicit errors on unknown renderStrategy, missing default export, dynamic layout error, and loader failure', async () => {
@@ -829,29 +952,49 @@ describe('SSR / ISR / PPR server rendering', () => {
 		)
 		expect(noDefaultRes.status).toBe(500)
 
-		await expect(
-			renderer.renderRoute({
-				pathname: '/bad-layout',
-				url: new URL('http://localhost/bad-layout'),
-				request: new Request('http://localhost/bad-layout'),
-			})
-		).rejects.toThrow('layout selector exploded')
+		const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			await expect(
+				renderer.renderRoute({
+					pathname: '/bad-layout',
+					url: new URL('http://localhost/bad-layout'),
+					request: new Request('http://localhost/bad-layout'),
+				})
+			).rejects.toThrow('layout selector exploded')
 
-		await expect(
-			renderer.renderRoute({
-				pathname: '/boom-ssr',
-				url: new URL('http://localhost/boom-ssr'),
-				request: new Request('http://localhost/boom-ssr'),
-			})
-		).rejects.toThrow('SSR loader failed')
+			const badLayoutRes = await app.handle(
+				new Request('http://localhost/bad-layout', { headers: { accept: 'text/html' } })
+			)
+			expect(badLayoutRes.status).toBe(500)
 
-		await expect(
-			renderer.renderRoute({
-				pathname: '/boom-isr',
-				url: new URL('http://localhost/boom-isr'),
-				request: new Request('http://localhost/boom-isr'),
-			})
-		).rejects.toThrow('ISR loader failed')
+			await expect(
+				renderer.renderRoute({
+					pathname: '/boom-ssr',
+					url: new URL('http://localhost/boom-ssr'),
+					request: new Request('http://localhost/boom-ssr'),
+				})
+			).rejects.toThrow('SSR loader failed')
+
+			const boomSsrRes = await app.handle(
+				new Request('http://localhost/boom-ssr', { headers: { accept: 'text/html' } })
+			)
+			expect(boomSsrRes.status).toBe(500)
+
+			await expect(
+				renderer.renderRoute({
+					pathname: '/boom-isr',
+					url: new URL('http://localhost/boom-isr'),
+					request: new Request('http://localhost/boom-isr'),
+				})
+			).rejects.toThrow('ISR loader failed')
+
+			const boomIsrRes = await app.handle(
+				new Request('http://localhost/boom-isr', { headers: { accept: 'text/html' } })
+			)
+			expect(boomIsrRes.status).toBe(500)
+		} finally {
+			errorSpy.mockRestore()
+		}
 	})
 
 	it('SSR: returns HTTP 500 (not 200) when a page component throws during render', async () => {

@@ -1,33 +1,35 @@
 import { describe, expect, it } from 'bun:test'
+import { Elysia } from 'elysia'
 import { composeRoutes } from '../src/composeRoutes'
 
 describe('composeRoutes', () => {
-	it('chains route registering functions in order onto an app target', () => {
-		type MockApp = {
-			routes: string[]
-			addRoute: (path: string) => MockApp
-		}
+	it('chains real Elysia route functions in order onto an Elysia app instance', async () => {
+		const healthRoute = (app: Elysia) => app.get('/api/health', () => ({ ok: true }))
+		const usersRoute = (app: Elysia) => app.get('/api/users/:id', ({ params }) => ({ id: params.id }))
+		const postsRoute = (app: Elysia) => app.post('/api/posts', () => ({ created: true }))
 
-		const createApp = (): MockApp => ({
-			routes: [],
-			addRoute(path: string) {
-				return { ...this, routes: [...this.routes, path] }
-			},
-		})
+		const composed = composeRoutes(new Elysia(), [healthRoute, usersRoute, postsRoute])
 
-		const routeA = (app: MockApp) => app.addRoute('/api/health')
-		const routeB = (app: MockApp) => app.addRoute('/api/users')
-		const routeC = (app: MockApp) => app.addRoute('/api/posts')
+		const healthRes = await composed.handle(new Request('http://localhost/api/health'))
+		expect(healthRes.status).toBe(200)
+		expect(await healthRes.json()).toEqual({ ok: true })
 
-		const app = createApp()
-		const composed = composeRoutes(app, [routeA, routeB, routeC])
+		const userRes = await composed.handle(new Request('http://localhost/api/users/42'))
+		expect(userRes.status).toBe(200)
+		expect(await userRes.json()).toEqual({ id: '42' })
 
-		expect(composed.routes).toEqual(['/api/health', '/api/users', '/api/posts'])
+		const postRes = await composed.handle(new Request('http://localhost/api/posts', { method: 'POST' }))
+		expect(postRes.status).toBe(200)
+		expect(await postRes.json()).toEqual({ created: true })
 	})
 
-	it('returns original app when route list is empty', () => {
-		const app = { initial: true }
+	it('returns original Elysia app when route list is empty', async () => {
+		const app = new Elysia().get('/ping', () => 'pong')
 		const composed = composeRoutes(app, [])
 		expect(composed).toBe(app)
+
+		const res = await composed.handle(new Request('http://localhost/ping'))
+		expect(res.status).toBe(200)
+		expect(await res.text()).toBe('pong')
 	})
 })

@@ -89,10 +89,14 @@ describe('Route precedence comparison and sorting', () => {
 		// 4. /posts/[...all] (1 static, 1 catchAll)
 		// 5. / (0 segments)
 		// 6. /[...catchAll] (1 catchAll)
-		const paths = sorted.map((r) => r.path)
-		expect(paths.indexOf('/posts/new')).toBeLessThan(paths.indexOf('/posts/[slug]'))
-		expect(paths.indexOf('/posts/[slug]')).toBeLessThan(paths.indexOf('/posts/[...all]'))
-		expect(paths.indexOf('/posts/[...all]')).toBeLessThan(paths.indexOf('/[...catchAll]'))
+		expect(sorted.map((r) => r.path)).toEqual([
+			'/about',
+			'/posts/new',
+			'/posts/[slug]',
+			'/posts/[...all]',
+			'/',
+			'/[...catchAll]',
+		])
 	})
 
 	it('places fixed-length /users/[id] before catch-all sibling /users/[id]/[...rest]', () => {

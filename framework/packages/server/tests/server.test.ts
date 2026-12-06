@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import {
 	buildGoogleFontsUrl,
@@ -22,30 +22,30 @@ describe('dexAssetsRoute', () => {
 	mkdirSync(tmpDir, { recursive: true })
 	writeFileSync(path.join(tmpDir, 'test.txt'), 'hello dex static assets')
 
-	try {
-		const app = new Elysia().use(
-			dexAssetsRoute({
-				assetsDir: tmpDir,
-			})
-		)
+	afterAll(() => {
+		rmSync(tmpDir, { recursive: true, force: true })
+	})
 
-		it('serves static assets under /assets/*', async () => {
-			const res = await app.handle(new Request('http://localhost/assets/test.txt'))
-			expect(res.status).toBe(200)
-			const text = await res.text()
-			expect(text).toBe('hello dex static assets')
+	const app = new Elysia().use(
+		dexAssetsRoute({
+			assetsDir: tmpDir,
 		})
+	)
 
-		it('blocks invalid asset paths attempting empty or invalid traversal', async () => {
-			const res = await app.handle(new Request('http://localhost/assets/'))
-			expect(res.status).toBe(400)
+	it('serves static assets under /assets/*', async () => {
+		const res = await app.handle(new Request('http://localhost/assets/test.txt'))
+		expect(res.status).toBe(200)
+		const text = await res.text()
+		expect(text).toBe('hello dex static assets')
+	})
 
-			const resBackslash = await app.handle(new Request('http://localhost/assets/%2e%2e%5csecret.txt'))
-			expect(resBackslash.status).toBe(400)
-		})
-	} finally {
-		// cleanup after tests run
-	}
+	it('blocks invalid asset paths attempting empty or invalid traversal', async () => {
+		const res = await app.handle(new Request('http://localhost/assets/'))
+		expect(res.status).toBe(400)
+
+		const resBackslash = await app.handle(new Request('http://localhost/assets/%2e%2e%5csecret.txt'))
+		expect(resBackslash.status).toBe(400)
+	})
 })
 
 describe('dexSpaFallback', () => {
@@ -631,49 +631,108 @@ describe('dexDevReloadRouter', () => {
 })
 
 describe('registerGracefulShutdown', () => {
-	it('calls app.stop(false) first to drain requests and detaches listeners', async () => {
-		const stopCalls: Array<boolean | undefined> = []
-		let onStopCb: (() => unknown) | undefined
-		const mockApp = {
-			stop: async (closeActiveConnections?: boolean) => {
-				stopCalls.push(closeActiveConnections)
-			},
-			onStop: (cb: () => unknown) => {
-				onStopCb = cb
-			},
-			server: {},
-		}
+	it('drains in-flight slow requests (50ms) with HTTP 200 when SIGINT fires before stopping and detaching listeners', async () => {
+		let markStarted!: () => void
+		const requestStarted = new Promise<void>((resolve) => {
+			markStarted = resolve
+		})
+
+		const app = new Elysia().get('/slow', async () => {
+			markStarted()
+			await Bun.sleep(50)
+			return 'slow-complete'
+		})
+		const stopSpy = spyOn(app, 'stop')
 
 		const beforeSigint = process.listenerCount('SIGINT')
-		const cleanup = registerGracefulShutdown(mockApp, { exit: false })
-		expect(process.listenerCount('SIGINT')).toBe(beforeSigint + 1)
-		expect(onStopCb).toBe(cleanup)
+		const beforeSigterm = process.listenerCount('SIGTERM')
+		const cleanup = registerGracefulShutdown(app, { timeoutMs: 2000, exit: false })
 
-		process.emit('SIGINT', 'SIGINT')
-		await new Promise((r) => setTimeout(r, 10))
+		try {
+			app.listen(0)
+			const port = app.server!.port
+			expect(process.listenerCount('SIGINT')).toBe(beforeSigint + 1)
+			expect(process.listenerCount('SIGTERM')).toBe(beforeSigterm + 1)
 
-		expect(stopCalls).toEqual([false])
-		expect(process.listenerCount('SIGINT')).toBe(beforeSigint)
-		cleanup()
+			const fetchPromise = fetch(`http://127.0.0.1:${port}/slow`)
+			await requestStarted
+
+			process.emit('SIGINT', 'SIGINT')
+
+			const res = await fetchPromise
+			expect(res.status).toBe(200)
+			expect(await res.text()).toBe('slow-complete')
+
+			// Allow post-stop microtasks to settle
+			await Bun.sleep(20)
+			expect(stopSpy).toHaveBeenCalledTimes(1)
+			expect(stopSpy).toHaveBeenCalledWith(false)
+			expect(process.listenerCount('SIGINT')).toBe(beforeSigint)
+			expect(process.listenerCount('SIGTERM')).toBe(beforeSigterm)
+			await expect(fetch(`http://127.0.0.1:${port}/slow`)).rejects.toThrow()
+		} finally {
+			cleanup()
+			stopSpy.mockRestore()
+			if (app.server) {
+				await app.stop(true).catch(() => {})
+			}
+		}
 	})
 
-	it('escalates to app.stop(true) when graceful drain times out', async () => {
-		const stopCalls: Array<boolean | undefined> = []
-		const mockApp = {
-			stop: async (closeActiveConnections?: boolean) => {
-				stopCalls.push(closeActiveConnections)
-				if (closeActiveConnections === false) {
-					await new Promise((r) => setTimeout(r, 200))
+	it('escalates to app.stop(true) and terminates promptly when a streaming response never ends (timeoutMs: 30)', async () => {
+		const app = new Elysia().get('/hang-stream', () => {
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode('initial-chunk'))
+					// Intentionally never closes so app.stop(false) cannot drain within 30ms
+				},
+			})
+			return new Response(stream, {
+				headers: { 'content-type': 'text/plain; charset=utf-8' },
+			})
+		})
+		const stopSpy = spyOn(app, 'stop')
+		const cleanup = registerGracefulShutdown(app, { timeoutMs: 30, exit: false })
+
+		try {
+			app.listen(0)
+			const port = app.server!.port
+
+			const res = await fetch(`http://127.0.0.1:${port}/hang-stream`)
+			expect(res.status).toBe(200)
+			const reader = res.body!.getReader()
+			const first = await reader.read()
+			expect(first.done).toBe(false)
+			expect(new TextDecoder().decode(first.value)).toBe('initial-chunk')
+
+			const startedAt = performance.now()
+			process.emit('SIGINT', 'SIGINT')
+
+			// Wait for the open stream to terminate once stop(true) forces active connections closed
+			let terminated = false
+			try {
+				while (true) {
+					const next = await reader.read()
+					if (next.done) {
+						terminated = true
+						break
+					}
 				}
-			},
+			} catch {
+				terminated = true
+			}
+			const elapsedMs = performance.now() - startedAt
+
+			expect(terminated).toBe(true)
+			expect(elapsedMs).toBeLessThan(1000)
+			expect(stopSpy.mock.calls.map((c) => c[0])).toEqual([false, true])
+		} finally {
+			cleanup()
+			stopSpy.mockRestore()
+			if (app.server) {
+				await app.stop(true).catch(() => {})
+			}
 		}
-
-		const cleanup = registerGracefulShutdown(mockApp, { timeoutMs: 25, exit: false })
-		process.emit('SIGTERM', 'SIGTERM')
-		await new Promise((r) => setTimeout(r, 80))
-
-		expect(stopCalls).toEqual([false, true])
-		cleanup()
 	})
 })
 

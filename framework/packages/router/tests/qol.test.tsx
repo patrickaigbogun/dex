@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -1194,6 +1194,53 @@ describe('FileRouter React 19 Suspense, scroll restoration, #hash scrolling, and
 		})
 		expect(renderToStaticMarkup(immediate.getOutput()!)).toBe('<span>Immediate</span>')
 		immediate.unmount()
+
+		// Unmount BEFORE delayMs elapses: verify clearTimeout is called and no post-unmount state update occurs
+		const origSetTimeout = globalThis.setTimeout
+		let delayedTimer: ReturnType<typeof setTimeout> | undefined
+		let timerFired = false
+		const setTimeoutSpy = spyOn(globalThis, 'setTimeout').mockImplementation(((
+			fn: (...args: any[]) => void,
+			ms?: number,
+			...args: any[]
+		) => {
+			if (ms === 60) {
+				const handle = origSetTimeout(() => {
+					timerFired = true
+					fn(...args)
+				}, ms)
+				delayedTimer = handle
+				return handle
+			}
+			return origSetTimeout(fn, ms, ...args)
+		}) as any)
+		const clearTimeoutSpy = spyOn(globalThis, 'clearTimeout')
+
+		let earlyUnmount: { unmount: () => void } | undefined
+		try {
+			const mountedEarly = mountHookComponent(DelayedFallback, {
+				delayMs: 60,
+				children: <span>Early</span>,
+			})
+			earlyUnmount = mountedEarly
+			expect(mountedEarly.getOutput()).toBeNull()
+			expect(delayedTimer).toBeDefined()
+
+			await new Promise((r) => origSetTimeout(r, 10))
+			clearTimeoutSpy.mockClear()
+			mountedEarly.unmount()
+
+			expect(clearTimeoutSpy).toHaveBeenCalledTimes(1)
+			expect(clearTimeoutSpy).toHaveBeenCalledWith(delayedTimer)
+
+			await new Promise((r) => origSetTimeout(r, 80))
+			expect(timerFired).toBe(false)
+			expect(mountedEarly.getOutput()).toBeNull()
+		} finally {
+			earlyUnmount?.unmount()
+			setTimeoutSpy.mockRestore()
+			clearTimeoutSpy.mockRestore()
+		}
 	})
 
 	it('streams FileRouter with React 19 renderToReadableStream using React.lazy + Suspense', async () => {

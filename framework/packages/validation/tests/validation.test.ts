@@ -362,6 +362,22 @@ describe('Standard Schema v1 & Zod-like compatibility', () => {
 			},
 		}
 
+		const asyncStandardSchema = {
+			'~standard': {
+				version: 1 as const,
+				vendor: 'test',
+				async validate(input: unknown) {
+					await Promise.resolve()
+					if (typeof input === 'string' && input.startsWith('ok:')) {
+						return { value: input.slice(3) }
+					}
+					return {
+						issues: [{ path: ['token'], message: 'Must start with ok:' }],
+					}
+				},
+			},
+		}
+
 		expect(await safeValidateAsync(asyncSafeParse, 'dex')).toEqual({ ok: true, data: 'DEX' })
 		expect(await safeValidateAsync(asyncSafeParse, 'x')).toEqual({
 			ok: false,
@@ -372,6 +388,12 @@ describe('Standard Schema v1 & Zod-like compatibility', () => {
 		expect(await safeValidateAsync(asyncParse, -1)).toEqual({
 			ok: false,
 			issues: [{ path: ['count'], message: 'Must be positive' }],
+		})
+
+		expect(await safeValidateAsync(asyncStandardSchema, 'ok:hello')).toEqual({ ok: true, data: 'hello' })
+		expect(await safeValidateAsync(asyncStandardSchema, 'bad')).toEqual({
+			ok: false,
+			issues: [{ path: ['token'], message: 'Must start with ok:' }],
 		})
 	})
 })
@@ -753,6 +775,17 @@ describe('client hooks (useValidatedParams & useValidatedQuery)', () => {
 		expect(() =>
 			renderToStaticMarkup(
 				React.createElement(RouterContext.Provider, { value: badState }, React.createElement(StrictPage))
+			)
+		).toThrow(ValidationError)
+
+		function StrictQueryPage() {
+			const query = useValidatedQuery(querySchema, { strict: true })
+			return React.createElement('div', null, String(query.page))
+		}
+		const badQueryState = createStaticRouterState('/users/42?page=0', { id: '42' })
+		expect(() =>
+			renderToStaticMarkup(
+				React.createElement(RouterContext.Provider, { value: badQueryState }, React.createElement(StrictQueryPage))
 			)
 		).toThrow(ValidationError)
 	})

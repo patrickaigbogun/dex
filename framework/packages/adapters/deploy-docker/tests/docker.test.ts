@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('@dex/deploy-docker', () => {
-	it('writes Dockerfile, docker-compose.yml, .dockerignore, and .env.example', async () => {
+	it('writes valid Dockerfile, docker-compose.yml, .dockerignore, and .env.example', async () => {
 		const dir = await makeTempDir()
 		expect(dockerAdapter.name).toBe('docker')
 
@@ -33,14 +33,70 @@ describe('@dex/deploy-docker', () => {
 		}
 
 		const dockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
-		expect(dockerfile).toContain('bun run build')
-		expect(dockerfile).toContain('chown -R dex:dex /app')
-		expect(dockerfile).toContain('${PORT:-7990}')
-		expect(dockerfile).toContain('USER dex')
-		expect(dockerfile).toContain('CMD ["./build/server"]')
+		const builderIdx = dockerfile.indexOf('FROM oven/bun:1-slim AS builder')
+		const runtimeIdx = dockerfile.indexOf('FROM debian:bookworm-slim AS runtime')
+		const userIdx = dockerfile.indexOf('USER dex')
+		const cmdIdx = dockerfile.indexOf('CMD ["./build/server"]')
+		expect(builderIdx).toBeGreaterThanOrEqual(0)
+		expect(runtimeIdx).toBeGreaterThan(builderIdx)
+		expect(dockerfile.slice(builderIdx, runtimeIdx)).toContain('bun run build')
+		expect(dockerfile.slice(runtimeIdx)).toContain('chown -R dex:dex /app')
+		expect(dockerfile.slice(runtimeIdx)).toContain('${PORT:-7990}')
+		expect(userIdx).toBeGreaterThan(runtimeIdx)
+		expect(cmdIdx).toBeGreaterThan(userIdx)
 
-		const compose = await readFile(path.join(dir, 'docker-compose.yml'), 'utf8')
-		expect(compose).toContain('dockerfile: Dockerfile')
+		const composeRaw = await readFile(path.join(dir, 'docker-compose.yml'), 'utf8')
+		const compose = Bun.YAML.parse(composeRaw) as Record<string, any>
+		expect(compose).toEqual({
+			services: {
+				app: {
+					build: {
+						context: '.',
+						dockerfile: 'Dockerfile',
+					},
+					ports: ['${PORT:-7990}:${PORT:-7990}'],
+					environment: {
+						NODE_ENV: 'production',
+						PORT: '${PORT:-7990}',
+					},
+					env_file: [{ path: '.env', required: false }],
+					restart: 'unless-stopped',
+					healthcheck: {
+						test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:${PORT:-7990}/api/v1/health || exit 1'],
+						interval: '30s',
+						timeout: '5s',
+						retries: 3,
+						start_period: '10s',
+					},
+				},
+				dev: {
+					image: 'oven/bun:1-slim',
+					profiles: ['dev'],
+					working_dir: '/app',
+					volumes: ['.:/app', '/app/node_modules'],
+					ports: ['${PORT:-7990}:${PORT:-7990}'],
+					environment: {
+						NODE_ENV: 'development',
+						PORT: '${PORT:-7990}',
+					},
+					env_file: [{ path: '.env', required: false }],
+					command: 'sh -c "bun install --no-progress && bun run dev"',
+				},
+			},
+		})
+
+		const dockerignore = await readFile(path.join(dir, '.dockerignore'), 'utf8')
+		const ignoreLines = dockerignore.trim().split('\n')
+		expect(ignoreLines).toContain('node_modules')
+		expect(ignoreLines).toContain('build')
+		expect(ignoreLines).toContain('.env')
+		expect(ignoreLines).toContain('!.env.example')
+		expect(ignoreLines).toContain('*.db')
+
+		const envExample = await readFile(path.join(dir, '.env.example'), 'utf8')
+		expect(envExample).toContain('NODE_ENV=production')
+		expect(envExample).toContain('PORT=7990')
+		expect(envExample).toContain('PUBLIC_API_URL=http://localhost:7990')
 	})
 
 	it('does not overwrite existing user files unless force is true', async () => {
@@ -60,9 +116,9 @@ describe('@dex/deploy-docker', () => {
 		const forced = await adapter.prepare({ rootDir: dir, force: true })
 		expect(forced.filesWritten).toEqual(['Dockerfile', 'docker-compose.yml', '.dockerignore', '.env.example'])
 		const forcedDockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
-		expect(forcedDockerfile).toContain('bun run build')
-		expect(forcedDockerfile).toContain('chown -R dex:dex /app')
-		expect(forcedDockerfile).toContain('${PORT:-7990}')
+		expect(forcedDockerfile).toContain('FROM oven/bun:1-slim AS builder')
+		expect(forcedDockerfile).toContain('FROM debian:bookworm-slim AS runtime')
+		expect(forcedDockerfile).toContain('USER dex')
 		expect(forcedDockerfile).toContain('CMD ["./build/server"]')
 	})
 })

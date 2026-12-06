@@ -116,8 +116,5 @@ func TestCmdTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tags := string(out)
-	if !strings.Contains(tags, "v0.1.1") {
-		t.Errorf("Expected tag v0.1.1 to be created, got tags:\n%s", tags)
-	}
+	assertExactTagLines(t, string(out), []string{"v0.1.0", "v0.1.1"})
 }

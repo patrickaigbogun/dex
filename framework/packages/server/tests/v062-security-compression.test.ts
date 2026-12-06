@@ -3,6 +3,7 @@ import React from 'react'
 import { Elysia } from 'elysia'
 import path from 'node:path'
 import os from 'node:os'
+import vm from 'node:vm'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { useLoaderData } from '@dex/router/client'
 import {
@@ -523,6 +524,68 @@ describe('dexCompression', () => {
 		expect(invalidQ.headers.get('content-encoding')).toBeNull()
 		expect(await invalidQ.text()).toBe(largeText)
 	})
+
+	it('compresses streaming ReadableStream, zstd, and handles HEAD over real TCP app.listen(0)', async () => {
+		const chunk1 = 'tcp-stream-chunk-one-'.repeat(30)
+		const chunk2 = 'tcp-stream-chunk-two-'.repeat(30)
+		const app = new Elysia()
+			.use(dexCompression({ threshold: 100 }))
+			.get('/large-text', () => largeText)
+			.get('/tcp-stream', () => {
+				const encoder = new TextEncoder()
+				const body = new ReadableStream<Uint8Array>({
+					async start(controller) {
+						controller.enqueue(encoder.encode(chunk1))
+						await Bun.sleep(5)
+						controller.enqueue(encoder.encode(chunk2))
+						controller.close()
+					},
+				})
+				return new Response(body, {
+					headers: { 'content-type': 'text/plain; charset=utf-8' },
+				})
+			})
+
+		try {
+			app.listen(0)
+			const port = app.server!.port
+
+			const streamRes = await fetch(`http://127.0.0.1:${port}/tcp-stream`, {
+				headers: { 'accept-encoding': 'gzip' },
+				decompress: false,
+			} as RequestInit & { decompress?: boolean })
+			expect(streamRes.status).toBe(200)
+			expect(streamRes.headers.get('content-encoding')).toBe('gzip')
+			expect(streamRes.headers.get('vary')).toContain('Accept-Encoding')
+			const streamDecompressed = Buffer.from(
+				Bun.gunzipSync(new Uint8Array(await streamRes.arrayBuffer()))
+			).toString('utf8')
+			expect(streamDecompressed).toBe(chunk1 + chunk2)
+
+			const zstdRes = await fetch(`http://127.0.0.1:${port}/large-text`, {
+				headers: { 'accept-encoding': 'zstd' },
+				decompress: false,
+			} as RequestInit & { decompress?: boolean })
+			expect(zstdRes.status).toBe(200)
+			expect(zstdRes.headers.get('content-encoding')).toBe('zstd')
+			const zstdDecompressed = Buffer.from(
+				Bun.zstdDecompressSync(new Uint8Array(await zstdRes.arrayBuffer()))
+			).toString('utf8')
+			expect(zstdDecompressed).toBe(largeText)
+
+			const headRes = await fetch(`http://127.0.0.1:${port}/large-text`, {
+				method: 'HEAD',
+				headers: { 'accept-encoding': 'gzip' },
+				decompress: false,
+			} as RequestInit & { decompress?: boolean })
+			expect(headRes.status).toBe(200)
+			expect(new Uint8Array(await headRes.arrayBuffer()).byteLength).toBe(0)
+		} finally {
+			if (app.server) {
+				await app.stop(true).catch(() => {})
+			}
+		}
+	})
 })
 
 describe('dexDevConsoleRouter & injectDevConsoleScript', () => {
@@ -602,14 +665,82 @@ describe('dexDevConsoleRouter & injectDevConsoleScript', () => {
 		}
 	})
 
-	it('injectDevConsoleScript appends a forwarding script into body using HTMLRewriter', () => {
+	it('injectDevConsoleScript appends a runnable script that forwards via sendBeacon to dexDevConsoleRouter', async () => {
 		const html = '<!DOCTYPE html><html><head></head><body><div id="root"></div></body></html>'
 		const out = injectDevConsoleScript(html)
-		expect(out).toContain('<script>')
-		expect(out).toContain('/__dev/console')
-		expect(out).toContain('sendBeacon')
-		expect(out).toContain('unhandledrejection')
-		expect(out).toContain('</body>')
+		const match = /<script>([\s\S]*?)<\/script>/.exec(out)
+		expect(match).not.toBeNull()
+		const scriptCode = match![1]!
+
+		const beacons: Array<{ url: string; data: Blob }> = []
+		const listeners = new Map<string, Array<(e: any) => void>>()
+		const sandboxConsole = {
+			log: () => {},
+			info: () => {},
+			warn: () => {},
+			error: () => {},
+		}
+		const sandboxWindow: Record<string, any> = {
+			addEventListener: (type: string, fn: (e: any) => void) => {
+				const list = listeners.get(type) ?? []
+				list.push(fn)
+				listeners.set(type, list)
+			},
+		}
+		const sandbox: Record<string, any> = {
+			window: sandboxWindow,
+			location: { href: 'http://localhost:7990/dash' },
+			Blob,
+			navigator: {
+				sendBeacon: (url: string, data: Blob) => {
+					beacons.push({ url, data })
+					return true
+				},
+			},
+			console: sandboxConsole,
+		}
+		sandboxWindow.window = sandboxWindow
+		sandboxWindow.location = sandbox.location
+
+		vm.runInNewContext(scriptCode, sandbox)
+
+		sandbox.console.warn('vm-hello', { ok: true })
+		for (const fn of listeners.get('unhandledrejection') ?? []) {
+			fn({ reason: 'vm-rejection' })
+		}
+
+		expect(beacons).toHaveLength(2)
+		expect(beacons[0]!.url).toBe('/__dev/console')
+		expect(beacons[1]!.url).toBe('/__dev/console')
+
+		const prevEnv = process.env.NODE_ENV
+		process.env.NODE_ENV = 'development'
+		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+		const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const app = new Elysia().use(dexDevConsoleRouter())
+			for (const beacon of beacons) {
+				const bodyText = await beacon.data.text()
+				const res = await app.handle(
+					new Request(`http://localhost:7990${beacon.url}`, {
+						method: 'POST',
+						headers: {
+							host: 'localhost:7990',
+							origin: 'http://localhost:7990',
+							'content-type': beacon.data.type || 'application/json',
+						},
+						body: bodyText,
+					})
+				)
+				expect(res.status).toBe(204)
+			}
+			expect(warnSpy).toHaveBeenCalledWith('[browser:warn] vm-hello {"ok":true}')
+			expect(errorSpy).toHaveBeenCalledWith('[browser:error] Unhandled rejection: vm-rejection')
+		} finally {
+			warnSpy.mockRestore()
+			errorSpy.mockRestore()
+			process.env.NODE_ENV = prevEnv
+		}
 	})
 })
 

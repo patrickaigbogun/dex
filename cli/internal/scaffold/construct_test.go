@@ -11,6 +11,20 @@ import (
 	"github.com/patrickaigbogun/dex/cli/internal/core"
 )
 
+func assertFileContains(t *testing.T, path string, wants ...string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("expected %s to exist: %v", path, err)
+	}
+	text := string(raw)
+	for _, want := range wants {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%s missing %q:\n%s", path, want, text)
+		}
+	}
+}
+
 func TestCmdConstructScaffoldsStubsAndEnvWithoutOverwriting(t *testing.T) {
 	tmpDir := t.TempDir()
 	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
@@ -58,13 +72,9 @@ export default defineAdaptersConfig({
 		t.Fatalf("CmdConstruct failed: %v", err)
 	}
 
-	// Enabled stubs db.ts and mail.ts should be created
-	if !fileExists(filepath.Join(adaptersDir, "db.ts")) {
-		t.Fatal("expected config/adapters/db.ts to be created")
-	}
-	if !fileExists(filepath.Join(adaptersDir, "mail.ts")) {
-		t.Fatal("expected config/adapters/mail.ts to be created")
-	}
+	// Enabled stubs db.ts and mail.ts should be created with expected typed config content
+	assertFileContains(t, filepath.Join(adaptersDir, "db.ts"), "@dex/core", "DexAdaptersConfig['db']", "driver: 'sqlite'", "DATABASE_URL")
+	assertFileContains(t, filepath.Join(adaptersDir, "mail.ts"), "@dex/core", "DexAdaptersConfig['mail']", "transport: 'smtp'", "SMTP_HOST")
 	// Disabled storage.ts and commented cache.ts must not be created
 	if fileExists(filepath.Join(adaptersDir, "storage.ts")) {
 		t.Fatal("did not expect disabled config/adapters/storage.ts to be created")
@@ -194,9 +204,11 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	if !reflect.DeepEqual(installedDevDeps, wantDevDeps) {
 		t.Fatalf("installedDevDeps = %v, want %v", installedDevDeps, wantDevDeps)
 	}
-	if !fileExists(filepath.Join(tmpDir, "drizzle.config.ts")) {
-		t.Fatal("expected drizzle.config.ts to be created when db adapter is enabled")
-	}
+	assertFileContains(t, filepath.Join(tmpDir, "drizzle.config.ts"), "@dex/adapter-db", "createDrizzleConfig(", "./db/schema.ts")
+	assertFileContains(t, filepath.Join(adaptersDir, "db.ts"), "DexAdaptersConfig['db']", "driver: 'sqlite'")
+	assertFileContains(t, filepath.Join(adaptersDir, "auth.ts"), "DexAdaptersConfig['auth']", "provider: 'better-auth'")
+	assertFileContains(t, filepath.Join(adaptersDir, "cache.ts"), "DexAdaptersConfig['cache']", "driver: 'redis'")
+	assertFileContains(t, filepath.Join(adaptersDir, "queue.ts"), "DexAdaptersConfig['queue']", "driver: 'bullmq'")
 
 	envBytes, err := os.ReadFile(filepath.Join(tmpDir, ".env.example"))
 	if err != nil {
@@ -245,19 +257,15 @@ export default defineAdaptersConfig({
 		t.Fatalf("CmdConstruct failed: %v", err)
 	}
 
-	for _, name := range []string{"db.ts", "cache.ts", "storage.ts"} {
-		if !fileExists(filepath.Join(adaptersDir, name)) {
-			t.Fatalf("expected config/adapters/%s to be created", name)
-		}
-	}
+	assertFileContains(t, filepath.Join(adaptersDir, "db.ts"), "DexAdaptersConfig['db']", "driver: 'sqlite'")
+	assertFileContains(t, filepath.Join(adaptersDir, "cache.ts"), "DexAdaptersConfig['cache']", "driver: 'redis'")
+	assertFileContains(t, filepath.Join(adaptersDir, "storage.ts"), "DexAdaptersConfig['storage']", "driver: 's3'")
 	for _, name := range []string{"mail.ts", "queue.ts"} {
 		if fileExists(filepath.Join(adaptersDir, name)) {
 			t.Fatalf("did not expect falsy config/adapters/%s to be created", name)
 		}
 	}
-	if !fileExists(filepath.Join(tmpDir, "drizzle.config.ts")) {
-		t.Fatal("expected drizzle.config.ts to be created")
-	}
+	assertFileContains(t, filepath.Join(tmpDir, "drizzle.config.ts"), "@dex/adapter-db", "createDrizzleConfig(")
 }
 
 func TestCmdConstructDrizzleConfigScaffoldingAndPreserveExisting(t *testing.T) {
@@ -701,16 +709,10 @@ func TestCmdConstructCombinedAdaptersAndDeploy(t *testing.T) {
 		t.Fatalf("CmdConstruct failed: %v", err)
 	}
 
-	for _, rel := range []string{
-		filepath.Join("config", "adapters", "db.ts"),
-		"drizzle.config.ts",
-		".env.example",
-		filepath.Join("config", "deploy", "render.ts"),
-	} {
-		if !fileExists(filepath.Join(tmpDir, rel)) {
-			t.Fatalf("expected %s to be created", rel)
-		}
-	}
+	assertFileContains(t, filepath.Join(tmpDir, "config", "adapters", "db.ts"), "@dex/core", "DexAdaptersConfig['db']", "driver: 'sqlite'")
+	assertFileContains(t, filepath.Join(tmpDir, "drizzle.config.ts"), "@dex/adapter-db", "createDrizzleConfig(")
+	assertFileContains(t, filepath.Join(tmpDir, ".env.example"), "DATABASE_URL=file:./dex.db")
+	assertFileContains(t, filepath.Join(tmpDir, "config", "deploy", "render.ts"), "@dex/core", "DexDeployConfig['render']")
 }
 
 func TestCmdConstructMatchesJSConfigExtension(t *testing.T) {

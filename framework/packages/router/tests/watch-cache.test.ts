@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { generateFsRoutes, watchFsRoutes } from '../src/generate'
 
 const tempDirs: string[] = []
@@ -78,13 +79,7 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 		// Wait past filesystem mtime resolution so any rewrite would produce a newer mtimeMs
 		await new Promise((r) => setTimeout(r, 25))
 
-		// Mutate cached entry's route.path in-place on disk with matching mtimeMs/size to prove cache reuse
-		const tamperedCache = JSON.parse(cacheRaw)
-		tamperedCache.entries['index.tsx'].route.path = '/cached-root'
-		await writeFile(proj.defaultCacheFile, JSON.stringify(tamperedCache, null, 2))
-
-		// Re-run with unchanged files: first restore untampered cache to verify mtime preservation
-		await writeFile(proj.defaultCacheFile, cacheRaw)
+		// Re-run with unchanged files: verify mtime preservation
 		await generateFsRoutes({
 			pagesDir: proj.pagesDir,
 			outTs: proj.outTs,
@@ -96,7 +91,9 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 		expect(secondRoutesStat.mtimeMs).toBe(firstRoutesStat.mtimeMs)
 		expect(secondJsonStat.mtimeMs).toBe(firstJsonStat.mtimeMs)
 
-		// Now verify cached RouteRecord is reused when mtimeMs & size match without re-parsing
+		// Mutate cached entry's route.path in-place on disk with matching mtimeMs/size to verify cached RouteRecord reuse without re-parsing
+		const tamperedCache = JSON.parse(cacheRaw)
+		tamperedCache.entries['index.tsx'].route.path = '/cached-root'
 		await writeFile(proj.defaultCacheFile, JSON.stringify(tamperedCache, null, 2))
 		await generateFsRoutes({
 			pagesDir: proj.pagesDir,
@@ -211,7 +208,7 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 
 	it('invalidates cache when outTs moves to a different directory depth', async () => {
 		const proj = await makeTempProject(true)
-		await writeFile(path.join(proj.pagesDir, 'index.tsx'), 'export default function Home() { return null }\n')
+		await writeFile(path.join(proj.pagesDir, 'index.tsx'), 'export default function Home() { return "home-ok" }\n')
 		const sharedCache = path.join(proj.dir, 'shared-routes-cache.json')
 
 		await generateFsRoutes({
@@ -223,6 +220,9 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 
 		const firstRoutesTs = await readFile(proj.outTs, 'utf8')
 		expect(firstRoutesTs).toContain('import("../../web/pages/index.tsx")')
+		const firstMod = await import(`${pathToFileURL(proj.outTs).href}?t=${Date.now()}`)
+		const firstPage = await firstMod.routes[0].importPage()
+		expect(firstPage.default()).toBe('home-ok')
 
 		const deepOutDir = path.join(proj.dir, 'nested/deep/generated')
 		const deepOutTs = path.join(deepOutDir, 'routes.ts')
@@ -236,6 +236,9 @@ describe('generateFsRoutes persistent cache & unchanged write skip', () => {
 		const deepRoutesTs = await readFile(deepOutTs, 'utf8')
 		expect(deepRoutesTs).toContain('import("../../../web/pages/index.tsx")')
 		expect(deepRoutesTs).not.toContain('import("../../web/pages/index.tsx")')
+		const deepMod = await import(`${pathToFileURL(deepOutTs).href}?t=${Date.now()}`)
+		const deepPage = await deepMod.routes[0].importPage()
+		expect(deepPage.default()).toBe('home-ok')
 
 		const updatedCache = JSON.parse(await readFile(sharedCache, 'utf8'))
 		expect(updatedCache.version).toBe(3)

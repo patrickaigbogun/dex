@@ -45,7 +45,10 @@ func TestRunCommand_TerminatesProcessGroupOnSignal(t *testing.T) {
 	}
 
 	select {
-	case <-errCh:
+	case waitErr := <-errCh:
+		if waitErr == nil {
+			t.Fatalf("expected RunCommand to return non-nil error after SIGTERM")
+		}
 	case <-time.After(3 * time.Second):
 		_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
 		t.Fatalf("timed out waiting for RunCommand to exit after SIGTERM")

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { getPublicEnvDefineMap, getPublicEnvDefines } from '../src/env'
 
 function withTempEnv(vars: Record<string, string>, fn: () => void) {
@@ -127,6 +128,73 @@ describe('getPublicEnvDefineMap', () => {
 			expect(map['process.env.PUBLIC_CWD_ONLY']).toBeUndefined()
 			expect(map['process.env.PUBLIC_QUOTED']).toBe(JSON.stringify('line1\n"quoted"#kept'))
 			expect(map['process.env.PUBLIC_SINGLE']).toBe('"single # kept"')
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	it('inlines exact runtime string values when passed to Bun.build({ define })', async () => {
+		const tmpDir = path.join(os.tmpdir(), `dex-test-env-bunbuild-${Date.now()}`)
+		mkdirSync(tmpDir, { recursive: true })
+		const envPath = path.join(tmpDir, '.env.build')
+		const entryPath = path.join(tmpDir, 'entry.ts')
+		const outDir = path.join(tmpDir, 'out')
+
+		writeFileSync(
+			envPath,
+			[
+				'PUBLIC_API_URL=https://api.dexx.systems # inline comment',
+				'PUBLIC_QUOTED="line1\\n\\"quoted\\"#kept" # trailing',
+				"PUBLIC_SINGLE='single # kept'",
+				'SECRET_FROM_FILE="top-secret-file-value"',
+			].join('\n')
+		)
+		writeFileSync(
+			entryPath,
+			[
+				'export const apiUrl = process.env.PUBLIC_API_URL',
+				'export const quoted = process.env.PUBLIC_QUOTED',
+				'export const single = process.env.PUBLIC_SINGLE',
+				'export const overrideVal = process.env.PUBLIC_OVERRIDE_ME',
+				'export const secretFile = process.env.SECRET_FROM_FILE',
+				'export const secretEnv = process.env.SECRET_TOKEN',
+			].join('\n')
+		)
+
+		let defineMap: Record<string, string> = {}
+		try {
+			withTempEnv(
+				{
+					PUBLIC_OVERRIDE_ME: 'bun-env-value',
+					SECRET_TOKEN: 'top-secret-env-value',
+				},
+				() => {
+					defineMap = getPublicEnvDefineMap({ rootDir: tmpDir, envFile: '.env.build' })
+				}
+			)
+
+			const buildResult = await Bun.build({
+				entrypoints: [entryPath],
+				outdir: outDir,
+				format: 'esm',
+				target: 'bun',
+				minify: false,
+				define: defineMap,
+			})
+			expect(buildResult.success).toBe(true)
+
+			const builtPath = path.join(outDir, 'entry.js')
+			const builtCode = readFileSync(builtPath, 'utf8')
+			expect(builtCode).not.toContain('top-secret-file-value')
+			expect(builtCode).not.toContain('top-secret-env-value')
+
+			const mod = await import(pathToFileURL(builtPath).href + `?t=${Date.now()}`)
+			expect(mod.apiUrl).toBe('https://api.dexx.systems')
+			expect(mod.quoted).toBe('line1\n"quoted"#kept')
+			expect(mod.single).toBe('single # kept')
+			expect(mod.overrideVal).toBe('bun-env-value')
+			expect(mod.secretFile).toBeUndefined()
+			expect(mod.secretEnv).toBeUndefined()
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}

@@ -385,6 +385,43 @@ describe("@dex/adapter-storage", () => {
       allowed.clear();
       expect(backing.length).toBe(0);
     });
+
+    test("wraps QuotaExceededError with contextual key error message", () => {
+      const quotaBacking: Storage = {
+        length: 0,
+        clear() {},
+        getItem() {
+          return null;
+        },
+        key() {
+          return null;
+        },
+        removeItem() {},
+        setItem() {
+          const err = new Error("DOMException: QuotaExceededError");
+          err.name = "QuotaExceededError";
+          throw err;
+        },
+      };
+
+      const storage = createBrowserStorage({
+        prefix: "q:",
+        storage: quotaBacking,
+      });
+
+      let caught: unknown;
+      try {
+        storage.set("large-item", { data: "payload" });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toMatch(
+        /Browser storage quota exceeded while setting key "large-item"/,
+      );
+      expect((caught as Error).cause).toBeInstanceOf(Error);
+      expect(((caught as Error).cause as Error).name).toBe("QuotaExceededError");
+    });
   });
 
   describe("S3 driver lazy env resolution and custom provider", () => {
@@ -414,7 +451,7 @@ describe("@dex/adapter-storage", () => {
       }
     });
 
-    test("resolves S3 env vars lazily on first call rather than at creation", () => {
+    test("resolves S3 env vars lazily on first call, generates real AWS SigV4 presign URL, and validates expiresIn bounds", () => {
       const s3 = createS3Storage();
 
       // Set env vars AFTER createS3Storage()
@@ -424,64 +461,102 @@ describe("@dex/adapter-storage", () => {
       Bun.env.S3_SECRET_ACCESS_KEY = "test-secret";
       Bun.env.S3_REGION = "us-east-1";
 
-      const url = s3.presign?.("uploads/avatar.png", {
+      const rawUrl = s3.presign?.("uploads/avatar.png", {
         expiresIn: 600,
         method: "PUT",
       });
-      expect(typeof url).toBe("string");
-      expect(url).toContain("lazy-bucket");
-      expect(url).toContain("uploads/avatar.png");
+      expect(typeof rawUrl).toBe("string");
+
+      const parsed = new URL(rawUrl as string);
+      expect(parsed.host).toBe("s3.us-east-1.amazonaws.com");
+      expect(parsed.pathname).toBe("/lazy-bucket/uploads/avatar.png");
+      expect(parsed.searchParams.get("X-Amz-Algorithm")).toBe(
+        "AWS4-HMAC-SHA256",
+      );
+      expect(parsed.searchParams.get("X-Amz-Credential")).toMatch(
+        /^test-key\/\d{8}\/us-east-1\/s3\/aws4_request$/,
+      );
+      expect(parsed.searchParams.get("X-Amz-Date")).toMatch(
+        /^\d{8}T\d{6}Z$/,
+      );
+      expect(parsed.searchParams.get("X-Amz-Expires")).toBe("600");
+      expect(parsed.searchParams.get("X-Amz-Signature")).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
+
+      // expiresIn bounds validation
+      expect(() => s3.presign?.("uploads/avatar.png", { expiresIn: 0 })).toThrow(
+        /Invalid presign expiresIn/,
+      );
+      expect(() =>
+        s3.presign?.("uploads/avatar.png", { expiresIn: -10 }),
+      ).toThrow(/Invalid presign expiresIn/);
+      expect(() =>
+        s3.presign?.("uploads/avatar.png", { expiresIn: 604801 }),
+      ).toThrow(/Invalid presign expiresIn/);
+      expect(() =>
+        s3.presign?.("uploads/avatar.png", { expiresIn: 1.5 }),
+      ).toThrow(/Invalid presign expiresIn/);
+      expect(() =>
+        s3.presign?.("uploads/avatar.png", { expiresIn: Number.NaN }),
+      ).toThrow(/Invalid presign expiresIn/);
     });
 
-    test("supports custom provider override", async () => {
-      const store = new Map<string, Uint8Array>();
+    test("supports custom provider identity override and rejects unsupported drivers", () => {
       const customProvider: DexStorage = {
-        async put(key, data) {
-          if (typeof data === "string") {
-            store.set(key, new TextEncoder().encode(data));
-          } else if (data instanceof Uint8Array) {
-            store.set(key, data);
-          } else if (
-            data instanceof ArrayBuffer ||
-            data instanceof SharedArrayBuffer
-          ) {
-            store.set(key, new Uint8Array(data));
-          } else if (ArrayBuffer.isView(data)) {
-            store.set(
-              key,
-              new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-            );
-          } else {
-            store.set(key, new Uint8Array(await data.arrayBuffer()));
-          }
+        async put() {},
+        async get() {
+          return null;
         },
-        async get(key) {
-          return store.get(key) ?? null;
+        async getText() {
+          return null;
         },
-        async getText(key) {
-          const val = store.get(key);
-          return val ? new TextDecoder().decode(val) : null;
+        async delete() {},
+        async exists() {
+          return false;
         },
-        async delete(key) {
-          store.delete(key);
-        },
-        async exists(key) {
-          return store.has(key);
-        },
-        async list(prefix = "") {
-          return Array.from(store.keys()).filter((k) => k.startsWith(prefix));
+        async list() {
+          return [];
         },
       };
 
       const adapter = createStorageAdapter({ provider: customProvider });
       expect(adapter).toBe(customProvider);
 
-      await adapter.put("custom/doc.txt", "hello custom");
-      expect(await adapter.exists("custom/doc.txt")).toBe(true);
-      expect(await adapter.getText("custom/doc.txt")).toBe("hello custom");
-      expect(await adapter.list("custom/")).toEqual(["custom/doc.txt"]);
-      await adapter.delete("custom/doc.txt");
-      expect(await adapter.exists("custom/doc.txt")).toBe(false);
+      expect(() =>
+        createStorageAdapter({ driver: "gcs" } as unknown as Parameters<
+          typeof createStorageAdapter
+        >[0]),
+      ).toThrow(/Unsupported storage driver "gcs"/);
+    });
+
+    test("rejects invalid S3 keys and prefixes", async () => {
+      const s3 = createS3Storage({
+        bucket: "test-bucket",
+        endpoint: "http://127.0.0.1:9",
+        accessKeyId: "test-key",
+        secretAccessKey: "test-secret",
+      });
+
+      for (const badKey of ["", "/leading.txt", "bad\0key.txt", "bad\nkey.txt"]) {
+        await expect(s3.put(badKey, "x")).rejects.toThrow(/Invalid S3 storage key/);
+        await expect(
+          s3.putStream(badKey, new ReadableStream()),
+        ).rejects.toThrow(/Invalid S3 storage key/);
+        await expect(s3.get(badKey)).rejects.toThrow(/Invalid S3 storage key/);
+        await expect(s3.getStream(badKey)).rejects.toThrow(/Invalid S3 storage key/);
+        await expect(s3.getText(badKey)).rejects.toThrow(/Invalid S3 storage key/);
+        await expect(s3.delete(badKey)).rejects.toThrow(/Invalid S3 storage key/);
+        await expect(s3.exists(badKey)).rejects.toThrow(/Invalid S3 storage key/);
+        expect(() => s3.presign?.(badKey)).toThrow(/Invalid S3 storage key/);
+      }
+
+      await expect(s3.list("/bad-prefix")).rejects.toThrow(
+        /Invalid S3 storage prefix/,
+      );
+      await expect(s3.list("bad\0prefix")).rejects.toThrow(
+        /Invalid S3 storage prefix/,
+      );
     });
 
     test("get() and getText() return null on 404 without double HEAD exists() request", async () => {
@@ -512,10 +587,11 @@ describe("@dex/adapter-storage", () => {
       }
     });
 
-    test("handles full in-memory S3 CRUD, paginated list-type=2 across 2 pages, and 403 error propagation", async () => {
+    test("handles full in-memory S3 CRUD, SigV4 headers, streaming, explicit paginated list(), and 403 propagation", async () => {
       const bucketName = "test-bucket";
       const objects = new Map<string, Uint8Array>();
       const listTokensRequested: Array<string | null> = [];
+      const authHeaderErrors: string[] = [];
 
       const escapeXml = (s: string) =>
         s
@@ -536,18 +612,32 @@ describe("@dex/adapter-storage", () => {
       const srv = Bun.serve({
         port: 0,
         async fetch(req) {
+          const auth = req.headers.get("authorization") ?? "";
+          const amzDate = req.headers.get("x-amz-date") ?? "";
+          const amzSha = req.headers.get("x-amz-content-sha256") ?? "";
+          if (!auth.startsWith("AWS4-HMAC-SHA256 Credential=test-key/")) {
+            authHeaderErrors.push(`bad authorization on ${req.method} ${req.url}: ${auth}`);
+          }
+          if (!/^\d{8}T\d{6}Z$/.test(amzDate)) {
+            authHeaderErrors.push(`bad x-amz-date on ${req.method} ${req.url}: ${amzDate}`);
+          }
+          if (!amzSha) {
+            authHeaderErrors.push(`missing x-amz-content-sha256 on ${req.method} ${req.url}`);
+          }
+
           const url = new URL(req.url);
 
           if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
             const prefix = url.searchParams.get("prefix") ?? "";
             const token = url.searchParams.get("continuation-token");
+            const maxKeysParam = url.searchParams.get("max-keys");
             listTokensRequested.push(token);
 
             const matching = Array.from(objects.entries())
               .filter(([k]) => k.startsWith(prefix))
               .sort(([a], [b]) => a.localeCompare(b));
 
-            const pageSize = 2;
+            const pageSize = maxKeysParam ? Number(maxKeysParam) : 2;
             const offset = token ? Number(token) : 0;
             const page = matching.slice(offset, offset + pageSize);
             const isTruncated = offset + pageSize < matching.length;
@@ -647,6 +737,35 @@ describe("@dex/adapter-storage", () => {
         expect(listed).toEqual(["docs/a.txt", "docs/b.txt", "docs/c.bin"]);
         expect(listTokensRequested).toEqual([null, "2"]);
 
+        // Explicit paginated list(prefix, { limit, cursor })
+        const page1 = await s3.list("docs/", { limit: 2 });
+        expect(page1).toEqual({
+          keys: ["docs/a.txt", "docs/b.txt"],
+          cursor: "2",
+        });
+        const page2 = await s3.list("docs/", {
+          limit: 2,
+          cursor: page1.cursor,
+        });
+        expect(page2).toEqual({ keys: ["docs/c.bin"] });
+        expect(page2.cursor).toBeUndefined();
+
+        // Streaming putStream() / getStream() round-trip and 404 -> null
+        expect(await s3.getStream("docs/not-found.bin")).toBeNull();
+        const streamIn = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("stream-"));
+            controller.enqueue(new Uint8Array(0));
+            controller.enqueue(new TextEncoder().encode("payload"));
+            controller.close();
+          },
+        });
+        await s3.putStream("streams/hello.txt", streamIn);
+        const streamOut = await s3.getStream("streams/hello.txt");
+        expect(streamOut).not.toBeNull();
+        const streamText = await new Response(streamOut!).text();
+        expect(streamText).toBe("stream-payload");
+
         await s3.delete("docs/b.txt");
         expect(await s3.exists("docs/b.txt")).toBe(false);
         expect(await s3.getText("docs/b.txt")).toBeNull();
@@ -654,6 +773,8 @@ describe("@dex/adapter-storage", () => {
         // 403 must propagate as an error rather than being swallowed as null
         await expect(s3.get("forbidden/secret.txt")).rejects.toThrow(/403|Access\s*Denied/i);
         await expect(s3.getText("forbidden/secret.txt")).rejects.toThrow(/403|Access\s*Denied/i);
+
+        expect(authHeaderErrors).toEqual([]);
       } finally {
         srv.stop(true);
       }

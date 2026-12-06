@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { createDexRenderer } from '@dex/server'
 import { dexBuildVercel, dexPrepareProvider } from '../src/deploy'
 import { dexPrepareBuild, dexPrerender } from '../src/tasks'
 
@@ -215,19 +217,26 @@ export default function AsyncPage() {
 		expect(html).not.toContain('Loading...')
 	})
 
-	it('writes __ppr/<route>/prelude.html and postponed.json for PPR routes with suspended Suspense', async () => {
+	it('writes __ppr/<route>/prelude.html and postponed.json for PPR routes and resumes /dash via createDexRenderer', async () => {
 		const dir = await setupProject({
 			appStrategy: 'ppr',
 			pages: [
 				{
 					file: 'dash.tsx',
 					routePath: '/dash',
-					code: `import { Suspense, use } from 'react'
-const neverResolves = new Promise<string>(() => {})
-function DynamicHole() {
-	const value = use(neverResolves)
-	return <span>{value}</span>
+					code: `import { Suspense } from 'react'
+import { useLoaderData } from '@dex/router/client'
+
+export async function loader() {
+	await Bun.sleep(15)
+	return { message: 'Resumed Dynamic Content' }
 }
+
+function DynamicHole() {
+	const data = useLoaderData<{ message: string }>()
+	return <span data-resumed="true">{data?.message}</span>
+}
+
 export default function DashPage() {
 	return (
 		<main>
@@ -256,6 +265,31 @@ export default function DashPage() {
 		const postponed = JSON.parse(await readFile(postponedPath, 'utf8'))
 		expect(postponed).toBeTruthy()
 		expect(typeof postponed).toBe('object')
+
+		const routesMod = await import(
+			pathToFileURL(path.join(dir, '.dex', 'generated', 'routes.ts')).href + `?t=${Date.now()}`
+		)
+		const renderer = createDexRenderer({
+			routes: routesMod.routes,
+			indexHtmlPath: path.join(dir, 'build', 'index.html'),
+			pprDir: path.join(dir, 'build', '__ppr'),
+			defaultStrategy: 'ppr',
+		})
+		const res = await renderer.renderRoute({
+			pathname: '/dash',
+			url: new URL('http://localhost/dash'),
+			request: new Request('http://localhost/dash', { headers: { accept: 'text/html' } }),
+		})
+		expect(res).not.toBeNull()
+		expect(res!.status).toBe(200)
+		expect(res!.headers.get('x-dex-render')).toBe('ppr')
+		expect(res!.headers.get('x-dex-ppr')).toBe('resume')
+		const resumedHtml = await res!.text()
+		expect(resumedHtml).toContain('Static Shell Header')
+		expect(resumedHtml).toContain('Dynamic Skeleton')
+		expect(resumedHtml).toContain('Resumed Dynamic Content')
+		expect(resumedHtml).toContain('$RC(')
+		expect(resumedHtml).toContain('__dex-loader-data')
 	})
 
 	it('dexPrepareProvider throws when package.json exists and is invalid JSON', async () => {

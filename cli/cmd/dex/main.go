@@ -16,7 +16,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.6.10"
+var Version = "0.6.11"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex

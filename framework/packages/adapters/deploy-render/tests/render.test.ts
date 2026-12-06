@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('@dex/deploy-render', () => {
-	it('writes render.yaml, Dockerfile, .dockerignore, and .env.example', async () => {
+	it('writes valid render.yaml, Dockerfile, .dockerignore, and .env.example', async () => {
 		const dir = await makeTempDir()
 		await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@acme/Render_App' }), 'utf8')
 		expect(renderAdapter.name).toBe('render')
@@ -33,9 +33,58 @@ describe('@dex/deploy-render', () => {
 			expect(existsSync(path.join(dir, rel))).toBe(true)
 		}
 
-		const renderYaml = await readFile(path.join(dir, 'render.yaml'), 'utf8')
-		expect(renderYaml).toContain('name: render-app')
-		expect(renderYaml).toContain('runtime: docker')
+		const renderRaw = await readFile(path.join(dir, 'render.yaml'), 'utf8')
+		const renderYaml = Bun.YAML.parse(renderRaw) as {
+			services: Array<{
+				type: string
+				name: string
+				runtime: string
+				plan: string
+				healthCheckPath: string
+				envVars: Array<{ key: string; value: unknown }>
+			}>
+		}
+		expect(renderYaml).toEqual({
+			services: [
+				{
+					type: 'web',
+					name: 'render-app',
+					runtime: 'docker',
+					plan: 'free',
+					healthCheckPath: '/api/v1/health',
+					envVars: [
+						{ key: 'NODE_ENV', value: 'production' },
+						{ key: 'PORT', value: '7990' },
+					],
+				},
+			],
+		})
+		// Render envVar PORT value must be a YAML string, not a number
+		expect(typeof renderYaml.services[0]!.envVars[1]!.value).toBe('string')
+
+		const dockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
+		const builderIdx = dockerfile.indexOf('FROM oven/bun:1-slim AS builder')
+		const runtimeIdx = dockerfile.indexOf('FROM debian:bookworm-slim AS runtime')
+		const userIdx = dockerfile.indexOf('USER dex')
+		const cmdIdx = dockerfile.indexOf('CMD ["./build/server"]')
+		expect(builderIdx).toBeGreaterThanOrEqual(0)
+		expect(runtimeIdx).toBeGreaterThan(builderIdx)
+		expect(dockerfile.slice(builderIdx, runtimeIdx)).toContain('bun run build')
+		expect(dockerfile.slice(runtimeIdx)).toContain('COPY --from=builder --chown=dex:dex /app/build /app/build')
+		expect(userIdx).toBeGreaterThan(runtimeIdx)
+		expect(cmdIdx).toBeGreaterThan(userIdx)
+
+		const dockerignore = await readFile(path.join(dir, '.dockerignore'), 'utf8')
+		const ignoreLines = dockerignore.trim().split('\n')
+		expect(ignoreLines).toContain('node_modules')
+		expect(ignoreLines).toContain('build')
+		expect(ignoreLines).toContain('.env')
+		expect(ignoreLines).toContain('!.env.example')
+
+		const envExample = await readFile(path.join(dir, '.env.example'), 'utf8')
+		expect(envExample).toContain('NODE_ENV=production')
+		expect(envExample).toContain('PORT=7990')
+		expect(envExample).toContain('PUBLIC_API_URL=http://localhost:7990')
 	})
 
 	it('does not overwrite existing user files unless force is true', async () => {
@@ -51,6 +100,9 @@ describe('@dex/deploy-render', () => {
 
 		const forced = await adapter.prepare({ rootDir: dir, force: true })
 		expect(forced.filesWritten).toEqual(['render.yaml', 'Dockerfile', '.dockerignore', '.env.example'])
-		expect(await readFile(path.join(dir, 'render.yaml'), 'utf8')).toContain('runtime: docker')
+		const parsedForced = Bun.YAML.parse(await readFile(path.join(dir, 'render.yaml'), 'utf8')) as {
+			services: Array<{ runtime: string }>
+		}
+		expect(parsedForced.services[0]!.runtime).toBe('docker')
 	})
 })

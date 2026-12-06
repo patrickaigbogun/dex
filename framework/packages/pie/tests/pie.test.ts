@@ -9,6 +9,25 @@ import os from 'node:os'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
+function assertCompilesCleanly(filePath: string) {
+	const program = ts.createProgram([filePath], {
+		noEmit: true,
+		skipLibCheck: true,
+		moduleResolution: ts.ModuleResolutionKind.Bundler,
+		target: ts.ScriptTarget.ESNext,
+		module: ts.ModuleKind.ESNext,
+	})
+	const sourceFile = program.getSourceFile(filePath)
+	expect(sourceFile).toBeDefined()
+	const diagnostics = [
+		...program.getSyntacticDiagnostics(sourceFile),
+		...program.getSemanticDiagnostics(sourceFile),
+	]
+	expect(
+		diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
+	).toEqual([])
+}
+
 describe('Pie Route Tree Proxy & Client', () => {
 	it('dispatches GET requests through nested static subroutes', async () => {
 		let capturedUrl = ''
@@ -431,7 +450,93 @@ describe('Pie Route Tree Proxy & Client', () => {
 		await api.upload.post({ body: payload, timeoutMs: 250 })
 
 		expect(capturedInit?.body).toBe(payload)
-		expect(capturedInit?.signal).toBeDefined()
+		expect(capturedInit?.signal).toBeInstanceOf(AbortSignal)
+	})
+
+	it('aborts promptly on timeoutMs against a slow Bun.serve handler and does not retry by default', async () => {
+		let hits = 0
+		const server = Bun.serve({
+			port: 0,
+			async fetch() {
+				hits++
+				await new Promise((r) => setTimeout(r, 300))
+				return Response.json({ ok: true })
+			},
+		})
+
+		try {
+			type SlowApi = {
+				slow: {
+					get: (opts?: any) => Promise<any>
+				}
+			}
+
+			const api = createPie<SlowApi>({
+				baseUrl: `http://127.0.0.1:${server.port}`,
+			})
+
+			const started = Date.now()
+			const res = await api.slow.get({ timeoutMs: 30 })
+			const elapsed = Date.now() - started
+
+			expect(hits).toBe(1)
+			expect(elapsed).toBeLessThan(200)
+			expect(res.ok).toBe(false)
+			expect(res.status).toBe(0)
+			expect(res.data).toBeNull()
+			expect(res.error).toBeTruthy()
+			expect(['TimeoutError', 'AbortError']).toContain((res.error as Error).name)
+		} finally {
+			server.stop(true)
+		}
+	})
+
+	it('treatyPie retries GET 500s until 200 against real Bun.serve and does not retry POST 500s', async () => {
+		let getAttempts = 0
+		let postAttempts = 0
+
+		const server = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url)
+				if (req.method === 'GET' && url.pathname === '/flaky') {
+					getAttempts++
+					if (getAttempts <= 2) {
+						return Response.json({ error: 'temporary failure' }, { status: 500 })
+					}
+					return Response.json({ ok: true, attempt: getAttempts })
+				}
+				if (req.method === 'POST' && url.pathname === '/submit') {
+					postAttempts++
+					return Response.json({ error: 'server error' }, { status: 500 })
+				}
+				return new Response('Not Found', { status: 404 })
+			},
+		})
+
+		try {
+			const appType = new Elysia()
+				.get('/flaky', () => ({ ok: true, attempt: 0 }))
+				.post('/submit', () => ({ saved: true }))
+
+			const client = treatyPie<typeof appType>(`http://127.0.0.1:${server.port}`, {
+				retry: { retries: 3, minDelayMs: 5, maxDelayMs: 10, jitter: 0 },
+			})
+
+			const getRes = await client.flaky.get()
+			expect(getAttempts).toBe(3)
+			expect(getRes.status).toBe(200)
+			expect(getRes.error).toBeNull()
+			expect(getRes.data).toEqual({ ok: true, attempt: 3 })
+
+			const postRes = await client.submit.post()
+			expect(postAttempts).toBe(1)
+			expect(postRes.status).toBe(500)
+			expect(postRes.data).toBeNull()
+			expect(postRes.error).toBeTruthy()
+		} finally {
+			server.stop(true)
+		}
 	})
 
 	it('handles real Bun.serve HTTP responses: 204 No Content, application/problem+json, and hooks', async () => {
@@ -802,38 +907,44 @@ describe('OpenAPI Code Generator', () => {
 			},
 		}
 
-		const tmpDir = path.join(os.tmpdir(), `dex-pie-test-${Date.now()}`)
-		mkdirSync(tmpDir, { recursive: true })
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'dex-pie-test-'))
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(tmpDir, 'node_modules'))
 		const outPath = path.join(tmpDir, 'core/api/generated.ts')
 
-		const resultPath = await generateApi({
-			spec: mockOpenApiSpec,
-			outTs: outPath,
-			prefix: '/api',
-			defaultBaseUrl: 'http://localhost:4000',
-		})
+		try {
+			const resultPath = await generateApi({
+				spec: mockOpenApiSpec,
+				outTs: outPath,
+				prefix: '/api',
+				defaultBaseUrl: 'http://localhost:4000',
+			})
 
-		expect(resultPath).toBe(outPath)
-		const generatedCode = readFileSync(outPath, 'utf8')
+			expect(resultPath).toBe(outPath)
+			const generatedCode = readFileSync(outPath, 'utf8')
 
-		// Verify exported schemas
-		expect(generatedCode).toContain('export interface Message')
-		expect(generatedCode).toContain('export interface CreateMessageDto')
+			// Verify exported schemas
+			expect(generatedCode).toContain('export interface Message')
+			expect(generatedCode).toContain('export interface CreateMessageDto')
 
-		// Verify route tree contract
-		expect(generatedCode).toContain('export type ApiRoutes =')
-		expect(generatedCode).toContain('v1:')
-		expect(generatedCode).toContain('guilds:')
-		expect(generatedCode).toContain('channels:')
-		expect(generatedCode).toContain('messages:')
+			// Verify route tree contract
+			expect(generatedCode).toContain('export type ApiRoutes =')
+			expect(generatedCode).toContain('v1:')
+			expect(generatedCode).toContain('guilds:')
+			expect(generatedCode).toContain('channels:')
+			expect(generatedCode).toContain('messages:')
 
-		// Verify no double api in route tree
-		expect(generatedCode).not.toContain('api: {\n    v1:')
+			// Verify no double api in route tree
+			expect(generatedCode).not.toContain('api: {\n    v1:')
 
-		// Verify client factory
-		expect(generatedCode).toContain('export function createApiClient')
-		expect(generatedCode).toContain("prefix: \"/api\"")
-		expect(generatedCode).toContain('baseUrl: "http://localhost:4000"')
+			// Verify client factory
+			expect(generatedCode).toContain('export function createApiClient')
+			expect(generatedCode).toContain('prefix: "/api"')
+			expect(generatedCode).toContain('baseUrl: "http://localhost:4000"')
+
+			assertCompilesCleanly(outPath)
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
+		}
 	})
 
 	it('accurately parses a YAML OpenAPI specification and generates the typed route tree', async () => {
@@ -888,8 +999,8 @@ paths:
                 $ref: "#/components/schemas/Widget"
 `
 
-		const tmpDir = path.join(os.tmpdir(), `dex-pie-yaml-test-${Date.now()}`)
-		mkdirSync(tmpDir, { recursive: true })
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'dex-pie-yaml-test-'))
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(tmpDir, 'node_modules'))
 		const specPath = path.join(tmpDir, 'openapi.yaml')
 		const outPath = path.join(tmpDir, 'core/api/generated.ts')
 		writeFileSync(specPath, yamlSpec, 'utf8')
@@ -914,6 +1025,8 @@ paths:
 			expect(generatedCode).toContain('(widgetId: string | number | { widgetId: string | number }):')
 			expect(generatedCode).toContain('Promise<PieResponse<Widget[], unknown>>')
 			expect(generatedCode).toContain('Promise<PieResponse<Widget, unknown>>')
+
+			assertCompilesCleanly(outPath)
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}
@@ -960,8 +1073,8 @@ paths:
 			},
 		}
 
-		const tmpDir = path.join(os.tmpdir(), `dex-pie-sanitize-test-${Date.now()}`)
-		mkdirSync(tmpDir, { recursive: true })
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'dex-pie-sanitize-test-'))
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(tmpDir, 'node_modules'))
 		const outPath = path.join(tmpDir, 'core/api/generated.ts')
 
 		try {
@@ -980,6 +1093,8 @@ paths:
 			expect(generatedCode).toContain('(_item_id: string | number | { "item-id": string | number }):')
 			expect(generatedCode).toContain('"filter-by"?: string')
 			expect(generatedCode).toContain('Promise<PieResponse<_Bad_Schema__alert_1_, unknown>>')
+
+			assertCompilesCleanly(outPath)
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}
@@ -1088,22 +1203,7 @@ paths:
 			expect(code).toContain('get: ((options?:')
 			expect(code).toContain('profile: {')
 
-			const program = ts.createProgram([outPath], {
-				noEmit: true,
-				skipLibCheck: true,
-				moduleResolution: ts.ModuleResolutionKind.Bundler,
-				target: ts.ScriptTarget.ESNext,
-				module: ts.ModuleKind.ESNext,
-			})
-			const sourceFile = program.getSourceFile(outPath)
-			expect(sourceFile).toBeDefined()
-			const diagnostics = [
-				...program.getSyntacticDiagnostics(sourceFile),
-				...program.getSemanticDiagnostics(sourceFile),
-			]
-			expect(
-				diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
-			).toEqual([])
+			assertCompilesCleanly(outPath)
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
 		}
@@ -1165,26 +1265,17 @@ describe('generatePieFromElysia', () => {
 			},
 		}
 
-		const mockElysiaApp = {
-			handle: async (req: Request) => {
-				capturedRequests.push(req.url)
-				const url = new URL(req.url)
-				if (url.pathname === '/openapi/json') {
-					return new Response(JSON.stringify(elysiaOpenApiSpec), {
-						status: 200,
-						headers: { 'content-type': 'application/json' },
-					})
-				}
-				return new Response('Not Found', { status: 404 })
-			},
-		}
+		const elysiaApp = new Elysia().get('/openapi/json', ({ request }) => {
+			capturedRequests.push(request.url)
+			return elysiaOpenApiSpec
+		})
 
-		const tmpDir = path.join(os.tmpdir(), `dex-pie-elysia-test-${Date.now()}`)
-		mkdirSync(tmpDir, { recursive: true })
+		const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'dex-pie-elysia-test-'))
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(tmpDir, 'node_modules'))
 		const outFile = path.join(tmpDir, 'generated/elysia-client.ts')
 
 		try {
-			const resultPath = await generatePieFromElysia(mockElysiaApp, {
+			const resultPath = await generatePieFromElysia(elysiaApp, {
 				outFile,
 				clientName: 'createTodoClient',
 			})
@@ -1203,15 +1294,18 @@ describe('generatePieFromElysia', () => {
 			expect(generatedCode).toContain('export function createApiClient')
 			expect(generatedCode).toContain('export const createTodoClient = createApiClient')
 
+			assertCompilesCleanly(outFile)
+
 			// Colliding clientName identifiers must be renamed/rejected so generated TS compiles cleanly
 			for (const colliding of ['createPie', 'PieOptions', 'PieResponse', 'ApiRoutes']) {
 				const collisionFile = path.join(tmpDir, `generated/${colliding}.ts`)
-				await generatePieFromElysia(mockElysiaApp, {
+				await generatePieFromElysia(elysiaApp, {
 					outFile: collisionFile,
 					clientName: colliding,
 				})
 				const collisionCode = readFileSync(collisionFile, 'utf8')
 				expect(collisionCode).not.toContain(`export const ${colliding} = createApiClient`)
+				assertCompilesCleanly(collisionFile)
 			}
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true })
@@ -1327,23 +1421,7 @@ describe('generatePieFromElysia', () => {
 				defaultBaseUrl: `http://127.0.0.1:${server.port}`,
 			})
 
-			const program = ts.createProgram([outFile], {
-				noEmit: true,
-				skipLibCheck: true,
-				moduleResolution: ts.ModuleResolutionKind.Bundler,
-				target: ts.ScriptTarget.ESNext,
-				module: ts.ModuleKind.ESNext,
-			})
-			const sourceFile = program.getSourceFile(outFile)
-			expect(sourceFile).toBeDefined()
-
-			const diagnostics = [
-				...program.getSyntacticDiagnostics(sourceFile),
-				...program.getSemanticDiagnostics(sourceFile),
-			]
-			expect(
-				diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))
-			).toEqual([])
+			assertCompilesCleanly(outFile)
 
 			const generatedMod = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)
 			const client = generatedMod.createApiClient()

@@ -217,7 +217,7 @@ describe('@dex/adapter-auth', () => {
 				handler: () => Response.json({ ok: true }),
 				getSession: async () => {
 					throw new Error(
-						'Upstream 401 for Bearer super-secret-jwt-token-12345 authorization: Bearer another-secret-67890'
+						'Upstream 401 for Bearer super-secret-jwt-token-12345 authorization: Bearer another-secret-67890 postgres://dbuser:super-secret-pass@db.internal:5432/app password=my-db-pass secret=top-secret-val cookie=session_abc123 api_key=sk_live_99999'
 					)
 				},
 			}
@@ -234,8 +234,18 @@ describe('@dex/adapter-auth', () => {
 			expect(loggedMessages).toHaveLength(1)
 			expect(loggedMessages[0]).toContain('Bearer [REDACTED]')
 			expect(loggedMessages[0]).toContain('authorization=[REDACTED]')
+			expect(loggedMessages[0]).toContain('postgres://[REDACTED]@db.internal:5432/app')
+			expect(loggedMessages[0]).toContain('password=[REDACTED]')
+			expect(loggedMessages[0]).toContain('secret=[REDACTED]')
+			expect(loggedMessages[0]).toContain('cookie=[REDACTED]')
+			expect(loggedMessages[0]).toContain('api_key=[REDACTED]')
 			expect(loggedMessages[0]).not.toContain('super-secret-jwt-token-12345')
 			expect(loggedMessages[0]).not.toContain('another-secret-67890')
+			expect(loggedMessages[0]).not.toContain('dbuser:super-secret-pass')
+			expect(loggedMessages[0]).not.toContain('my-db-pass')
+			expect(loggedMessages[0]).not.toContain('top-secret-val')
+			expect(loggedMessages[0]).not.toContain('session_abc123')
+			expect(loggedMessages[0]).not.toContain('sk_live_99999')
 		} finally {
 			console.error = originalConsoleError
 		}

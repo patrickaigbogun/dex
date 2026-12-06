@@ -6,10 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 
@@ -47,8 +51,19 @@ func TestGetHostPlatformAsset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetHostPlatformAsset failed: %v", err)
 	}
-	if osName == "" || archName == "" || asset == "" {
-		t.Errorf("Invalid asset info: os=%s, arch=%s, ext=%s, asset=%s", osName, archName, ext, asset)
+	wantOS := runtime.GOOS
+	wantArch := runtime.GOARCH
+	if wantArch == "amd64" {
+		wantArch = "x64"
+	}
+	wantExt := ""
+	if wantOS == "windows" {
+		wantExt = ".exe"
+	}
+	wantAsset := fmt.Sprintf("dex-%s-%s%s", wantOS, wantArch, wantExt)
+	if osName != wantOS || archName != wantArch || ext != wantExt || asset != wantAsset {
+		t.Fatalf("GetHostPlatformAsset() = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
+			osName, archName, ext, asset, wantOS, wantArch, wantExt, wantAsset)
 	}
 }
 
@@ -154,9 +169,64 @@ func TestCmdTag_LocalRepoWithoutOrigin(t *testing.T) {
 		t.Fatalf("CmdTag(minor) failed: %v", err)
 	}
 	tags = runGit("tag", "--list")
-	if !strings.Contains(tags, "v0.1.0") {
-		t.Fatalf("expected git tag v0.1.0, got %q", tags)
+	assertExactTagLines(t, tags, []string{"v0.0.1", "v0.1.0"})
+}
+
+func assertExactTagLines(t *testing.T, raw string, want []string) {
+	t.Helper()
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			got = append(got, line)
+		}
 	}
+	sort.Strings(got)
+	wantSorted := append([]string(nil), want...)
+	sort.Strings(wantSorted)
+	if !reflect.DeepEqual(got, wantSorted) {
+		t.Fatalf("git tag --list = %v, want %v", got, wantSorted)
+	}
+}
+
+func assertInstalledVersion(t *testing.T, dexHome, tag, ext string, wantPayload []byte) {
+	t.Helper()
+	binPath := filepath.Join(dexHome, "versions", tag, "dex"+ext)
+	gotPayload, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatalf("expected installed binary at %s: %v", binPath, err)
+	}
+	if !bytes.Equal(gotPayload, wantPayload) {
+		t.Fatalf("installed binary %s payload = %q, want %q", binPath, gotPayload, wantPayload)
+	}
+	info, err := os.Stat(binPath)
+	if err != nil {
+		t.Fatalf("stat %s failed: %v", binPath, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected installed binary %s to be executable, mode=%v", binPath, info.Mode())
+	}
+
+	currentTarget, err := os.Readlink(filepath.Join(dexHome, "current"))
+	if err != nil {
+		t.Fatalf("Readlink(current) failed: %v", err)
+	}
+	wantCurrent := filepath.Join(dexHome, "versions", tag)
+	if currentTarget != wantCurrent {
+		t.Fatalf("current symlink = %q, want %q", currentTarget, wantCurrent)
+	}
+
+	if runtime.GOOS != "windows" {
+		binTarget, err := os.Readlink(filepath.Join(dexHome, "bin", "dex"))
+		if err != nil {
+			t.Fatalf("Readlink(bin/dex) failed: %v", err)
+		}
+		wantBin := filepath.Join(dexHome, "current", "dex")
+		if binTarget != wantBin {
+			t.Fatalf("bin/dex symlink = %q, want %q", binTarget, wantBin)
+		}
+	}
+	assertNoTmpFiles(t, dexHome)
 }
 
 func TestVersionTagValidation(t *testing.T) {
@@ -183,7 +253,7 @@ func TestCmdUpdate_SHA256Verification(t *testing.T) {
 	dexHome := t.TempDir()
 	t.Setenv("DEX_HOME", dexHome)
 
-	_, _, _, asset, err := GetHostPlatformAsset()
+	_, _, ext, asset, err := GetHostPlatformAsset()
 	if err != nil {
 		t.Fatalf("GetHostPlatformAsset failed: %v", err)
 	}
@@ -236,6 +306,7 @@ func TestCmdUpdate_SHA256Verification(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CmdUpdate failed: %v", err)
 		}
+		assertInstalledVersion(t, dexHome, "v0.4.1", ext, payload)
 	})
 }
 
@@ -542,7 +613,7 @@ func TestCmdUpdate_FetchesSHA256SumsBeforeDownloadAndUsesGitHubWebBaseURL(t *tes
 	dexHome := t.TempDir()
 	t.Setenv("DEX_HOME", dexHome)
 
-	_, _, _, asset, err := GetHostPlatformAsset()
+	_, _, ext, asset, err := GetHostPlatformAsset()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,6 +657,7 @@ func TestCmdUpdate_FetchesSHA256SumsBeforeDownloadAndUsesGitHubWebBaseURL(t *tes
 	if !strings.HasPrefix(gotURL, "https://mirror.example.test/owner/dex/releases/download/v0.9.1/") {
 		t.Fatalf("expected URL using GitHubWebBaseURL, got %q", gotURL)
 	}
+	assertInstalledVersion(t, dexHome, "v0.9.1", ext, payload)
 }
 
 func TestVersionManager_SymlinkValidation(t *testing.T) {
@@ -594,7 +666,10 @@ func TestVersionManager_SymlinkValidation(t *testing.T) {
 	t.Setenv("DEX_HOME", dexHome)
 
 	if err := os.Symlink(outside, filepath.Join(dexHome, "versions")); err != nil {
-		t.Skipf("symlinks unsupported: %v", err)
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unsupported on Windows: %v", err)
+		}
+		t.Fatal(err)
 	}
 
 	if err := CmdVersions(); err == nil || !strings.Contains(err.Error(), "symlink") {
@@ -654,4 +729,5 @@ func TestCmdTag_CleanTreeCheckAndNoPush(t *testing.T) {
 	if !strings.Contains(out, "--no-push") || !strings.Contains(out, "v0.0.1") {
 		t.Fatalf("unexpected --no-push output: %q", out)
 	}
+	assertExactTagLines(t, runGit("tag", "--list"), []string{"v0.0.1"})
 }

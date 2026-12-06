@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import { symlinkSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
 import { loadDexConfig } from '../src/config'
-import type { LoaderContext, Metadata, PageModule, RenderStrategy } from '../src/types'
 import {
 	LoaderDataContext,
 	readHydratedLoaderData,
@@ -264,43 +265,82 @@ describe('loadDexConfig error handling', () => {
 })
 
 describe('RenderStrategy & loader types', () => {
-	it('accepts spa, ssg, ssr, isr, and ppr strategies', () => {
-		const strategies: RenderStrategy[] = ['spa', 'ssg', 'ssr', 'isr', 'ppr']
-		expect(strategies).toEqual(['spa', 'ssg', 'ssr', 'isr', 'ppr'])
+	it('typechecks RenderStrategy, Metadata, PageModule, and LoaderContext with ts.createProgram including negative @ts-expect-error checks', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-router-types-test-'))
+		tempDirs.push(dir)
+		symlinkSync(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
 
-		const meta: Metadata = {
-			title: 'ISR Page',
-			renderStrategy: 'isr',
-			revalidate: 60,
-		}
-		expect(meta.renderStrategy).toBe('isr')
-		expect(meta.revalidate).toBe(60)
+		const typesPath = path.resolve(import.meta.dir, '../src/types.ts').replace(/\\/g, '/')
+		const checkFile = path.join(dir, 'typecheck.ts')
+
+		await writeFile(
+			checkFile,
+			`import type { LoaderContext, Metadata, PageModule, RenderStrategy } from ${JSON.stringify(typesPath)}
+
+export const strategies: RenderStrategy[] = ['spa', 'ssg', 'ssr', 'isr', 'ppr']
+
+export const meta: Metadata = {
+	title: 'ISR Page',
+	renderStrategy: 'isr',
+	revalidate: 60,
+}
+
+export const mod: PageModule = {
+	default: () => null,
+	metadata: { renderStrategy: 'ppr' },
+	loader: async (ctx: LoaderContext) => ({
+		id: ctx.params.id,
+		tab: ctx.query.get('tab'),
+		path: ctx.url.pathname,
+		method: ctx.request.method,
+	}),
+}
+
+export const callLoader = () =>
+	mod.loader?.({
+		params: { id: '9' },
+		query: new URLSearchParams('tab=overview'),
+		request: new Request('https://example.com/items/9?tab=overview'),
+		url: new URL('https://example.com/items/9?tab=overview'),
 	})
 
-	it('supports PageModule.loader with LoaderContext', async () => {
-		const mod: PageModule = {
-			default: () => null,
-			metadata: { renderStrategy: 'ppr' },
-			loader: async (ctx: LoaderContext) => ({
-				id: ctx.params.id,
-				tab: ctx.query.get('tab'),
-				path: ctx.url.pathname,
-				method: ctx.request.method,
-			}),
-		}
+// Negative type checks (@ts-expect-error must trigger a TS error; unused directive fails compilation)
+// @ts-expect-error invalid RenderStrategy literal
+export const badStrategy: RenderStrategy = 'csr'
 
-		const result = await mod.loader?.({
-			params: { id: '9' },
-			query: new URLSearchParams('tab=overview'),
-			request: new Request('https://example.com/items/9?tab=overview'),
-			url: new URL('https://example.com/items/9?tab=overview'),
+// @ts-expect-error invalid Metadata.renderStrategy literal
+export const badMeta: Metadata = { renderStrategy: 'invalid' }
+
+// @ts-expect-error PageModule requires default component
+export const missingDefault: PageModule = { metadata: { title: 'Missing default' } }
+
+// @ts-expect-error LoaderContext requires params, query, request, url
+export const badLoaderContext: LoaderContext = { params: {} }
+
+// @ts-expect-error LoaderContext does not have unknown properties
+export const badCtxAccess = (ctx: LoaderContext) => ctx.nonExistentProperty
+`,
+			'utf8'
+		)
+
+		const program = ts.createProgram([checkFile], {
+			noEmit: true,
+			strict: true,
+			skipLibCheck: true,
+			moduleResolution: ts.ModuleResolutionKind.Bundler,
+			target: ts.ScriptTarget.ESNext,
+			module: ts.ModuleKind.ESNext,
+			allowImportingTsExtensions: true,
+			types: ['bun-types'],
 		})
 
-		expect(result).toEqual({
-			id: '9',
-			tab: 'overview',
-			path: '/items/9',
-			method: 'GET',
-		})
+		const sourceFile = program.getSourceFile(checkFile)
+		expect(sourceFile).toBeDefined()
+
+		const diagnostics = [
+			...program.getSyntacticDiagnostics(sourceFile),
+			...program.getSemanticDiagnostics(sourceFile),
+		]
+		expect(diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([])
 	})
 })

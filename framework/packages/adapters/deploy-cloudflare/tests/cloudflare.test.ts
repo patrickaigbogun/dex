@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('@dex/deploy-cloudflare', () => {
-	it('writes wrangler.toml, build/.assetsignore, and .env.example', async () => {
+	it('writes valid wrangler.toml, build/.assetsignore, and .env.example', async () => {
 		const dir = await makeTempDir()
 		await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@acme/cf-app' }), 'utf8')
 		expect(cloudflareAdapter.name).toBe('cloudflare')
@@ -33,9 +33,31 @@ describe('@dex/deploy-cloudflare', () => {
 			expect(existsSync(path.join(dir, rel))).toBe(true)
 		}
 
-		const wrangler = await readFile(path.join(dir, 'wrangler.toml'), 'utf8')
-		expect(wrangler).toContain('name = "cf-app"')
-		expect(wrangler).toContain('directory = "build"')
+		const wranglerRaw = await readFile(path.join(dir, 'wrangler.toml'), 'utf8')
+		const wrangler = Bun.TOML.parse(wranglerRaw)
+		expect(wrangler).toEqual({
+			name: 'cf-app',
+			compatibility_date: '2025-01-01',
+			compatibility_flags: ['nodejs_compat'],
+			assets: {
+				directory: 'build',
+				not_found_handling: 'single-page-application',
+			},
+		})
+
+		const assetsIgnore = await readFile(path.join(dir, 'build/.assetsignore'), 'utf8')
+		expect(assetsIgnore.trim().split('\n')).toEqual([
+			'server',
+			'server.exe',
+			'__ssg',
+			'__ppr/',
+			'*.map',
+		])
+
+		const envExample = await readFile(path.join(dir, '.env.example'), 'utf8')
+		expect(envExample).toContain('NODE_ENV=production')
+		expect(envExample).toContain('PORT=7990')
+		expect(envExample).toContain('PUBLIC_API_URL=http://localhost:7990')
 	})
 
 	it('does not overwrite existing user files unless force is true', async () => {
@@ -51,6 +73,14 @@ describe('@dex/deploy-cloudflare', () => {
 
 		const forced = await adapter.prepare({ rootDir: dir, force: true })
 		expect(forced.filesWritten).toEqual(['wrangler.toml', 'build/.assetsignore', '.env.example'])
-		expect(await readFile(path.join(dir, 'wrangler.toml'), 'utf8')).toContain('compatibility_date')
+		const parsedForced = Bun.TOML.parse(await readFile(path.join(dir, 'wrangler.toml'), 'utf8'))
+		expect(parsedForced).toMatchObject({
+			compatibility_date: '2025-01-01',
+			compatibility_flags: ['nodejs_compat'],
+			assets: {
+				directory: 'build',
+				not_found_handling: 'single-page-application',
+			},
+		})
 	})
 })

@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createDbAdapter, createDrizzleConfig, resolveDbUrl } from '../src/index.ts'
@@ -140,6 +140,85 @@ describe('@dex/adapter-db', () => {
 	it('returns false from ping() for opaque custom providers lacking ping/query', async () => {
 		const adapter = createDbAdapter({ driver: 'postgres', provider: {} })
 		expect(await adapter.ping()).toBe(false)
+	})
+
+	it('delegates transaction() to provider.transaction, falls back to provider.begin, and errors when unsupported', async () => {
+		const txCalls: string[] = []
+		const txProvider = {
+			async transaction<T>(fn: (tx: unknown) => Promise<T> | T): Promise<T> {
+				txCalls.push('transaction')
+				return await fn({ kind: 'tx-handle' })
+			},
+			async begin<T>(fn: (tx: unknown) => Promise<T> | T): Promise<T> {
+				txCalls.push('begin')
+				return await fn({ kind: 'begin-handle' })
+			},
+		}
+		const txAdapter = createDbAdapter({ driver: 'postgres', provider: txProvider })
+		const txResult = await txAdapter.transaction(async (tx) => {
+			expect(tx).toEqual({ kind: 'tx-handle' })
+			return 'via-transaction'
+		})
+		expect(txResult).toBe('via-transaction')
+		expect(txCalls).toEqual(['transaction'])
+
+		const beginCalls: string[] = []
+		const beginProvider = {
+			async begin<T>(fn: (tx: unknown) => Promise<T> | T): Promise<T> {
+				beginCalls.push('begin')
+				return await fn({ kind: 'begin-handle' })
+			},
+		}
+		const beginAdapter = createDbAdapter({ driver: 'postgres', provider: beginProvider })
+		const beginResult = await beginAdapter.transaction(async (tx) => {
+			expect(tx).toEqual({ kind: 'begin-handle' })
+			return 'via-begin'
+		})
+		expect(beginResult).toBe('via-begin')
+		expect(beginCalls).toEqual(['begin'])
+
+		const noTxAdapter = createDbAdapter({ driver: 'postgres', provider: {} })
+		await expect(noTxAdapter.transaction(async () => 'nope')).rejects.toThrow(
+			/does not support transactions/i
+		)
+	})
+
+	it('supports provider.query() fallback in ping() for sync statement, async promise, and erroring query', async () => {
+		const queries: string[] = []
+		let getCalled = 0
+		const syncStmtProvider = {
+			query(sql: string) {
+				queries.push(sql)
+				return {
+					get() {
+						getCalled += 1
+						return { '1': 1 }
+					},
+				}
+			},
+		}
+		const syncAdapter = createDbAdapter({ driver: 'sqlite', provider: syncStmtProvider })
+		expect(await syncAdapter.ping()).toBe(true)
+		expect(queries).toEqual(['SELECT 1'])
+		expect(getCalled).toBe(1)
+
+		const asyncProvider = {
+			async query(sql: string) {
+				queries.push(sql)
+				return [{ ok: 1 }]
+			},
+		}
+		const asyncAdapter = createDbAdapter({ driver: 'postgres', provider: asyncProvider })
+		expect(await asyncAdapter.ping()).toBe(true)
+		expect(queries).toEqual(['SELECT 1', 'SELECT 1'])
+
+		const failingProvider = {
+			async query() {
+				throw new Error('query failed')
+			},
+		}
+		const failingAdapter = createDbAdapter({ driver: 'postgres', provider: failingProvider })
+		expect(await failingAdapter.ping()).toBe(false)
 	})
 
 	it('accepts string schema path in createDbAdapter without crashing', async () => {
@@ -305,5 +384,92 @@ describe('@dex/adapter-db', () => {
 		const rows = db.query('SELECT label FROM ledger ORDER BY id').all() as Array<{ label: string }>
 		expect(rows.map((r) => r.label)).toEqual(['committed', 'outer-kept', 'inner-kept'])
 		await adapter.close()
+	})
+
+	it('resolves named export, default export, and array of schema files via mocked drizzle-orm/bun-sqlite', async () => {
+		const drizzleCalls: Array<{ client: unknown; options: Record<string, unknown> }> = []
+
+		mock.module('drizzle-orm/bun-sqlite', () => ({
+			drizzle(client: unknown, options: Record<string, unknown> = {}) {
+				drizzleCalls.push({ client, options })
+				return { client, options, kind: 'mocked-drizzle' }
+			},
+		}))
+
+		const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dex-db-schema-'))
+		try {
+			const namedSchemaPath = path.join(tmpDir, 'named-schema.ts')
+			const defaultSchemaPath = path.join(tmpDir, 'default-schema.ts')
+
+			await writeFile(
+				namedSchemaPath,
+				`export const users = { tableName: 'users' }\nexport const sessions = { tableName: 'sessions' }\n`,
+				'utf8'
+			)
+			await writeFile(
+				defaultSchemaPath,
+				`export default { posts: { tableName: 'posts' }, comments: { tableName: 'comments' } }\n`,
+				'utf8'
+			)
+
+			// 1. Named exports schema file
+			const namedAdapter = createDbAdapter({
+				url: 'sqlite://:memory:',
+				schema: namedSchemaPath,
+				casing: 'snake_case',
+			})
+			const namedDrizzle = await namedAdapter.getDrizzle()
+			expect(namedDrizzle.kind).toBe('mocked-drizzle')
+			expect(drizzleCalls[0]!.options).toEqual({
+				schema: {
+					users: { tableName: 'users' },
+					sessions: { tableName: 'sessions' },
+				},
+				casing: 'snake_case',
+			})
+			await namedAdapter.close()
+
+			// 2. Default-export-only schema file unwraps default object
+			const defaultAdapter = createDbAdapter({
+				url: 'sqlite://:memory:',
+				schema: defaultSchemaPath,
+			})
+			await defaultAdapter.getDrizzle()
+			expect(drizzleCalls[1]!.options).toEqual({
+				schema: {
+					posts: { tableName: 'posts' },
+					comments: { tableName: 'comments' },
+				},
+			})
+			await defaultAdapter.close()
+
+			// 3. Array of schema paths merges both modules
+			const mergedAdapter = createDbAdapter({
+				url: 'sqlite://:memory:',
+				schema: [namedSchemaPath, defaultSchemaPath],
+			})
+			await mergedAdapter.getDrizzle()
+			expect(drizzleCalls[2]!.options).toEqual({
+				schema: {
+					users: { tableName: 'users' },
+					sessions: { tableName: 'sessions' },
+					posts: { tableName: 'posts' },
+					comments: { tableName: 'comments' },
+				},
+			})
+			await mergedAdapter.close()
+
+			// 4. Missing schema file throws descriptive error
+			const badAdapter = createDbAdapter({
+				url: 'sqlite://:memory:',
+				schema: path.join(tmpDir, 'does-not-exist.ts'),
+			})
+			await expect(badAdapter.getDrizzle()).rejects.toThrow(
+				/Failed to import database schema module/
+			)
+			await badAdapter.close()
+		} finally {
+			await rm(tmpDir, { recursive: true, force: true })
+		}
 	})
 })

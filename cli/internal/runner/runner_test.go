@@ -3,6 +3,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -60,7 +61,7 @@ func TestCmdBuildAndStart_DexCore(t *testing.T) {
 	tmpBin := t.TempDir()
 	logFile := filepath.Join(tmpBin, "bun-args.log")
 	fakeBun := filepath.Join(tmpBin, "bun")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + logFile + "\"\n"
+	script := "#!/bin/sh\npwd > \"" + logFile + "\"\nprintf '%s\\n' \"$@\" >> \"" + logFile + "\"\n"
 	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -78,27 +79,34 @@ func TestCmdBuildAndStart_DexCore(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	assertInvocation := func(wantArgs []string) {
+		t.Helper()
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) < 2 {
+			t.Fatalf("expected cwd + args in log, got %q", string(raw))
+		}
+		if evalDir(lines[0]) != evalDir(projectDir) {
+			t.Fatalf("bun cwd = %q, want %q", lines[0], projectDir)
+		}
+		if !reflect.DeepEqual(lines[1:], wantArgs) {
+			t.Fatalf("bun argv = %v, want %v", lines[1:], wantArgs)
+		}
+	}
+
 	if err := CmdBuild(projectDir); err != nil {
 		t.Fatalf("CmdBuild failed: %v", err)
 	}
-	out, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(out), "@dex/core/build") || !strings.Contains(string(out), "runBuild()") {
-		t.Fatalf("expected @dex/core/build invocation, got %q", string(out))
-	}
+	assertInvocation([]string{"-e", "import { runBuild } from '@dex/core/build'; await runBuild()"})
 
+	_ = os.Remove(logFile)
 	if err := CmdStartWithOptions(projectDir, StartOptions{Prod: false, ConfiguredPort: 7990}); err != nil {
 		t.Fatalf("CmdStartWithOptions failed: %v", err)
 	}
-	out, err = os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(out), "@dex/core/dev") || !strings.Contains(string(out), "runDev()") {
-		t.Fatalf("expected @dex/core/dev invocation, got %q", string(out))
-	}
+	assertInvocation([]string{"-e", "import { runDev } from '@dex/core/dev'; await runDev()"})
 }
 
 func TestCmdStartWithOptions_NoWatchAndCustomOutDir(t *testing.T) {

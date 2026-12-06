@@ -533,16 +533,23 @@ func TestFetchOrReadSpec_RejectsHTTPSDowngradeAndOversizedLocalFile(t *testing.T
 		}))
 		defer httpSrv.Close()
 
+		httpsHit := false
 		httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpsHit = true
 			http.Redirect(w, r, httpSrv.URL+"/openapi.json", http.StatusFound)
 		}))
 		defer httpsSrv.Close()
 
-		// Note: httpsSrv uses a self-signed cert, which fails TLS unless trusted,
-		// so we also verify fetchOrReadSpec rejects redirects when CheckRedirect triggers
-		// by checking that httpSrv is never hit.
-		if _, err := fetchOrReadSpec(httpsSrv.URL+"/openapi.json", t.TempDir()); err == nil {
-			t.Fatalf("expected error from fetchOrReadSpec on TLS/downgrade")
+		origTransport := specHTTPTransport
+		specHTTPTransport = httpsSrv.Client().Transport
+		t.Cleanup(func() { specHTTPTransport = origTransport })
+
+		_, err := fetchOrReadSpec(httpsSrv.URL+"/openapi.json", t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "insecure redirect") {
+			t.Fatalf("expected insecure redirect error from fetchOrReadSpec, got %v", err)
+		}
+		if !httpsHit {
+			t.Fatalf("expected HTTPS server handler to be reached and send 302 redirect")
 		}
 		if httpHit {
 			t.Fatalf("expected HTTP downgrade target never to be hit")

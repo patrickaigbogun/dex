@@ -259,7 +259,7 @@ describe('@dex/shared loadConfigFile', () => {
 		expect(error.message).toContain(cfgPath);
 		expect(error.message).toContain('Fix:');
 		expect(error.message).toContain('Docs: https://framework.dexx.systems/docs/configuration');
-		expect(error.cause).toBeDefined();
+		expect(error.cause).toBeInstanceOf(SyntaxError);
 	});
 
 	it('throws formatted DexError on broken TS config', async () => {
@@ -338,7 +338,7 @@ describe('@dex/shared safety helpers', () => {
 	});
 
 	it('assertSafeRelativePath accepts valid relative paths and rejects traversal/unsafe inputs', () => {
-		const baseDir = path.resolve('/tmp/dex-safe-root');
+		const baseDir = realpathSync(makeTempDir());
 
 		expect(assertSafeRelativePath(baseDir, 'app.ts')).toBe(path.join(baseDir, 'app.ts'));
 		expect(assertSafeRelativePath(baseDir, 'src/routes/index.tsx')).toBe(
@@ -349,7 +349,7 @@ describe('@dex/shared safety helpers', () => {
 		);
 		expect(assertSafeRelativePath(baseDir, '.env.local')).toBe(path.join(baseDir, '.env.local'));
 
-		expect(() => assertSafeRelativePath(baseDir, '')).toThrow();
+		expect(() => assertSafeRelativePath(baseDir, '')).toThrow(/non-empty string/i);
 		expect(() => assertSafeRelativePath(baseDir, 'foo\0bar.ts')).toThrow(/null/i);
 		expect(() => assertSafeRelativePath(baseDir, 'foo\\bar.ts')).toThrow(/backslash/i);
 		expect(() => assertSafeRelativePath(baseDir, '..\\secret.txt')).toThrow(/backslash/i);

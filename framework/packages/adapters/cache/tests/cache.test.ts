@@ -26,8 +26,17 @@ function startMockRespServer(opts?: {
   onHello?: (respond: () => void) => void;
 }) {
   const store = new Map<string, string>();
+  const expiries = new Map<string, number>();
   const recordedCommands: string[][] = [];
   let connections = 0;
+
+  const purgeIfExpired = (key: string) => {
+    const exp = expiries.get(key);
+    if (exp !== undefined && Date.now() >= exp) {
+      expiries.delete(key);
+      store.delete(key);
+    }
+  };
 
   const server = Bun.listen<{ buf: string }>({
     hostname: "127.0.0.1",
@@ -60,19 +69,32 @@ function startMockRespServer(opts?: {
           } else if (cmd === "CLIENT" || cmd === "QUIT") {
             socket.write("+OK\r\n");
           } else if (cmd === "SET") {
-            store.set(args[1]!, args[2]!);
+            const key = args[1]!;
+            store.set(key, args[2]!);
+            if (args[3]?.toUpperCase() === "EX" && args[4] !== undefined) {
+              const ttlSec = Number(args[4]);
+              expiries.set(key, Date.now() + ttlSec * 1000);
+            } else {
+              expiries.delete(key);
+            }
             socket.write("+OK\r\n");
           } else if (cmd === "GET") {
-            const val = store.get(args[1]!);
+            const key = args[1]!;
+            purgeIfExpired(key);
+            const val = store.get(key);
             if (val === undefined) {
               socket.write("$-1\r\n");
             } else {
               socket.write(`$${Buffer.byteLength(val)}\r\n${val}\r\n`);
             }
           } else if (cmd === "EXISTS") {
-            socket.write(`:${store.has(args[1]!) ? 1 : 0}\r\n`);
+            const key = args[1]!;
+            purgeIfExpired(key);
+            socket.write(`:${store.has(key) ? 1 : 0}\r\n`);
           } else if (cmd === "DEL") {
-            const existed = store.delete(args[1]!);
+            const key = args[1]!;
+            expiries.delete(key);
+            const existed = store.delete(key);
             socket.write(`:${existed ? 1 : 0}\r\n`);
           } else {
             socket.write("-ERR unsupported\r\n");
@@ -85,6 +107,7 @@ function startMockRespServer(opts?: {
   return {
     port: server.port,
     store,
+    expiries,
     recordedCommands,
     getConnections: () => connections,
     stop: () => server.stop(true),
@@ -457,5 +480,118 @@ describe("@dex/adapter-cache", () => {
       await cache.close?.();
       server.stop();
     }
+  });
+
+  test("supports cache.ping(), fractional ttlSeconds (Math.ceil), EX expiry enforcement, and corrupted non-JSON Redis values", async () => {
+    const server = startMockRespServer();
+    const cache = createCache({
+      url: `redis://127.0.0.1:${server.port}`,
+      prefix: "ttl:",
+    });
+
+    try {
+      expect(await cache.ping?.()).toBe("PONG");
+
+      // Fractional ttlSeconds rounds up via Math.ceil
+      await cache.set("frac", "rounded", 1.2);
+      const fracSet = server.recordedCommands.find(
+        (c) => c[0]?.toUpperCase() === "SET" && c[1] === "ttl:frac",
+      );
+      expect(fracSet).toEqual(["SET", "ttl:frac", JSON.stringify("rounded"), "EX", "2"]);
+
+      // EX TTL is enforced on the RESP server (0.4 -> Math.ceil = 1s)
+      await cache.set("short", "ephemeral", 0.4);
+      expect(await cache.has("short")).toBe(true);
+      expect(await cache.get<string>("short")).toBe("ephemeral");
+      await Bun.sleep(1050);
+      expect(await cache.has("short")).toBe(false);
+      expect(await cache.get("short")).toBeNull();
+
+      // Corrupted non-JSON Redis value returns null on get() and triggers recompute in remember()
+      server.store.set("ttl:corrupt", "{not-valid-json");
+      expect(await cache.get("corrupt")).toBeNull();
+
+      let repairedCalls = 0;
+      const repaired = await cache.remember("corrupt", 60, () => {
+        repairedCalls++;
+        return { fixed: true };
+      });
+      expect(repairedCalls).toBe(1);
+      expect(repaired).toEqual({ fixed: true });
+      expect(await cache.get<{ fixed: boolean }>("corrupt")).toEqual({ fixed: true });
+    } finally {
+      await cache.close?.();
+      server.stop();
+    }
+  });
+
+  test("wrapCustomProvider forwards ping()/close() when present, omits when absent, and preserves custom remember()", async () => {
+    const map = new Map<string, unknown>();
+    let pingCalls = 0;
+    let closeCalls = 0;
+
+    const withLifecycle = createCache({
+      provider: {
+        async get<T = unknown>(key: string): Promise<T | null> {
+          return map.has(key) ? (map.get(key) as T) : null;
+        },
+        async set<T = unknown>(key: string, value: T): Promise<void> {
+          map.set(key, value);
+        },
+        async del(key: string): Promise<void> {
+          map.delete(key);
+        },
+        async has(key: string): Promise<boolean> {
+          return map.has(key);
+        },
+        async ping() {
+          pingCalls++;
+          return "CUSTOM_PONG";
+        },
+        async close() {
+          closeCalls++;
+        },
+      },
+    });
+
+    expect(await withLifecycle.ping?.()).toBe("CUSTOM_PONG");
+    await withLifecycle.close?.();
+    expect(pingCalls).toBe(1);
+    expect(closeCalls).toBe(1);
+
+    const withoutLifecycle = createCache({
+      provider: {
+        async get() {
+          return null;
+        },
+        async set() {},
+        async del() {},
+        async has() {
+          return false;
+        },
+      },
+    });
+    expect(withoutLifecycle.ping).toBeUndefined();
+    expect(withoutLifecycle.close).toBeUndefined();
+
+    let customRememberCalls = 0;
+    const providerWithRemember: DexCache = {
+      async get() {
+        return null;
+      },
+      async set() {},
+      async del() {},
+      async has() {
+        return false;
+      },
+      async remember<T>(_key: string, _ttl: number, fn: () => Promise<T> | T) {
+        customRememberCalls++;
+        return await fn();
+      },
+    };
+    const passthrough = createCache({ provider: providerWithRemember });
+    expect(passthrough).toBe(providerWithRemember);
+    expect(await passthrough.remember("k", 10, () => "custom-rem")).toBe("custom-rem");
+    expect(customRememberCalls).toBe(1);
   });
 });

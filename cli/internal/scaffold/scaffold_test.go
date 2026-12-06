@@ -124,6 +124,24 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 		t.Fatalf("unexpected packageVersions: %v", pkgVersions)
 	}
 
+	// Verify extracted dex.config.ts and packages/<pkg>/package.json on disk
+	cfgRaw, err := os.ReadFile(filepath.Join(projectDir, "dex.config.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfgRaw) != "export default { mode: 'spa', port: 7990 }\n" {
+		t.Fatalf("unexpected dex.config.ts: %q", string(cfgRaw))
+	}
+	for _, pkg := range core.DefaultPackages {
+		pRaw, err := os.ReadFile(filepath.Join(projectDir, "packages", pkg, "package.json"))
+		if err != nil {
+			t.Fatalf("missing packages/%s/package.json: %v", pkg, err)
+		}
+		if !strings.Contains(string(pRaw), `"@dex/`+pkg+`"`) {
+			t.Fatalf("unexpected packages/%s/package.json: %s", pkg, string(pRaw))
+		}
+	}
+
 	// Verify packages/index.ts and .dex/metadata.json
 	idxRaw, err := os.ReadFile(filepath.Join(projectDir, "packages", "index.ts"))
 	if err != nil {
@@ -139,12 +157,26 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 	}
 
 	// Test CmdTemplate list / cache list / cache clean
-	if err := CmdTemplate([]string{"template", "list"}, core.ParseArgs(nil)); err != nil {
+	listOut, err := captureStdout(t, func() error {
+		return CmdTemplate([]string{"template", "list"}, core.ParseArgs(nil))
+	})
+	if err != nil {
 		t.Fatalf("CmdTemplate list failed: %v", err)
 	}
-	if err := CmdTemplate([]string{"template", "cache", "list"}, core.ParseArgs(nil)); err != nil {
+	if !strings.Contains(listOut, "Official templates:") || !strings.Contains(listOut, "- spa") || !strings.Contains(listOut, "testowner/dex@v0.1.0") {
+		t.Fatalf("unexpected CmdTemplate list output:\n%s", listOut)
+	}
+
+	cacheListOut, err := captureStdout(t, func() error {
+		return CmdTemplate([]string{"template", "cache", "list"}, core.ParseArgs(nil))
+	})
+	if err != nil {
 		t.Fatalf("CmdTemplate cache list failed: %v", err)
 	}
+	if !strings.Contains(cacheListOut, "Cached template assets") || !strings.Contains(cacheListOut, "dex-package-core.tgz") {
+		t.Fatalf("unexpected CmdTemplate cache list output:\n%s", cacheListOut)
+	}
+
 	if err := CmdTemplate([]string{"template", "cache", "clean", pkgTag}, core.ParseArgs(nil)); err != nil {
 		t.Fatalf("CmdTemplate cache clean tag failed: %v", err)
 	}
@@ -206,6 +238,23 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 		t.Fatalf("CmdScaffold from URL failed: %v", err)
 	}
 
+	cfgRaw, err := os.ReadFile(filepath.Join(projectDir, "dex.config.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfgRaw) != "export default { mode: 'spa', port: 3000 }\n" {
+		t.Fatalf("unexpected dex.config.ts: %q", string(cfgRaw))
+	}
+	for _, pkg := range core.DefaultPackages {
+		pRaw, err := os.ReadFile(filepath.Join(projectDir, "packages", pkg, "package.json"))
+		if err != nil {
+			t.Fatalf("missing packages/%s/package.json: %v", pkg, err)
+		}
+		if !strings.Contains(string(pRaw), `"@dex/`+pkg+`"`) || !strings.Contains(string(pRaw), `"0.2.0"`) {
+			t.Fatalf("unexpected packages/%s/package.json: %s", pkg, string(pRaw))
+		}
+	}
+
 	meta, err := core.GetTemplateMetadata(projectDir)
 	if err != nil || meta == nil || meta.Channel != "latest" {
 		t.Fatalf("expected metadata channel 'latest', got %+v err=%v", meta, err)
@@ -219,8 +268,16 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 }
 
 func TestCmdSyncHelp(t *testing.T) {
-	if err := CmdSync(core.ParseArgs([]string{"sync", "--help"})); err != nil {
+	out, err := captureStdout(t, func() error {
+		return CmdSync(core.ParseArgs([]string{"sync", "--help"}))
+	})
+	if err != nil {
 		t.Fatalf("CmdSync --help failed: %v", err)
+	}
+	for _, want := range []string{"Usage: dex sync", "--include-template", "--dry-run"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("CmdSync --help output missing %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -494,8 +551,21 @@ func TestCmdSync_DryRunDoesNotModifyDisk(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
-	if err := CmdSync(core.ParseArgs([]string{"sync", "--dry-run", "--repo", "testowner/dex", "--tag", "v0.4.0"})); err != nil {
+	out, err := captureStdout(t, func() error {
+		return CmdSync(core.ParseArgs([]string{"sync", "--dry-run", "--repo", "testowner/dex", "--tag", "v0.4.0"}))
+	})
+	if err != nil {
 		t.Fatalf("CmdSync --dry-run failed: %v", err)
+	}
+	for _, want := range []string{
+		"Dry run: packages for",
+		"(v0.3.0 -> v0.4.0)",
+		"- core: v0.3.0 -> v0.4.0 (upgrade)",
+		"- router: (not installed) -> v0.4.0 (add)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("CmdSync --dry-run output missing %q:\n%s", want, out)
+		}
 	}
 
 	// Verify metadata was NOT updated and packages/router was NOT created
@@ -1142,7 +1212,8 @@ func TestVerifyAssetSHA256_CacheHitOfflineAndMissingDigest(t *testing.T) {
 }
 
 func TestCmdTemplate_CacheCleanAndUnknownSubAction(t *testing.T) {
-	t.Setenv("DEX_CACHE_DIR", t.TempDir())
+	cacheDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", cacheDir)
 
 	if err := CmdTemplate([]string{"template", "cache", "clean"}, core.ParseArgs(nil)); err == nil {
 		t.Fatalf("expected template cache clean without --all or <tag> to fail")
@@ -1150,8 +1221,31 @@ func TestCmdTemplate_CacheCleanAndUnknownSubAction(t *testing.T) {
 	if err := CmdTemplate([]string{"template", "cache", "bogus"}, core.ParseArgs(nil)); err == nil || !strings.Contains(err.Error(), "unknown template cache action") {
 		t.Fatalf("expected unknown template cache action error, got %v", err)
 	}
-	if err := CmdTemplate([]string{"template", "cache", "clean"}, core.ParseArgs([]string{"--all"})); err != nil {
+
+	cachedA := core.CachePathForTemplate("testowner/dex", "v0.1.0", "dex-template-spa.tgz")
+	cachedB := core.CachePathForTemplate("testowner/dex", "v0.2.0", "dex-package-core.tgz")
+	for _, p := range []string{cachedA, cachedB} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("cached-data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := captureStdout(t, func() error {
+		return CmdTemplate([]string{"template", "cache", "clean"}, core.ParseArgs([]string{"--all"}))
+	})
+	if err != nil {
 		t.Fatalf("expected template cache clean --all to succeed, got %v", err)
+	}
+	if !strings.Contains(out, "Removed all cached templates") {
+		t.Fatalf("expected removal confirmation in stdout, got %q", out)
+	}
+	for _, p := range []string{cachedA, cachedB, filepath.Join(cacheDir, "templates")} {
+		if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %s to be deleted by clean --all, statErr=%v", p, statErr)
+		}
 	}
 }
 
@@ -1173,9 +1267,30 @@ func TestCmdSync_NormalizesVPrefixAndTemplateSyncRunsBunInstallAndGuardsDeletes(
 		}
 		t.Cleanup(func() { _ = os.Chdir(origWD) })
 
+		// Trap network/fetch helpers to prove early exit without network calls.
+		origSums := fetchReleaseSHA256Sums
+		t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+		fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+			t.Fatalf("unexpected fetchReleaseSHA256Sums(%q, %q) call", r, tg)
+			return nil, nil
+		}
+		trapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Fatalf("unexpected HTTP request to GitHubAPIBaseURL: %s %s", r.Method, r.URL.String())
+		}))
+		defer trapSrv.Close()
+		origBase := core.GitHubAPIBaseURL
+		core.GitHubAPIBaseURL = trapSrv.URL
+		t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
+
 		// Without --force, metadata "0.4.0" matches targetTag "v0.4.0" and exits early without network
-		if err := CmdSync(core.ParseArgs([]string{"sync", "--tag", "v0.4.0"})); err != nil {
+		out, err := captureStdout(t, func() error {
+			return CmdSync(core.ParseArgs([]string{"sync", "--tag", "v0.4.0"}))
+		})
+		if err != nil {
 			t.Fatalf("expected normalized tag match to short-circuit cleanly, got %v", err)
+		}
+		if !strings.Contains(out, "already up to date with v0.4.0") {
+			t.Fatalf("expected 'already up to date with v0.4.0' in stdout, got %q", out)
 		}
 	})
 

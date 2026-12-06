@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('@dex/deploy-netlify', () => {
-	it('writes netlify.toml and .env.example', async () => {
+	it('writes valid netlify.toml and .env.example', async () => {
 		const dir = await makeTempDir()
 		expect(netlifyAdapter.name).toBe('netlify')
 
@@ -32,10 +32,27 @@ describe('@dex/deploy-netlify', () => {
 			expect(existsSync(path.join(dir, rel))).toBe(true)
 		}
 
-		const netlifyToml = await readFile(path.join(dir, 'netlify.toml'), 'utf8')
-		expect(netlifyToml).toContain('command = "bun run build && rm -rf build/server')
-		expect(netlifyToml).toContain('rm -rf build/server')
-		expect(netlifyToml).toContain('publish = "build"')
+		const netlifyRaw = await readFile(path.join(dir, 'netlify.toml'), 'utf8')
+		const parsed = Bun.TOML.parse(netlifyRaw)
+		expect(parsed).toEqual({
+			build: {
+				command:
+					'bun run build && rm -rf build/server build/server.exe build/__ppr build/__ssg build/*.map',
+				publish: 'build',
+			},
+			redirects: [
+				{
+					from: '/*',
+					to: '/index.html',
+					status: 200,
+				},
+			],
+		})
+
+		const envExample = await readFile(path.join(dir, '.env.example'), 'utf8')
+		expect(envExample).toContain('NODE_ENV=production')
+		expect(envExample).toContain('PORT=7990')
+		expect(envExample).toContain('PUBLIC_API_URL=http://localhost:7990')
 	})
 
 	it('does not overwrite existing user files unless force is true', async () => {
@@ -51,6 +68,9 @@ describe('@dex/deploy-netlify', () => {
 
 		const forced = await adapter.prepare({ rootDir: dir, force: true })
 		expect(forced.filesWritten).toEqual(['netlify.toml', '.env.example'])
-		expect(await readFile(path.join(dir, 'netlify.toml'), 'utf8')).toContain('publish = "build"')
+		const parsedForced = Bun.TOML.parse(await readFile(path.join(dir, 'netlify.toml'), 'utf8')) as {
+			build: { publish: string }
+		}
+		expect(parsedForced.build.publish).toBe('build')
 	})
 })

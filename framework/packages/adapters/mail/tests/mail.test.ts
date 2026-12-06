@@ -34,109 +34,210 @@ describe("@dex/adapter-mail", () => {
   });
 
   describe("Generic HTTP driver", () => {
-    test("sends email via mock fetch with lazy env resolution and returns id", async () => {
-      const calls: Array<{ url: string; init: RequestInit }> = [];
-      const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-        calls.push({ url: String(input), init: init ?? {} });
-        return new Response(JSON.stringify({ id: "msg_123" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+    test("sends email over real Bun.serve HTTP server with lazy env resolution, Uint8Array base64 attachments, and returns id", async () => {
+      const requests: Array<{
+        path: string;
+        method: string;
+        headers: Headers;
+        body: unknown;
+      }> = [];
+
+      const srv = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname === "/v1/send") {
+            const body = await req.json();
+            requests.push({
+              path: url.pathname,
+              method: req.method,
+              headers: req.headers,
+              body,
+            });
+            return Response.json({ id: "msg_123" }, { status: 200 });
+          }
+          if (url.pathname === "/postmark") {
+            const body = await req.json();
+            requests.push({
+              path: url.pathname,
+              method: req.method,
+              headers: req.headers,
+              body,
+            });
+            return Response.json({ MessageID: "pm_456" }, { status: 200 });
+          }
+          return new Response("Not Found", { status: 404 });
+        },
+      });
+
+      try {
+        const mailer = createMailer({
+          transport: "http",
         });
-      }) as typeof fetch;
 
-      const mailer = createMailer({
-        transport: "http",
-        fetch: mockFetch,
-      });
+        // Set env vars lazily after createMailer()
+        Bun.env.MAIL_API_URL = `${srv.url.origin}/v1/send`;
+        Bun.env.MAIL_API_KEY = "secret-api-key";
+        Bun.env.MAIL_FROM = "noreply@dex.test";
 
-      // Set env vars lazily after createMailer()
-      Bun.env.MAIL_API_URL = "https://mail.example.test/v1/send";
-      Bun.env.MAIL_API_KEY = "secret-api-key";
-      Bun.env.MAIL_FROM = "noreply@dex.test";
+        const rawAttachment = new Uint8Array([0x48, 0x65, 0x6c, 0x6c, 0x6f]);
+        const result = await mailer.send({
+          to: "user@example.com",
+          subject: "Welcome",
+          html: "<p>Hello!</p>",
+          replyTo: "support@dex.test",
+          attachments: [
+            {
+              filename: "hello.bin",
+              content: rawAttachment,
+              contentType: "application/octet-stream",
+            },
+          ],
+        });
 
-      const result = await mailer.send({
-        to: "user@example.com",
-        subject: "Welcome",
-        html: "<p>Hello!</p>",
-        replyTo: "support@dex.test",
-      });
+        expect(result).toEqual({ id: "msg_123" });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]!.method).toBe("POST");
+        expect(requests[0]!.path).toBe("/v1/send");
+        expect(requests[0]!.headers.get("authorization")).toBe("Bearer secret-api-key");
+        expect(requests[0]!.headers.get("content-type")).toBe("application/json");
+        expect(requests[0]!.body).toEqual({
+          from: "noreply@dex.test",
+          to: "user@example.com",
+          subject: "Welcome",
+          html: "<p>Hello!</p>",
+          reply_to: "support@dex.test",
+          attachments: [
+            {
+              filename: "hello.bin",
+              content: Buffer.from(rawAttachment).toString("base64"),
+              encoding: "base64",
+              contentType: "application/octet-stream",
+            },
+          ],
+        });
 
-      expect(result).toEqual({ id: "msg_123" });
-      expect(calls).toHaveLength(1);
-      expect(calls[0]!.url).toBe("https://mail.example.test/v1/send");
-      const headers = calls[0]!.init.headers as Record<string, string>;
-      expect(headers.Authorization).toBe("Bearer secret-api-key");
-      const body = JSON.parse(String(calls[0]!.init.body));
-      expect(body).toEqual({
-        from: "noreply@dex.test",
-        to: "user@example.com",
-        subject: "Welcome",
-        html: "<p>Hello!</p>",
-        reply_to: "support@dex.test",
-      });
+        // Custom authHeader and formatPayload against real loopback server
+        const postmarkMailer = createMailer({
+          transport: "http",
+          url: `${srv.url.origin}/postmark`,
+          apiKey: "pm-token-xyz",
+          authHeader: "X-Postmark-Server-Token",
+          formatPayload: (msg) => ({
+            From: msg.from,
+            To: Array.isArray(msg.to) ? msg.to.join(",") : msg.to,
+            Subject: msg.subject,
+            TextBody: msg.text,
+          }),
+        });
+
+        const pmRes = await postmarkMailer.send({
+          from: "app@dex.test",
+          to: ["a@dex.test", "b@dex.test"],
+          subject: "Update",
+          text: "Plain text body",
+        });
+
+        expect(pmRes).toEqual({ id: "pm_456" });
+        expect(requests).toHaveLength(2);
+        expect(requests[1]!.headers.get("x-postmark-server-token")).toBe("pm-token-xyz");
+        expect(requests[1]!.body).toEqual({
+          From: "app@dex.test",
+          To: "a@dex.test,b@dex.test",
+          Subject: "Update",
+          TextBody: "Plain text body",
+        });
+      } finally {
+        srv.stop(true);
+      }
     });
 
-    test("supports custom authHeader and formatPayload for non-Resend providers", async () => {
-      let capturedHeaders: Record<string, string> = {};
-      let capturedBody: unknown = null;
+    test("enforces AbortSignal.timeout on stalling route, truncates/sanitizes HTTP error bodies, and rejects non-HTTP schemes", async () => {
+      const longControlError = `\x00\x07${"E".repeat(600)}\n\tEND`;
 
-      const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
-        capturedHeaders = (init?.headers as Record<string, string>) ?? {};
-        capturedBody = JSON.parse(String(init?.body));
-        return new Response(JSON.stringify({ MessageID: "pm_456" }), {
-          status: 200,
-        });
-      }) as typeof fetch;
-
-      const mailer = createMailer({
-        transport: "http",
-        url: "https://api.postmarkapp.com/email",
-        apiKey: "pm-token-xyz",
-        authHeader: "X-Postmark-Server-Token",
-        formatPayload: (msg) => ({
-          From: msg.from,
-          To: Array.isArray(msg.to) ? msg.to.join(",") : msg.to,
-          Subject: msg.subject,
-          TextBody: msg.text,
-        }),
-        fetch: mockFetch,
-      });
-
-      const res = await mailer.send({
-        from: "app@dex.test",
-        to: ["a@dex.test", "b@dex.test"],
-        subject: "Update",
-        text: "Plain text body",
-      });
-
-      expect(res).toEqual({ id: "pm_456" });
-      expect(capturedHeaders["X-Postmark-Server-Token"]).toBe("pm-token-xyz");
-      expect(capturedBody).toEqual({
-        From: "app@dex.test",
-        To: "a@dex.test,b@dex.test",
-        Subject: "Update",
-        TextBody: "Plain text body",
-      });
-    });
-
-    test("throws descriptive error when URL is missing or HTTP fails", async () => {
-      const mailer = createMailer({ transport: "http" });
-      await expect(
-        mailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
-      ).rejects.toThrow(/MAIL_API_URL/i);
-
-      const failingMailer = createMailer({
-        transport: "http",
-        url: "https://mail.example.test/fail",
-        fetch: async () =>
-          new Response("Unauthorized", {
+      const srv = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname === "/stall") {
+            await Bun.sleep(400);
+            return Response.json({ id: "late" });
+          }
+          if (url.pathname === "/fail-long") {
+            return new Response(longControlError, {
+              status: 502,
+              statusText: "Bad Gateway",
+            });
+          }
+          return new Response("Unauthorized", {
             status: 401,
             statusText: "Unauthorized",
-          }),
+          });
+        },
       });
-      await expect(
-        failingMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
-      ).rejects.toThrow(/401/);
+
+      try {
+        // Missing URL
+        const missingUrlMailer = createMailer({ transport: "http" });
+        await expect(
+          missingUrlMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
+        ).rejects.toThrow(/MAIL_API_URL/i);
+
+        // ftp:// scheme rejection
+        const ftpMailer = createMailer({
+          transport: "http",
+          url: "ftp://mail.example.test/send",
+        });
+        await expect(
+          ftpMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
+        ).rejects.toThrow(/Unsupported mail API URL scheme "ftp:"/i);
+
+        // HTTP 401 error propagation
+        const unauthorizedMailer = createMailer({
+          transport: "http",
+          url: `${srv.url.origin}/fail-401`,
+        });
+        await expect(
+          unauthorizedMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" }),
+        ).rejects.toThrow(/\(401 Unauthorized\): Unauthorized/);
+
+        // sanitizeErrorBody strips control chars and truncates at 512 chars with '...'
+        const longFailMailer = createMailer({
+          transport: "http",
+          url: `${srv.url.origin}/fail-long`,
+        });
+        let caughtLong: unknown;
+        try {
+          await longFailMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" });
+        } catch (err) {
+          caughtLong = err;
+        }
+        expect(caughtLong).toBeInstanceOf(Error);
+        const msg = (caughtLong as Error).message;
+        expect(msg).toMatch(/^Mail HTTP API failed \(502 Bad Gateway\): /);
+        expect(msg).not.toMatch(/[\x00-\x1F\x7F]/);
+        expect(msg.endsWith(`${"E".repeat(512)}...`)).toBe(true);
+        expect(msg).not.toContain("END");
+
+        // Stalling route aborts via AbortSignal.timeout(timeoutMs)
+        const stallingMailer = createMailer({
+          transport: "http",
+          url: `${srv.url.origin}/stall`,
+          timeoutMs: 40,
+        });
+        let timeoutErr: unknown;
+        try {
+          await stallingMailer.send({ to: "a@b.com", subject: "Hi", text: "Body" });
+        } catch (err) {
+          timeoutErr = err;
+        }
+        expect(timeoutErr).toBeDefined();
+        expect(String((timeoutErr as Error)?.name ?? timeoutErr)).toMatch(
+          /TimeoutError|AbortError|Error/i,
+        );
+      } finally {
+        srv.stop(true);
+      }
     });
   });
 

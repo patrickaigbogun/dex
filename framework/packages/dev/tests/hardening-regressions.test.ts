@@ -298,18 +298,18 @@ describe('@dex/dev hardening regressions: safe outDir and assetsignore', () => {
 				'utf8'
 			)
 
-			await expect(dexPrepareBuild({ rootDir: appDir })).rejects.toThrow()
-			await expect(dexBuildClient({ rootDir: appDir })).rejects.toThrow()
-			await expect(dexBuild({ rootDir: appDir })).rejects.toThrow()
-			await expect(dexBuildVercel({ rootDir: appDir })).rejects.toThrow()
+			await expect(dexPrepareBuild({ rootDir: appDir })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
+			await expect(dexBuildClient({ rootDir: appDir })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
+			await expect(dexBuild({ rootDir: appDir })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
+			await expect(dexBuildVercel({ rootDir: appDir })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
 		}
 
 		// Reset config to valid and verify direct option overrides are also rejected before rm()
 		await writeFile(path.join(appDir, 'dex.config.ts'), `export default {}\n`, 'utf8')
-		await expect(dexBuildClient({ rootDir: appDir, outdir: '..' })).rejects.toThrow()
-		await expect(dexBuildClient({ rootDir: appDir, outdir: '.' })).rejects.toThrow()
-		await expect(dexBuildVercel({ rootDir: appDir, outDir: '..' })).rejects.toThrow()
-		await expect(dexBuildVercel({ rootDir: appDir, outDir: '.' })).rejects.toThrow()
+		await expect(dexBuildClient({ rootDir: appDir, outdir: '..' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
+		await expect(dexBuildClient({ rootDir: appDir, outdir: '.' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
+		await expect(dexBuildVercel({ rootDir: appDir, outDir: '..' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
+		await expect(dexBuildVercel({ rootDir: appDir, outDir: '.' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
 
 		expect(await readFile(parentCanary, 'utf8')).toBe('DO_NOT_DELETE_PARENT')
 		expect(await readFile(rootCanary, 'utf8')).toBe('DO_NOT_DELETE_ROOT')

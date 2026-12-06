@@ -2,6 +2,15 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.11] - 2026-12-06
+
+### Fixed
+- Fixed route precedence transitivity when comparing root paths against nested catch-all routes.
+- Fixed CLI OpenAPI spec transport configurability so HTTPS-to-HTTP redirect downgrade protection is verified against real TLS handshakes.
+
+### Changed
+- Replaced mock-heavy and string-only checks across the framework, adapters, deploy targets, and CLI test suites with real TCP server requests, structured TOML and YAML parsing, TypeScript compiler diagnostics, and runtime bundle execution.
+
 ## [v0.6.10] - 2026-12-06
 
 ### Security

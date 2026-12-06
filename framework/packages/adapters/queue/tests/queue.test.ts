@@ -8,200 +8,143 @@ import {
   createQueue,
   Queueable,
   type DexQueueDriver,
-  type QueueJob,
   type QueueJobOptions,
   type QueueProcessor,
   type QueueProcessorOptions,
 } from "../src/index.ts";
 
-function createTestQueueDriver(): DexQueueDriver & {
-  closed: boolean;
-  drain(): Promise<void>;
-  errors: Error[];
-} {
-  let seq = 0;
-  let closed = false;
-  const errors: Error[] = [];
-  const queues = new Map<string, QueueJob[]>();
-  const processors = new Map<
-    string,
-    {
-      concurrency: number;
-      active: number;
-      handlers: Map<string, QueueProcessor<unknown>>;
-    }
-  >();
-  const inflight = new Set<Promise<unknown>>();
-
-  const pump = (queueName: string) => {
-    if (closed) return;
-    const proc = processors.get(queueName);
-    const pending = queues.get(queueName);
-    if (!proc || !pending) return;
-
-    while (proc.active < proc.concurrency && pending.length > 0) {
-      const idx = pending.findIndex(
-        (j) => proc.handlers.has(j.name) || proc.handlers.has("*"),
-      );
-      if (idx === -1) break;
-
-      const [job] = pending.splice(idx, 1);
-      const handler =
-        proc.handlers.get(job!.name) ?? proc.handlers.get("*")!;
-      proc.active++;
-
-      const task = Promise.resolve()
-        .then(() => handler(job!))
-        .catch((err) => {
-          errors.push(err instanceof Error ? err : new Error(String(err)));
-        })
-        .finally(() => {
-          proc.active--;
-          inflight.delete(task);
-          pump(queueName);
-        });
-
-      inflight.add(task);
-    }
-  };
-
-  return {
-    get closed() {
-      return closed;
-    },
-    errors,
-    async enqueue<T = unknown>(
-      queueName: string,
-      jobName: string,
-      payload: T,
-      opts?: QueueJobOptions,
-    ) {
-      if (closed) throw new Error("Queue driver is closed");
-      const id = opts?.jobId ?? `job_${++seq}`;
-      const list = queues.get(queueName) ?? [];
-      list.push({ id, name: jobName, data: payload, attemptsMade: 0 });
-      queues.set(queueName, list);
-      pump(queueName);
-      return { id, name: jobName };
-    },
-    registerProcessor<T = unknown>(
-      queueName: string,
-      procName: string,
-      fn: QueueProcessor<T>,
-      opts?: QueueProcessorOptions,
-    ) {
-      if (closed) throw new Error("Queue driver is closed");
-      let proc = processors.get(queueName);
-      if (!proc) {
-        proc = {
-          concurrency: opts?.concurrency ?? 1,
-          active: 0,
-          handlers: new Map(),
-        };
-        processors.set(queueName, proc);
-      } else if (opts?.concurrency !== undefined) {
-        proc.concurrency = opts.concurrency;
-      }
-      proc.handlers.set(procName, fn as QueueProcessor<unknown>);
-      pump(queueName);
-    },
-    async drain() {
-      while (inflight.size > 0) {
-        await Promise.all(Array.from(inflight));
-      }
-    },
-    async close() {
-      closed = true;
-      await this.drain();
-    },
-  };
-}
-
 describe("@dex/adapter-queue", () => {
   describe("Queueable with custom DexQueueDriver", () => {
-    test("enqueues jobs, runs registered processors, and supports close()", async () => {
-      const driver = createTestQueueDriver();
+    test("delegates enqueue, dispatch (with defaultQueue and queue override), registerProcessor, start, and close", async () => {
+      const enqueueCalls: Array<{
+        queueName: string;
+        jobName: string;
+        payload: unknown;
+        opts?: QueueJobOptions & { queue?: string };
+      }> = [];
+      const registerCalls: Array<{
+        queueName: string;
+        procName: string;
+        fn: QueueProcessor<unknown>;
+        opts?: QueueProcessorOptions;
+      }> = [];
+      let startCalls = 0;
+      let closeCalls = 0;
+
+      const driver: DexQueueDriver = {
+        async enqueue(queueName, jobName, payload, opts) {
+          enqueueCalls.push({ queueName, jobName, payload, opts });
+          return { id: `job_${enqueueCalls.length}`, name: jobName };
+        },
+        async registerProcessor(queueName, procName, fn, opts) {
+          registerCalls.push({
+            queueName,
+            procName,
+            fn: fn as QueueProcessor<unknown>,
+            opts,
+          });
+        },
+        start() {
+          startCalls++;
+        },
+        async close() {
+          closeCalls++;
+        },
+      };
+
       const queue = new Queueable(driver, "emails");
-      const processed: Array<{ id?: string; name: string; data: unknown }> = [];
+      const handler: QueueProcessor<{ to: string }> = async () => "ok";
 
-      await queue.registerProcessor<{ to: string }>(
-        "emails",
-        "welcome",
-        async (job) => {
-          processed.push({ id: job.id, name: job.name, data: job.data });
-        },
-      );
-
-      const ref1 = await queue.enqueue("emails", "welcome", {
-        to: "a@dex.test",
+      await queue.registerProcessor("emails", "welcome", handler, {
+        concurrency: 3,
       });
+      expect(registerCalls).toEqual([
+        {
+          queueName: "emails",
+          procName: "welcome",
+          fn: handler as QueueProcessor<unknown>,
+          opts: { concurrency: 3 },
+        },
+      ]);
+
+      const ref1 = await queue.enqueue(
+        "billing",
+        "invoice.send",
+        { id: 1 },
+        { attempts: 2 },
+      );
+      expect(ref1).toEqual({ id: "job_1", name: "invoice.send" });
+
+      // dispatch uses defaultQueue when opts.queue is omitted
       const ref2 = await queue.dispatch("welcome", { to: "b@dex.test" });
-
-      await driver.drain();
-
-      expect(ref1).toEqual({ id: "job_1", name: "welcome" });
       expect(ref2).toEqual({ id: "job_2", name: "welcome" });
-      expect(processed).toEqual([
-        { id: "job_1", name: "welcome", data: { to: "a@dex.test" } },
-        { id: "job_2", name: "welcome", data: { to: "b@dex.test" } },
-      ]);
 
-      await queue.close();
-      expect(driver.closed).toBe(true);
-      await expect(
-        queue.enqueue("emails", "welcome", { to: "c@dex.test" }),
-      ).rejects.toThrow(/closed/i);
-    });
-
-    test("respects processor concurrency limits", async () => {
-      const driver = createTestQueueDriver();
-      const queue = createQueue({ provider: driver });
-
-      let active = 0;
-      let maxObserved = 0;
-      let completed = 0;
-
-      await queue.registerProcessor<{ n: number }>(
-        "jobs",
-        "work",
-        async () => {
-          active++;
-          maxObserved = Math.max(maxObserved, active);
-          await Bun.sleep(15);
-          active--;
-          completed++;
-        },
-        { concurrency: 2 },
+      // dispatch overrides defaultQueue when { queue: "audit" } is passed
+      const ref3 = await queue.dispatch(
+        "audit.log",
+        { id: 4 },
+        { queue: "audit", priority: 1 },
       );
+      expect(ref3).toEqual({ id: "job_3", name: "audit.log" });
 
-      await Promise.all([
-        queue.enqueue("jobs", "work", { n: 1 }),
-        queue.enqueue("jobs", "work", { n: 2 }),
-        queue.enqueue("jobs", "work", { n: 3 }),
-        queue.enqueue("jobs", "work", { n: 4 }),
-        queue.enqueue("jobs", "work", { n: 5 }),
+      expect(enqueueCalls).toEqual([
+        {
+          queueName: "billing",
+          jobName: "invoice.send",
+          payload: { id: 1 },
+          opts: { attempts: 2 },
+        },
+        {
+          queueName: "emails",
+          jobName: "welcome",
+          payload: { to: "b@dex.test" },
+          opts: undefined,
+        },
+        {
+          queueName: "audit",
+          jobName: "audit.log",
+          payload: { id: 4 },
+          opts: { queue: "audit", priority: 1 },
+        },
       ]);
 
-      await driver.drain();
-      expect(completed).toBe(5);
-      expect(maxObserved).toBe(2);
+      queue.start();
+      expect(startCalls).toBe(1);
+
       await queue.close();
+      expect(closeCalls).toBe(1);
     });
 
-    test("propagates errors from processor and driver", async () => {
-      const driver = createTestQueueDriver();
-      const queue = new Queueable(driver);
+    test("defaults defaultQueue to 'default' via createQueue({ provider }) and handles optional start()", async () => {
+      const enqueuedTo: string[] = [];
+      const driver: DexQueueDriver = {
+        async enqueue(queueName, jobName) {
+          enqueuedTo.push(queueName);
+          return { id: "1", name: jobName };
+        },
+        registerProcessor() {},
+        async close() {},
+      };
 
-      await queue.registerProcessor("tasks", "fail", async () => {
-        throw new Error("Processor boom");
+      const queue = createQueue({ provider: driver });
+      expect(queue.defaultQueue).toBe("default");
+      await queue.dispatch("ping", { ok: true });
+      await queue.dispatch("ping", { ok: true }, { queue: "audit" });
+      expect(enqueuedTo).toEqual(["default", "audit"]);
+
+      // start() is optional on DexQueueDriver
+      expect(queue.start()).toBeUndefined();
+
+      const customDefaultQueue = createQueue({
+        provider: driver,
+        defaultQueue: "priority",
       });
+      await customDefaultQueue.dispatch("ping", { ok: true });
+      expect(enqueuedTo).toEqual(["default", "audit", "priority"]);
+    });
 
-      await queue.enqueue("tasks", "fail", { x: 1 });
-      await driver.drain();
-      expect(driver.errors).toHaveLength(1);
-      expect(driver.errors[0]!.message).toBe("Processor boom");
-
-      const failingDriver: DexQueueDriver = {
+    test("propagates sync and async errors from driver methods", async () => {
+      const syncErrorDriver: DexQueueDriver = {
         async enqueue() {
           throw new Error("Enqueue failed");
         },
@@ -211,46 +154,15 @@ describe("@dex/adapter-queue", () => {
         async close() {},
       };
 
-      const failingQueue = new Queueable(failingDriver);
-      await expect(
-        failingQueue.enqueue("tasks", "x", {}),
-      ).rejects.toThrow("Enqueue failed");
+      const syncQueue = new Queueable(syncErrorDriver);
+      await expect(syncQueue.enqueue("tasks", "x", {})).rejects.toThrow(
+        "Enqueue failed",
+      );
       expect(() =>
-        failingQueue.registerProcessor("tasks", "x", () => {}),
+        syncQueue.registerProcessor("tasks", "x", () => {}),
       ).toThrow("Register failed");
-    });
 
-    test("routes unmatched jobs to wildcard '*' processor, prefers exact match, and propagates dispatch/async register/close errors", async () => {
-      const driver = createTestQueueDriver();
-      const queue = new Queueable(driver, "events");
-      const handled: Array<{ via: string; name: string; data: unknown }> = [];
-
-      await queue.registerProcessor("events", "*", async (job) => {
-        if (job.name === "explode") {
-          throw new Error(`wildcard boom: ${job.name}`);
-        }
-        handled.push({ via: "wildcard", name: job.name, data: job.data });
-      });
-
-      await queue.registerProcessor("events", "order.paid", async (job) => {
-        handled.push({ via: "exact", name: job.name, data: job.data });
-      });
-
-      await queue.dispatch("user.created", { id: 1 });
-      await queue.dispatch("order.paid", { id: 2 });
-      await queue.dispatch("explode", { id: 3 });
-      await queue.dispatch("audit.log", { id: 4 }, { queue: "audit" });
-
-      await driver.drain();
-
-      expect(handled).toEqual([
-        { via: "wildcard", name: "user.created", data: { id: 1 } },
-        { via: "exact", name: "order.paid", data: { id: 2 } },
-      ]);
-      expect(driver.errors).toHaveLength(1);
-      expect(driver.errors[0]!.message).toBe("wildcard boom: explode");
-
-      const errorDriver: DexQueueDriver = {
+      const asyncErrorDriver: DexQueueDriver = {
         async enqueue() {
           throw new Error("Dispatch rejected");
         },
@@ -262,14 +174,14 @@ describe("@dex/adapter-queue", () => {
         },
       };
 
-      const errQueue = new Queueable(errorDriver, "primary");
-      await expect(errQueue.dispatch("job", { a: 1 })).rejects.toThrow(
+      const asyncQueue = new Queueable(asyncErrorDriver, "primary");
+      await expect(asyncQueue.dispatch("job", { a: 1 })).rejects.toThrow(
         "Dispatch rejected",
       );
       await expect(
-        errQueue.registerProcessor("primary", "*", async () => {}),
+        asyncQueue.registerProcessor("primary", "*", async () => {}),
       ).rejects.toThrow("Async register rejected");
-      await expect(errQueue.close()).rejects.toThrow("Close rejected");
+      await expect(asyncQueue.close()).rejects.toThrow("Close rejected");
     });
   });
 
@@ -437,61 +349,245 @@ describe("@dex/adapter-queue", () => {
       expect(() => driver.start?.()).toThrow(/Queue driver is closed/i);
     });
 
-    test("defaults maxRetriesPerRequest to null on BullMQ worker connections and closes active resources cleanly", async () => {
-      const queueCalls: Array<{ name: string; opts: any }> = [];
-      const workerCalls: Array<{ name: string; opts: any }> = [];
-      let queueClosed = 0;
-      let workerClosed = 0;
-      let workerRunCalls = 0;
+    test("exercises BullMQ mapping, worker routing, autorun/start, concurrency validation, onError, and close AggregateError", async () => {
+      interface QueueInstanceRecord {
+        name: string;
+        opts: any;
+        added: Array<{ name: string; data: unknown; opts?: Record<string, unknown> }>;
+        listeners: Map<string, Array<(err: unknown) => void>>;
+        closed: number;
+      }
+      interface WorkerInstanceRecord {
+        name: string;
+        opts: any;
+        processor: (job: {
+          id?: string;
+          name: string;
+          data: unknown;
+          attemptsMade?: number;
+        }) => Promise<unknown>;
+        listeners: Map<string, Array<(err: unknown) => void>>;
+        runCalls: number;
+        closed: number;
+      }
+
+      const queueInstances: QueueInstanceRecord[] = [];
+      const workerInstances: WorkerInstanceRecord[] = [];
+      let queueCloseErrorFor: Set<string> = new Set();
+      let workerCloseErrorFor: Set<string> = new Set();
+      let workerRunErrorFor: Set<string> = new Set();
+      let seq = 0;
 
       mock.module("bullmq", () => ({
         Queue: class MockQueue {
+          readonly rec: QueueInstanceRecord;
           constructor(name: string, opts: any) {
-            queueCalls.push({ name, opts });
+            this.rec = {
+              name,
+              opts,
+              added: [],
+              listeners: new Map(),
+              closed: 0,
+            };
+            queueInstances.push(this.rec);
           }
-          async add(name: string) {
-            return { id: "m_1", name };
+          async add(name: string, data: unknown, opts?: Record<string, unknown>) {
+            this.rec.added.push({ name, data, opts });
+            return { id: `m_${++seq}`, name };
           }
-          on() {
+          on(event: string, listener: (err: unknown) => void) {
+            const list = this.rec.listeners.get(event) ?? [];
+            list.push(listener);
+            this.rec.listeners.set(event, list);
             return this;
           }
           async close() {
-            queueClosed++;
+            this.rec.closed++;
+            if (queueCloseErrorFor.has(this.rec.name)) {
+              throw new Error(`queue close fail: ${this.rec.name}`);
+            }
           }
         },
         Worker: class MockWorker {
-          constructor(name: string, _proc: any, opts: any) {
-            workerCalls.push({ name, opts });
+          readonly rec: WorkerInstanceRecord;
+          constructor(
+            name: string,
+            processor: WorkerInstanceRecord["processor"],
+            opts: any,
+          ) {
+            this.rec = {
+              name,
+              opts,
+              processor,
+              listeners: new Map(),
+              runCalls: 0,
+              closed: 0,
+            };
+            workerInstances.push(this.rec);
           }
           async run() {
-            workerRunCalls++;
+            this.rec.runCalls++;
+            if (workerRunErrorFor.has(this.rec.name)) {
+              throw new Error(`worker run fail: ${this.rec.name}`);
+            }
           }
-          on() {
+          on(event: string, listener: (err: unknown) => void) {
+            const list = this.rec.listeners.get(event) ?? [];
+            list.push(listener);
+            this.rec.listeners.set(event, list);
             return this;
           }
           async close() {
-            workerClosed++;
+            this.rec.closed++;
+            if (workerCloseErrorFor.has(this.rec.name)) {
+              throw new Error(`worker close fail: ${this.rec.name}`);
+            }
           }
         },
       }));
 
-      // Default connection from URL leaves maxRetriesPerRequest unset -> worker gets null
+      // 1. mapJobOptions (both defaultJobOptions and per-job opts), maxRetriesPerRequest,
+      //    exact vs wildcard '*' routing, missing-processor error, and autorun: false + start()
       const defaultDriver = createBullMQDriver({
         url: "redis://127.0.0.1:6379",
         autorun: false,
+        defaultJobOptions: {
+          attempts: 2,
+          backoffMs: 100,
+          removeOnComplete: 50,
+          removeOnFail: false,
+        },
       });
-      await defaultDriver.enqueue("jobs", "ping", { n: 1 });
-      await defaultDriver.registerProcessor("jobs", "ping", async () => {});
 
-      expect(queueCalls).toHaveLength(1);
-      expect(queueCalls[0]!.opts.connection.maxRetriesPerRequest).toBeUndefined();
-      expect(workerCalls).toHaveLength(1);
-      expect(workerCalls[0]!.opts.connection.maxRetriesPerRequest).toBeNull();
+      const jobRef = await defaultDriver.enqueue(
+        "jobs",
+        "email.send",
+        { to: "alice@dex.test" },
+        {
+          delayMs: 500,
+          backoffMs: 250,
+          attempts: 4,
+          jobId: "custom-id-1",
+          priority: 2,
+          removeOnComplete: true,
+          removeOnFail: 10,
+        },
+      );
+      expect(jobRef).toEqual({ id: "m_1", name: "email.send" });
+
+      expect(queueInstances).toHaveLength(1);
+      const jobsQueue = queueInstances[0]!;
+      expect(jobsQueue.opts.connection.maxRetriesPerRequest).toBeUndefined();
+      expect(jobsQueue.opts.defaultJobOptions).toEqual({
+        attempts: 2,
+        backoff: { type: "exponential", delay: 100 },
+        removeOnComplete: 50,
+        removeOnFail: false,
+      });
+      expect(jobsQueue.added).toEqual([
+        {
+          name: "email.send",
+          data: { to: "alice@dex.test" },
+          opts: {
+            delay: 500,
+            backoff: { type: "exponential", delay: 250 },
+            attempts: 4,
+            jobId: "custom-id-1",
+            priority: 2,
+            removeOnComplete: true,
+            removeOnFail: 10,
+          },
+        },
+      ]);
+
+      // Register wildcard first, then exact handler on same queue
+      const handled: Array<{ via: string; id?: string; name: string; data: unknown; attemptsMade?: number }> = [];
+      await defaultDriver.registerProcessor(
+        "jobs",
+        "*",
+        async (job) => {
+          handled.push({ via: "wildcard", ...job });
+          return "wild-res";
+        },
+        { concurrency: 2 },
+      );
+      await defaultDriver.registerProcessor(
+        "jobs",
+        "email.send",
+        async (job) => {
+          handled.push({ via: "exact", ...job });
+          return "exact-res";
+        },
+        { concurrency: 2 },
+      );
+
+      expect(workerInstances).toHaveLength(1);
+      const jobsWorker = workerInstances[0]!;
+      expect(jobsWorker.opts.connection.maxRetriesPerRequest).toBeNull();
+      expect(jobsWorker.opts.autorun).toBe(false);
+      expect(jobsWorker.opts.concurrency).toBe(2);
+
+      // autorun: false does not run automatically even after next tick
+      await Bun.sleep(15);
+      expect(jobsWorker.runCalls).toBe(0);
+
+      // Explicit start() triggers run() once (idempotent on repeated calls)
+      defaultDriver.start?.();
+      defaultDriver.start?.();
+      expect(jobsWorker.runCalls).toBe(1);
+
+      // Invoke BullMQ Worker processor directly: exact match wins over '*'
+      const exactOut = await jobsWorker.processor({
+        id: "j1",
+        name: "email.send",
+        data: { to: "alice@dex.test" },
+        attemptsMade: 1,
+      });
+      expect(exactOut).toBe("exact-res");
+
+      // Unmatched job name falls back to '*'
+      const wildOut = await jobsWorker.processor({
+        id: "j2",
+        name: "user.created",
+        data: { userId: 42 },
+        attemptsMade: 0,
+      });
+      expect(wildOut).toBe("wild-res");
+
+      expect(handled).toEqual([
+        {
+          via: "exact",
+          id: "j1",
+          name: "email.send",
+          data: { to: "alice@dex.test" },
+          attemptsMade: 1,
+        },
+        {
+          via: "wildcard",
+          id: "j2",
+          name: "user.created",
+          data: { userId: 42 },
+          attemptsMade: 0,
+        },
+      ]);
+
+      // Conflicting concurrency on the same queue throws
+      await expect(
+        defaultDriver.registerProcessor("jobs", "other", async () => {}, {
+          concurrency: 5,
+        }),
+      ).rejects.toThrow(/Conflicting concurrency \(5\) for queue "jobs"/);
+
+      // Invalid concurrency throws
+      await expect(
+        defaultDriver.registerProcessor("jobs", "bad", async () => {}, {
+          concurrency: 0,
+        }),
+      ).rejects.toThrow(/Invalid concurrency/i);
 
       await defaultDriver.close();
-      expect(queueClosed).toBe(1);
-      expect(workerClosed).toBe(1);
-      expect(workerRunCalls).toBe(0);
+      expect(jobsQueue.closed).toBe(1);
+      expect(jobsWorker.closed).toBe(1);
 
       // Post-close operations remain rejected after closing an active driver
       await expect(defaultDriver.enqueue("jobs", "ping", { n: 2 })).rejects.toThrow(
@@ -502,14 +598,75 @@ describe("@dex/adapter-queue", () => {
       ).rejects.toThrow(/Queue driver is closed/i);
       expect(() => defaultDriver.start?.()).toThrow(/Queue driver is closed/i);
 
-      // Explicit maxRetriesPerRequest on connection is preserved
-      const customDriver = createBullMQDriver({
+      // 2. Missing processor error when no exact or '*' processor exists, plus autorun: true
+      const errors: Array<{ err: Error; context: { source: string; queueName: string } }> = [];
+      const autorunDriver = createBullMQDriver({
         connection: { host: "127.0.0.1", port: 6379, maxRetriesPerRequest: 3 },
+        onError(err, context) {
+          errors.push({ err, context });
+        },
+      });
+      await autorunDriver.enqueue("events", "ping", {});
+      await autorunDriver.registerProcessor("events", "known", async () => "ok");
+
+      const eventsQueue = queueInstances[1]!;
+      const eventsWorker = workerInstances[1]!;
+      expect(eventsWorker.opts.connection.maxRetriesPerRequest).toBe(3);
+
+      // Wait for deferred autorun tick
+      await Bun.sleep(15);
+      expect(eventsWorker.runCalls).toBe(1);
+
+      await expect(
+        eventsWorker.processor({ id: "j3", name: "unknown.job", data: {} }),
+      ).rejects.toThrow(/No processor registered for job "unknown\.job" on queue "events"/);
+
+      // 3. onError receives queue error events, worker error events, and worker.run() rejections
+      for (const listener of eventsQueue.listeners.get("error") ?? []) {
+        listener(new Error("queue-boom"));
+      }
+      for (const listener of eventsWorker.listeners.get("error") ?? []) {
+        listener("worker-string-boom");
+      }
+
+      workerRunErrorFor = new Set(["run-err-queue"]);
+      await autorunDriver.registerProcessor("run-err-queue", "task", async () => {});
+      await Bun.sleep(15);
+
+      expect(errors).toHaveLength(3);
+      expect(errors[0]!.err.message).toBe("queue-boom");
+      expect(errors[0]!.context).toEqual({ source: "queue", queueName: "events" });
+      expect(errors[1]!.err.message).toBe("worker-string-boom");
+      expect(errors[1]!.context).toEqual({ source: "worker", queueName: "events" });
+      expect(errors[2]!.err.message).toBe("worker run fail: run-err-queue");
+      expect(errors[2]!.context).toEqual({ source: "worker", queueName: "run-err-queue" });
+
+      // 4. close() throws AggregateError when multiple resources fail to close
+      queueCloseErrorFor = new Set(["events"]);
+      workerCloseErrorFor = new Set(["events"]);
+      let closeErr: unknown;
+      try {
+        await autorunDriver.close();
+      } catch (err) {
+        closeErr = err;
+      }
+      expect(closeErr).toBeInstanceOf(AggregateError);
+      const agg = closeErr as AggregateError;
+      expect(agg.errors).toHaveLength(2);
+      expect(agg.errors.map((e: Error) => e.message).sort()).toEqual([
+        "queue close fail: events",
+        "worker close fail: events",
+      ]);
+
+      // Single resource failure rethrows the single error directly
+      queueCloseErrorFor = new Set(["single-fail"]);
+      workerCloseErrorFor = new Set();
+      const singleFailDriver = createBullMQDriver({
+        url: "redis://127.0.0.1:6379",
         autorun: false,
       });
-      await customDriver.registerProcessor("custom", "task", async () => {});
-      expect(workerCalls[1]!.opts.connection.maxRetriesPerRequest).toBe(3);
-      await customDriver.close();
+      await singleFailDriver.enqueue("single-fail", "job", {});
+      await expect(singleFailDriver.close()).rejects.toThrow("queue close fail: single-fail");
     });
   });
 });

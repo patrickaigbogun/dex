@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { watchAndGenerate } from '../src/generate'
 
 const tempDirs: string[] = []
@@ -72,11 +73,17 @@ describe('watchAndGenerate', () => {
 			const initialManifest = JSON.parse(await readFile(proj.outRoutesJson, 'utf8'))
 			expect(initialManifest.routes.map((r: any) => r.path)).toEqual(['/'])
 
-			await writeFile(path.join(proj.pagesDir, 'about.tsx'), 'export default function About() { return null }\n')
+			await writeFile(path.join(proj.pagesDir, 'about.tsx'), 'export default function About() { return "about-page" }\n')
 
 			const updatedContent = await waitForFileContains(proj.outRoutesJson, '"/about"')
 			const updatedManifest = JSON.parse(updatedContent)
 			expect(updatedManifest.routes.map((r: any) => r.path)).toContain('/about')
+
+			const routesMod = await import(`${pathToFileURL(proj.outRoutesTs).href}?t=${Date.now()}`)
+			const aboutRoute = routesMod.routes.find((r: any) => r.path === '/about')
+			expect(aboutRoute).toBeDefined()
+			const aboutPage = await aboutRoute.importPage()
+			expect(aboutPage.default()).toBe('about-page')
 		} finally {
 			handle.stop()
 		}
@@ -91,9 +98,15 @@ describe('watchAndGenerate', () => {
 		expect(finalManifest.routes.map((r: any) => r.path)).not.toContain('/after-stop')
 	})
 
-	it('logs a warning when pages directory does not exist and supports AbortSignal', async () => {
+	it('logs a warning when pages directory does not exist, generates routes when created, and supports AbortSignal', async () => {
 		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-watcher-missing-'))
 		tempDirs.push(dir)
+
+		const pagesDir = path.join(dir, 'nonexistent-pages')
+		const layoutsDir = path.join(dir, 'nonexistent-layouts')
+		const outRoutesTs = path.join(dir, '.generated/routes.ts')
+		const outRoutesJson = path.join(dir, '.generated/manifest.json')
+		const outLayoutsTs = path.join(dir, '.generated/layouts.ts')
 
 		const warnings: string[] = []
 		const origWarn = console.warn
@@ -104,17 +117,34 @@ describe('watchAndGenerate', () => {
 		const controller = new AbortController()
 		try {
 			const handle = await watchAndGenerate({
-				pagesDir: path.join(dir, 'nonexistent-pages'),
-				layoutsDir: path.join(dir, 'nonexistent-layouts'),
-				outRoutesTs: path.join(dir, '.generated/routes.ts'),
-				outRoutesJson: path.join(dir, '.generated/manifest.json'),
-				outLayoutsTs: path.join(dir, '.generated/layouts.ts'),
+				pagesDir,
+				layoutsDir,
+				outRoutesTs,
+				outRoutesJson,
+				outLayoutsTs,
 				signal: controller.signal,
 			})
 			expect(typeof handle.stop).toBe('function')
 			expect(warnings.some((w) => w.includes('[dex-router] watch warning:') && w.includes('does not exist'))).toBe(true)
+
+			// Now create pagesDir + index.tsx after startup and verify routes.ts + manifest.json are generated
+			await mkdir(pagesDir, { recursive: true })
+			await writeFile(path.join(pagesDir, 'index.tsx'), 'export default function Home() { return "late-home" }\n')
+
+			const generatedJson = await waitForFileContains(outRoutesJson, '"/"')
+			const generatedTs = await waitForFileContains(outRoutesTs, '"/"')
+			expect(JSON.parse(generatedJson).routes.map((r: any) => r.path)).toEqual(['/'])
+			expect(generatedTs).toContain('import("../nonexistent-pages/index.tsx")')
+
+			const routesMod = await import(`${pathToFileURL(outRoutesTs).href}?t=${Date.now()}`)
+			const rootRoute = routesMod.routes.find((r: any) => r.path === '/')
+			expect(rootRoute).toBeDefined()
+			const pageMod = await rootRoute.importPage()
+			expect(pageMod.default()).toBe('late-home')
+
 			controller.abort()
 		} finally {
+			controller.abort()
 			console.warn = origWarn
 		}
 	})

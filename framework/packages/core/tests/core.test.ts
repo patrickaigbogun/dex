@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -471,17 +472,56 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 						api: () => new Elysia().get('/health', () => ({ ok: true })),
 					},
 				})
+				expect.unreachable('Expected startProdServer to fail with EADDRINUSE')
 			} catch (caught) {
 				err = caught
 			}
 
-			expect(err).toBeDefined()
+			expect(err).toBeInstanceOf(Error)
+			expect((err as { code?: string }).code).toBe('EADDRINUSE')
+			expect((err as Error).message).toMatch(/in use|EADDRINUSE/i)
 			// Verify no server silently bound to blockedPort + 1
 			await expect(fetch(`http://127.0.0.1:${blockedPort + 1}/api/health`)).rejects.toThrow()
 		} finally {
 			if (prevPort === undefined) delete process.env.PORT
 			else process.env.PORT = prevPort
 			blocker.stop(true)
+		}
+	})
+
+	it('startProdServer binds an open port and serves /api/health over real fetch() until stop(true)', async () => {
+		const dir = await makeTempDir('dex-prod-start-ok-')
+		const probe = Bun.serve({ port: 0, reusePort: false, fetch: () => new Response('') })
+		const openPort = probe.port!
+		probe.stop(true)
+
+		const prevPort = process.env.PORT
+		delete process.env.PORT
+
+		let app: any
+		try {
+			const elysiaPath = require.resolve('elysia')
+			const { Elysia } = await import(elysiaPath)
+			app = await startProdServer({
+				rootDir: dir,
+				config: defineConfig({
+					port: openPort,
+					server: defineServerConfig({ compression: false }),
+				}),
+				apiModule: {
+					api: () => new Elysia().get('/health', () => ({ ok: true, port: openPort })),
+				},
+			})
+
+			const res = await fetch(`http://127.0.0.1:${openPort}/api/health`)
+			expect(res.status).toBe(200)
+			expect(await res.json()).toEqual({ ok: true, port: openPort })
+		} finally {
+			if (app?.server) {
+				await app.stop(true).catch(() => {})
+			}
+			if (prevPort === undefined) delete process.env.PORT
+			else process.env.PORT = prevPort
 		}
 	})
 
@@ -554,5 +594,88 @@ export const apiRoutes = () =>
 		)
 
 		await expect(runBuild(dir)).rejects.toThrow(/escapes root|path/i)
+	})
+
+	it('runBuild runs onBeforeBuild and onAfterBuild plugin hooks in order and emits build artifacts', async () => {
+		const dir = await makeTempDir('dex-runbuild-hooks-')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`export default function Home() { return <main>Build Hooks Home</main> }\n`,
+			'utf8'
+		)
+		const elysiaPath = require.resolve('elysia')
+		await writeFile(
+			path.join(dir, 'routes', 'api', 'index.ts'),
+			`import { Elysia } from ${JSON.stringify(elysiaPath)}\nexport const api = new Elysia().get('/health', () => ({ ok: true }))\n`,
+			'utf8'
+		)
+
+		const hookLogPath = path.join(dir, 'hook-events.json')
+		await writeFile(
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
+const logPath = ${JSON.stringify(hookLogPath)}
+function pushEvent(entry: Record<string, unknown>) {
+	const existing = existsSync(logPath) ? JSON.parse(readFileSync(logPath, 'utf8')) : []
+	existing.push(entry)
+	writeFileSync(logPath, JSON.stringify(existing), 'utf8')
+}
+
+export default {
+	build: { outDir: 'dist' },
+	plugins: [
+		{
+			name: 'build-hooks-recorder',
+			onBeforeBuild(ctx: { rootDir: string }) {
+				pushEvent({
+					hook: 'onBeforeBuild',
+					rootDir: ctx.rootDir,
+					distExistsBefore: existsSync(path.join(ctx.rootDir, 'dist', 'index.html')),
+				})
+			},
+			onAfterBuild(ctx: { rootDir: string; buildDir: string }) {
+				pushEvent({
+					hook: 'onAfterBuild',
+					rootDir: ctx.rootDir,
+					buildDir: ctx.buildDir,
+					distExistsAfter: existsSync(path.join(ctx.buildDir, 'index.html')),
+				})
+			},
+		},
+	],
+}\n`,
+			'utf8'
+		)
+
+		await runBuild(dir)
+
+		const events = JSON.parse(await readFile(hookLogPath, 'utf8')) as Array<Record<string, unknown>>
+		expect(events).toHaveLength(2)
+		expect(events[0]).toEqual({
+			hook: 'onBeforeBuild',
+			rootDir: dir,
+			distExistsBefore: false,
+		})
+		expect(events[1]).toEqual({
+			hook: 'onAfterBuild',
+			rootDir: dir,
+			buildDir: path.join(dir, 'dist'),
+			distExistsAfter: true,
+		})
+		expect(existsSync(path.join(dir, 'dist', 'index.html'))).toBe(true)
+		expect(existsSync(path.join(dir, 'dist', 'assets', 'client.js'))).toBe(true)
 	})
 })

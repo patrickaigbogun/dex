@@ -383,6 +383,8 @@ describe('@dex/core v0.6.2 macros and web handler mounting', () => {
 		try {
 			logger.info('after-failed-init')
 			expect(stdoutSpy).toHaveBeenCalledTimes(1)
+			const output = String(stdoutSpy.mock.calls[0]?.[0] ?? '')
+			expect(output).toContain('after-failed-init')
 		} finally {
 			stdoutSpy.mockRestore()
 		}

@@ -180,6 +180,9 @@ describe('createStaticRouterState', () => {
 		expect(state.resolveHref('/about')).toBe('/about')
 		await expect(state.prefetch('/about')).resolves.toBeUndefined()
 		expect(() => state.navigate('/about')).not.toThrow()
+		expect(state.pathname).toBe('/posts/42')
+		expect(state.search).toBe('?sort=asc')
+		expect(state.hash).toBe('#comments')
 
 		function PrerenderedPage() {
 			const loc = useLocation()

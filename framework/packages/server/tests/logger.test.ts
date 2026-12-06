@@ -42,7 +42,7 @@ describe('logger', () => {
 		rmSync(tmpDir, { recursive: true, force: true })
 	})
 
-	it('exports a default singleton logger', () => {
+	it('exports a default singleton logger that writes formatted output to stdout', () => {
 		expect(logger).toBeDefined()
 		expect(typeof logger.debug).toBe('function')
 		expect(typeof logger.info).toBe('function')
@@ -51,6 +51,22 @@ describe('logger', () => {
 		expect(typeof logger.child).toBe('function')
 		expect(typeof logger.flush).toBe('function')
 		expect(typeof logger.close).toBe('function')
+
+		const prevNoColor = process.env.NO_COLOR
+		process.env.NO_COLOR = '1'
+		const stdoutSpy = spyOn(process.stdout, 'write').mockImplementation(() => true)
+		try {
+			logger.info('default-logger-smoke', { count: 42 })
+			expect(stdoutSpy).toHaveBeenCalledTimes(1)
+			const line = String(stdoutSpy.mock.calls[0]?.[0] ?? '')
+			expect(line).toMatch(/info/i)
+			expect(line).toContain('default-logger-smoke')
+			expect(line).toContain('"count":42')
+		} finally {
+			stdoutSpy.mockRestore()
+			if (prevNoColor === undefined) delete process.env.NO_COLOR
+			else process.env.NO_COLOR = prevNoColor
+		}
 	})
 
 	it('lazily creates log dir and writes NDJSON with child bindings, circular refs, and Errors', async () => {

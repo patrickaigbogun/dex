@@ -43,7 +43,8 @@ var (
 		"any": true, "boolean": true, "number": true, "string": true, "symbol": true,
 		"type": true, "from": true, "of": true,
 	}
-	commentSanitizer = strings.NewReplacer("\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ")
+	commentSanitizer  = strings.NewReplacer("\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ")
+	specHTTPTransport http.RoundTripper
 )
 
 const maxSpecBytes = 50 * 1024 * 1024
@@ -96,6 +97,7 @@ func fetchOrReadSpec(specStr string, root string) (map[string]any, error) {
 
 	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
 		client := &http.Client{
+			Transport:     specHTTPTransport,
 			Timeout:       core.FetchTimeout(),
 			CheckRedirect: core.SafeCheckRedirect,
 		}

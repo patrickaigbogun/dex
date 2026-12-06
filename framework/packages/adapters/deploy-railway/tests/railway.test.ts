@@ -21,7 +21,7 @@ afterEach(async () => {
 })
 
 describe('@dex/deploy-railway', () => {
-	it('writes railway.toml, Dockerfile, .dockerignore, and .env.example', async () => {
+	it('writes valid railway.toml, Dockerfile, .dockerignore, and .env.example', async () => {
 		const dir = await makeTempDir()
 		expect(railwayAdapter.name).toBe('railway')
 
@@ -32,9 +32,44 @@ describe('@dex/deploy-railway', () => {
 			expect(existsSync(path.join(dir, rel))).toBe(true)
 		}
 
-		const railwayToml = await readFile(path.join(dir, 'railway.toml'), 'utf8')
-		expect(railwayToml).toContain('builder = "DOCKERFILE"')
-		expect(railwayToml).toContain('healthcheckPath = "/api/v1/health"')
+		const railwayRaw = await readFile(path.join(dir, 'railway.toml'), 'utf8')
+		expect(Bun.TOML.parse(railwayRaw)).toEqual({
+			build: {
+				builder: 'DOCKERFILE',
+				dockerfilePath: 'Dockerfile',
+			},
+			deploy: {
+				healthcheckPath: '/api/v1/health',
+				healthcheckTimeout: 60,
+				restartPolicyType: 'ON_FAILURE',
+				restartPolicyMaxRetries: 3,
+			},
+		})
+
+		const dockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
+		const builderIdx = dockerfile.indexOf('FROM oven/bun:1-slim AS builder')
+		const runtimeIdx = dockerfile.indexOf('FROM debian:bookworm-slim AS runtime')
+		const userIdx = dockerfile.indexOf('USER dex')
+		const cmdIdx = dockerfile.indexOf('CMD ["./build/server"]')
+		expect(builderIdx).toBeGreaterThanOrEqual(0)
+		expect(runtimeIdx).toBeGreaterThan(builderIdx)
+		expect(dockerfile.slice(builderIdx, runtimeIdx)).toContain('bun run build')
+		expect(dockerfile.slice(runtimeIdx)).toContain('COPY --from=builder --chown=dex:dex /app/build /app/build')
+		expect(userIdx).toBeGreaterThan(runtimeIdx)
+		expect(cmdIdx).toBeGreaterThan(userIdx)
+
+		const dockerignore = await readFile(path.join(dir, '.dockerignore'), 'utf8')
+		const ignoreLines = dockerignore.trim().split('\n')
+		expect(ignoreLines).toContain('node_modules')
+		expect(ignoreLines).toContain('build')
+		expect(ignoreLines).toContain('.env')
+		expect(ignoreLines).toContain('!.env.example')
+		expect(ignoreLines).toContain('.git')
+
+		const envExample = await readFile(path.join(dir, '.env.example'), 'utf8')
+		expect(envExample).toContain('NODE_ENV=production')
+		expect(envExample).toContain('PORT=7990')
+		expect(envExample).toContain('PUBLIC_API_URL=http://localhost:7990')
 	})
 
 	it('does not overwrite existing user files unless force is true', async () => {
@@ -53,6 +88,9 @@ describe('@dex/deploy-railway', () => {
 
 		const forced = await adapter.prepare({ rootDir: dir, force: true })
 		expect(forced.filesWritten).toEqual(['railway.toml', 'Dockerfile', '.dockerignore', '.env.example'])
-		expect(await readFile(path.join(dir, 'railway.toml'), 'utf8')).toContain('builder = "DOCKERFILE"')
+		const parsedForced = Bun.TOML.parse(await readFile(path.join(dir, 'railway.toml'), 'utf8')) as {
+			build: { builder: string }
+		}
+		expect(parsedForced.build.builder).toBe('DOCKERFILE')
 	})
 })

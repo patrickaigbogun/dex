@@ -61,11 +61,42 @@ func TestCmdDeploy_RejectsUnsupportedProvider(t *testing.T) {
 	}
 }
 
+func evalDir(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return dir
+}
+
+func assertDeployBunLog(t *testing.T, bunLog, wantProjectDir, wantProvider string) {
+	t.Helper()
+	raw, err := os.ReadFile(bunLog)
+	if err != nil {
+		t.Fatalf("expected bun log %s to exist: %v", bunLog, err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("expected CWD, PROVIDER, ARGS in bun log, got %q", string(raw))
+	}
+	gotCwd := strings.TrimPrefix(lines[0], "CWD=")
+	if evalDir(gotCwd) != evalDir(wantProjectDir) {
+		t.Fatalf("bun cwd = %q, want %q", gotCwd, wantProjectDir)
+	}
+	gotProvider := strings.TrimPrefix(lines[1], "PROVIDER=")
+	if gotProvider != wantProvider {
+		t.Fatalf("bun DEX_DEPLOY_PROVIDER = %q, want %q", gotProvider, wantProvider)
+	}
+	gotArgs := strings.TrimPrefix(lines[2], "ARGS=")
+	if !strings.Contains(gotArgs, "dexPrepareProvider") {
+		t.Fatalf("expected bun args to invoke dexPrepareProvider, got %q", gotArgs)
+	}
+}
+
 func TestCmdDeploy_AllProvidersDryRunMissingCLIAndExec(t *testing.T) {
 	tmpBin := t.TempDir()
 	bunLog := filepath.Join(tmpBin, "bun-env.log")
 	fakeBun := filepath.Join(tmpBin, "bun")
-	bunScript := "#!/bin/sh\nprintf 'PROVIDER=%s\\nARGS=%s\\n' \"$DEX_DEPLOY_PROVIDER\" \"$*\" > \"" + bunLog + "\"\n"
+	bunScript := "#!/bin/sh\nprintf 'CWD=%s\\nPROVIDER=%s\\nARGS=%s\\n' \"$(pwd)\" \"$DEX_DEPLOY_PROVIDER\" \"$*\" > \"" + bunLog + "\"\n"
 	if err := os.WriteFile(fakeBun, []byte(bunScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -92,28 +123,33 @@ func TestCmdDeploy_AllProvidersDryRunMissingCLIAndExec(t *testing.T) {
 
 	// 1. Missing provider CLI fails with non-zero error unless --dry-run
 	for _, tc := range cases {
+		_ = os.Remove(bunLog)
 		var dryOut bytes.Buffer
 		if err := cmdDeploy(&dryOut, projectDir, tc.provider, true, tc.prod); err != nil {
 			t.Fatalf("dry-run for %s (prod=%v) failed: %v", tc.provider, tc.prod, err)
 		}
+		assertDeployBunLog(t, bunLog, projectDir, tc.provider)
 		if !strings.Contains(dryOut.String(), "Prepared "+tc.provider+" deployment config") ||
 			!strings.Contains(dryOut.String(), tc.wantHint) {
 			t.Fatalf("unexpected dry-run output for %s: %q", tc.provider, dryOut.String())
 		}
 
+		_ = os.Remove(bunLog)
 		var missingOut bytes.Buffer
 		err := cmdDeploy(&missingOut, projectDir, tc.provider, false, tc.prod)
 		if err == nil || !strings.Contains(err.Error(), "not found in PATH") {
 			t.Fatalf("expected missing CLI error for %s, got %v", tc.provider, err)
 		}
+		assertDeployBunLog(t, bunLog, projectDir, tc.provider)
 	}
 
-	// 2. When provider CLIs exist in PATH, invoke them with exact args
+	// 2. When provider CLIs exist in PATH, invoke them with exact args and cwd == projectDir
 	for _, tc := range cases {
 		cliLog := filepath.Join(tmpBin, tc.bin+".log")
 		_ = os.Remove(cliLog)
+		_ = os.Remove(bunLog)
 		fakeCLI := filepath.Join(tmpBin, tc.bin)
-		if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > \""+cliLog+"\"\n"), 0o755); err != nil {
+		if err := os.WriteFile(fakeCLI, []byte("#!/bin/sh\nprintf '%s\\n%s\\n' \"$(pwd)\" \"$*\" > \""+cliLog+"\"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 
@@ -121,12 +157,21 @@ func TestCmdDeploy_AllProvidersDryRunMissingCLIAndExec(t *testing.T) {
 		if err := cmdDeploy(&out, projectDir, tc.provider, false, tc.prod); err != nil {
 			t.Fatalf("cmdDeploy(%s, prod=%v) failed: %v", tc.provider, tc.prod, err)
 		}
-		loggedArgs, err := os.ReadFile(cliLog)
+		assertDeployBunLog(t, bunLog, projectDir, tc.provider)
+
+		loggedRaw, err := os.ReadFile(cliLog)
 		if err != nil {
 			t.Fatalf("expected %s CLI to be invoked for %s: %v", tc.bin, tc.provider, err)
 		}
-		if strings.TrimSpace(string(loggedArgs)) != tc.wantArgs {
-			t.Fatalf("%s args = %q, want %q", tc.bin, strings.TrimSpace(string(loggedArgs)), tc.wantArgs)
+		lines := strings.Split(strings.TrimSuffix(string(loggedRaw), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("%s log = %q, want 2 lines (cwd + args)", tc.bin, string(loggedRaw))
+		}
+		if evalDir(lines[0]) != evalDir(projectDir) {
+			t.Fatalf("%s cwd = %q, want %q", tc.bin, lines[0], projectDir)
+		}
+		if strings.TrimSpace(lines[1]) != tc.wantArgs {
+			t.Fatalf("%s args = %q, want %q", tc.bin, strings.TrimSpace(lines[1]), tc.wantArgs)
 		}
 	}
 }
@@ -137,11 +182,11 @@ func TestCmdDeploy_VercelDryRunAndRealCli(t *testing.T) {
 	vercelLog := filepath.Join(tmpBin, "vercel.log")
 
 	fakeBun := filepath.Join(tmpBin, "bun")
-	if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nprintf '%s\\n' \"$DEX_DEPLOY_PROVIDER\" > \""+bunLog+"\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nprintf 'CWD=%s\\nPROVIDER=%s\\nARGS=%s\\n' \"$(pwd)\" \"$DEX_DEPLOY_PROVIDER\" \"$*\" > \""+bunLog+"\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fakeVercel := filepath.Join(tmpBin, "vercel")
-	if err := os.WriteFile(fakeVercel, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > \""+vercelLog+"\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeVercel, []byte("#!/bin/sh\nprintf '%s\\n%s\\n' \"$(pwd)\" \"$*\" > \""+vercelLog+"\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,6 +198,7 @@ func TestCmdDeploy_VercelDryRunAndRealCli(t *testing.T) {
 	if err := cmdDeploy(&dryOut, projectDir, "vercel", true, true); err != nil {
 		t.Fatalf("cmdDeploy vercel dry-run failed: %v", err)
 	}
+	assertDeployBunLog(t, bunLog, projectDir, "vercel")
 	if _, err := os.Stat(vercelLog); !os.IsNotExist(err) {
 		t.Fatalf("expected vercel CLI not to be invoked on --dry-run")
 	}
@@ -161,17 +207,26 @@ func TestCmdDeploy_VercelDryRunAndRealCli(t *testing.T) {
 		t.Fatalf("unexpected dry-run output: %q", dryOut.String())
 	}
 
-	// Non-dry-run with vercel CLI installed MUST invoke vercel deploy --prebuilt --prod.
+	// Non-dry-run with vercel CLI installed MUST invoke vercel deploy --prebuilt --prod in projectDir.
+	_ = os.Remove(bunLog)
 	var realOut bytes.Buffer
 	if err := cmdDeploy(&realOut, projectDir, "vercel", false, true); err != nil {
 		t.Fatalf("cmdDeploy vercel real failed: %v", err)
 	}
-	vercelArgs, err := os.ReadFile(vercelLog)
+	assertDeployBunLog(t, bunLog, projectDir, "vercel")
+	vercelRaw, err := os.ReadFile(vercelLog)
 	if err != nil {
 		t.Fatalf("expected vercel CLI to be invoked: %v", err)
 	}
-	if strings.TrimSpace(string(vercelArgs)) != "deploy --prebuilt --prod" {
-		t.Fatalf("expected vercel args 'deploy --prebuilt --prod', got %q", string(vercelArgs))
+	vercelLines := strings.Split(strings.TrimSuffix(string(vercelRaw), "\n"), "\n")
+	if len(vercelLines) != 2 {
+		t.Fatalf("vercel log = %q, want 2 lines (cwd + args)", string(vercelRaw))
+	}
+	if evalDir(vercelLines[0]) != evalDir(projectDir) {
+		t.Fatalf("vercel cwd = %q, want %q", vercelLines[0], projectDir)
+	}
+	if strings.TrimSpace(vercelLines[1]) != "deploy --prebuilt --prod" {
+		t.Fatalf("expected vercel args 'deploy --prebuilt --prod', got %q", vercelLines[1])
 	}
 }
 

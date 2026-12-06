@@ -122,6 +122,10 @@ describe('Vercel Build Output API v3 adapter', () => {
 				const resNamed = await funcMod.fetch(new Request('http://localhost/api/v1/health'))
 				expect(resNamed.status).toBe(200)
 				expect(await resNamed.json()).toEqual({ ok: true })
+
+				const dataRes = await funcMod.default.fetch(new Request('http://localhost/__dex/data?path=%2F'))
+				expect(dataRes.status).toBe(200)
+				expect(await dataRes.json()).toEqual({ hasLoader: false })
 			} finally {
 				await rm(tmpDir, { recursive: true, force: true })
 			}
@@ -129,53 +133,90 @@ describe('Vercel Build Output API v3 adapter', () => {
 		120_000
 	)
 
-	test('dexPrepareProvider generates config files and .env.example for non-vercel providers', async () => {
-		const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dex-providers-test-'))
+	test('dexPrepareProvider generates isolated config files and .env.example for each non-vercel provider', async () => {
+		const makeProviderDir = async () => {
+			const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-providers-test-'))
+			await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@acme/my-dex-app' }), 'utf8')
+			return dir
+		}
+
+		// Netlify (isolated dir)
+		const netlifyDir = await makeProviderDir()
 		try {
-			await writeFile(path.join(tmpDir, 'package.json'), JSON.stringify({ name: '@acme/my-dex-app' }), 'utf8')
+			const netlifyRes = await dexPrepareProvider({ rootDir: netlifyDir, provider: 'netlify' })
+			expect(netlifyRes.filesWritten).toEqual(['netlify.toml', '.env.example'])
+			const netlifyTomlRaw = await readFile(path.join(netlifyDir, 'netlify.toml'), 'utf8')
+			expect(netlifyTomlRaw).not.toContain('/.netlify/functions/api')
+			const netlify = Bun.TOML.parse(netlifyTomlRaw) as Record<string, any>
+			expect(netlify.build.publish).toBe('build')
+			expect(netlify.redirects[0].to).toBe('/index.html')
+		} finally {
+			await rm(netlifyDir, { recursive: true, force: true })
+		}
 
-			const netlifyRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'netlify' })
-			expect(netlifyRes.filesWritten).toContain('netlify.toml')
-			expect(netlifyRes.filesWritten).toContain('.env.example')
-			const netlifyToml = await readFile(path.join(tmpDir, 'netlify.toml'), 'utf8')
-			expect(netlifyToml).not.toContain('/.netlify/functions/api')
-			expect(netlifyToml).toContain('to = "/index.html"')
-
-			const cfRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'cloudflare' })
-			expect(cfRes.filesWritten).toContain('wrangler.toml')
-			expect(cfRes.filesWritten).toContain('build/.assetsignore')
-			const wrangler = await readFile(path.join(tmpDir, 'wrangler.toml'), 'utf8')
-			expect(wrangler).toContain('name = "my-dex-app"')
-			expect(wrangler).toContain('directory = "build"')
-			const assetsIgnore = await readFile(path.join(tmpDir, 'build', '.assetsignore'), 'utf8')
+		// Cloudflare (isolated dir)
+		const cfDir = await makeProviderDir()
+		try {
+			const cfRes = await dexPrepareProvider({ rootDir: cfDir, provider: 'cloudflare' })
+			expect(cfRes.filesWritten).toEqual(['wrangler.toml', 'build/.assetsignore', '.env.example'])
+			const wrangler = Bun.TOML.parse(await readFile(path.join(cfDir, 'wrangler.toml'), 'utf8')) as Record<string, any>
+			expect(wrangler.name).toBe('my-dex-app')
+			expect(wrangler.assets.directory).toBe('build')
+			const assetsIgnore = await readFile(path.join(cfDir, 'build', '.assetsignore'), 'utf8')
 			expect(assetsIgnore).toContain('server')
 			expect(assetsIgnore).toContain('server.exe')
 			expect(assetsIgnore).toContain('__ssg')
+		} finally {
+			await rm(cfDir, { recursive: true, force: true })
+		}
 
-			const railwayRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'railway' })
-			expect(railwayRes.filesWritten).toEqual(['railway.toml', 'Dockerfile', '.dockerignore'])
-			expect(await readFile(path.join(tmpDir, 'railway.toml'), 'utf8')).toContain('healthcheckPath = "/api/v1/health"')
+		// Railway (isolated dir)
+		const railwayDir = await makeProviderDir()
+		try {
+			const railwayRes = await dexPrepareProvider({ rootDir: railwayDir, provider: 'railway' })
+			expect(railwayRes.filesWritten).toEqual(['railway.toml', 'Dockerfile', '.dockerignore', '.env.example'])
+			const railway = Bun.TOML.parse(await readFile(path.join(railwayDir, 'railway.toml'), 'utf8')) as Record<string, any>
+			expect(railway.deploy.healthcheckPath).toBe('/api/v1/health')
+			expect(existsSync(path.join(railwayDir, 'Dockerfile'))).toBe(true)
+			expect(existsSync(path.join(railwayDir, '.dockerignore'))).toBe(true)
+		} finally {
+			await rm(railwayDir, { recursive: true, force: true })
+		}
 
-			const renderRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'render' })
-			expect(renderRes.filesWritten).toEqual(['render.yaml'])
-			expect(await readFile(path.join(tmpDir, 'render.yaml'), 'utf8')).toContain('healthCheckPath: /api/v1/health')
+		// Render (isolated dir - Dockerfile & .dockerignore NOT masked by Railway)
+		const renderDir = await makeProviderDir()
+		try {
+			const renderRes = await dexPrepareProvider({ rootDir: renderDir, provider: 'render' })
+			expect(renderRes.filesWritten).toEqual(['render.yaml', 'Dockerfile', '.dockerignore', '.env.example'])
+			const renderYaml = Bun.YAML.parse(await readFile(path.join(renderDir, 'render.yaml'), 'utf8')) as Record<string, any>
+			expect(renderYaml.services[0].healthCheckPath).toBe('/api/v1/health')
+			expect(existsSync(path.join(renderDir, 'Dockerfile'))).toBe(true)
+			expect(existsSync(path.join(renderDir, '.dockerignore'))).toBe(true)
+		} finally {
+			await rm(renderDir, { recursive: true, force: true })
+		}
 
-			const dockerRes = await dexPrepareProvider({ rootDir: tmpDir, provider: 'docker' })
-			expect(dockerRes.filesWritten).toEqual(['docker-compose.yml'])
-			const dockerfile = await readFile(path.join(tmpDir, 'Dockerfile'), 'utf8')
+		// Docker (isolated dir - Dockerfile & .dockerignore NOT masked by earlier providers)
+		const dockerDir = await makeProviderDir()
+		try {
+			const dockerRes = await dexPrepareProvider({ rootDir: dockerDir, provider: 'docker' })
+			expect(dockerRes.filesWritten).toEqual(['Dockerfile', 'docker-compose.yml', '.dockerignore', '.env.example'])
+			const dockerfile = await readFile(path.join(dockerDir, 'Dockerfile'), 'utf8')
 			expect(dockerfile).toContain('bun run build')
 			expect(dockerfile).toContain('RUN chown -R dex:dex /app')
 			expect(dockerfile).toContain('CMD ["./build/server"]')
 			expect(dockerfile).toContain('http://127.0.0.1:${PORT:-7990}/api/v1/health')
-			const dockerignore = await readFile(path.join(tmpDir, '.dockerignore'), 'utf8')
+			const compose = Bun.YAML.parse(await readFile(path.join(dockerDir, 'docker-compose.yml'), 'utf8')) as Record<string, any>
+			expect(compose.services.app.build.dockerfile).toBe('Dockerfile')
+			const dockerignore = await readFile(path.join(dockerDir, '.dockerignore'), 'utf8')
 			expect(dockerignore).toContain('*.sqlite*')
 			expect(dockerignore).toContain('.dex/')
 		} finally {
-			await rm(tmpDir, { recursive: true, force: true })
+			await rm(dockerDir, { recursive: true, force: true })
 		}
 	})
 
-	test('dexPrepareProvider reports actual generated Vercel files in filesWritten', async () => {
+	test('dexPrepareProvider reports actual generated Vercel files in filesWritten and serves /__dex/data loader JSON', async () => {
 		const appDir = await mkdtemp(path.join(os.tmpdir(), 'dex-prepare-vercel-'))
 		try {
 			const { symlink } = await import('node:fs/promises')
@@ -190,7 +231,8 @@ describe('Vercel Build Output API v3 adapter', () => {
 			)
 			await writeFile(
 				path.join(appDir, 'web', 'pages', 'index.tsx'),
-				`export default function Home() { return <main>Vercel Home</main> }\n`,
+				`export async function loader({ query }: { query: URLSearchParams }) { return { greeting: 'hi-' + (query.get('name') ?? 'world') } }
+export default function Home() { return <main>Vercel Home</main> }\n`,
 				'utf8'
 			)
 			await writeFile(
@@ -210,6 +252,25 @@ describe('Vercel Build Output API v3 adapter', () => {
 			for (const rel of res.filesWritten) {
 				expect(existsSync(path.join(appDir, rel))).toBe(true)
 			}
+
+			const funcEntryPath = path.join(appDir, '.vercel', 'output', 'functions', 'api.func', 'index.mjs')
+			const funcMod = await import(pathToFileURL(funcEntryPath).href + `?t=${Date.now()}`)
+
+			const dataRes = await funcMod.default.fetch(
+				new Request('http://localhost/__dex/data?path=%2F%3Fname%3Ddex')
+			)
+			expect(dataRes.status).toBe(200)
+			expect(await dataRes.json()).toEqual({ hasLoader: true, data: { greeting: 'hi-dex' } })
+
+			const badOriginRes = await funcMod.default.fetch(
+				new Request('http://localhost/__dex/data?path=https://evil.example/foo')
+			)
+			expect(badOriginRes.status).toBe(400)
+
+			const missingRes = await funcMod.default.fetch(
+				new Request('http://localhost/__dex/data?path=%2Fnonexistent')
+			)
+			expect(missingRes.status).toBe(404)
 		} finally {
 			await rm(appDir, { recursive: true, force: true })
 		}
@@ -218,8 +279,12 @@ describe('Vercel Build Output API v3 adapter', () => {
 	test('dexBuildVercel rejects outDir equal to or escaping rootDir', async () => {
 		const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-outdir-'))
 		try {
-			await expect(dexBuildVercel({ rootDir: tmpDir, outDir: '.' })).rejects.toThrow()
-			await expect(dexBuildVercel({ rootDir: tmpDir, outDir: '../outside' })).rejects.toThrow()
+			await expect(dexBuildVercel({ rootDir: tmpDir, outDir: '.' })).rejects.toThrow(
+				/escapes|must not equal|invalid|outside/i
+			)
+			await expect(dexBuildVercel({ rootDir: tmpDir, outDir: '../outside' })).rejects.toThrow(
+				/escapes|must not equal|invalid|outside/i
+			)
 		} finally {
 			await rm(tmpDir, { recursive: true, force: true })
 		}

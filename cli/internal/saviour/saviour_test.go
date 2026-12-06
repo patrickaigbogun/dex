@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -198,7 +199,10 @@ func TestRunSaviour_UpdateRejectsPathTraversalAndSymlinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(outside, filepath.Join(cacheParent, "saviour")); err != nil {
-			t.Skipf("symlinks unsupported in environment: %v", err)
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks unsupported on Windows: %v", err)
+			}
+			t.Fatal(err)
 		}
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
