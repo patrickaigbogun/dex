@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { dexPrepareProvider, scanFrontendBunUsage, scanUnsupportedStaticRoutes } from '../src/deploy'
@@ -408,6 +408,194 @@ export default function BadClient() {
 			).toBe(true)
 			expect(warnSpy).toHaveBeenCalled()
 			expect(String(warnSpy.mock.calls[0]?.[0])).toContain('[dex deploy] Warning:')
+		} finally {
+			warnSpy.mockRestore()
+		}
+	})
+
+	test('scanUnsupportedStaticRoutes handles aliased re-exports, shorthand properties, and cross-module re-exports', async () => {
+		const dir = await makeTempDir('dex-scan-static-edges-')
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'shared'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'shared', 'ssr-meta.ts'),
+			`export const sharedMeta = { renderStrategy: 'ssr' }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'shared', 'spa-meta.ts'),
+			`export const metadata = { renderStrategy: 'spa', title: 'Static' }\n`,
+			'utf8'
+		)
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'aliased.tsx'),
+			`const meta = { renderStrategy: 'ssr' }\nexport { meta as metadata }\nexport default function Aliased() { return <main /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'shorthand.tsx'),
+			`const renderStrategy = 'isr'\nexport const metadata = { renderStrategy }\nexport default function Shorthand() { return <main /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'render-alias.tsx'),
+			`let mode = 'ppr'\nexport { mode as render }\nexport default function RenderAlias() { return <main /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'reexport-ssr.tsx'),
+			`export { sharedMeta as metadata } from '../shared/ssr-meta'\nexport default function ReexportSsr() { return <main /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'reexport-spa.tsx'),
+			`export { metadata } from '../shared/spa-meta'\nexport default function ReexportSpa() { return <main /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'reexport-ext.tsx'),
+			`export { metadata } from '@acme/external-meta'\nexport default function ReexportExt() { return <main /> }\n`,
+			'utf8'
+		)
+
+		const scan = await scanUnsupportedStaticRoutes(dir, {})
+		expect(scan.pages).toEqual([
+			{ file: 'web/pages/aliased.tsx', strategy: 'ssr' },
+			{ file: 'web/pages/reexport-ext.tsx', strategy: 're-exported' },
+			{ file: 'web/pages/reexport-ssr.tsx', strategy: 'ssr' },
+			{ file: 'web/pages/render-alias.tsx', strategy: 'ppr' },
+			{ file: 'web/pages/shorthand.tsx', strategy: 'isr' },
+		])
+	})
+
+	test('collectSourceFiles skips symlinks and handles EACCES and ENOTDIR gracefully', async () => {
+		const dir = await makeTempDir('dex-collect-fs-edges-')
+		await mkdir(path.join(dir, 'web', 'components', 'locked'), { recursive: true })
+		await writeFile(path.join(dir, 'web', 'pages'), 'not-a-directory', 'utf8')
+		await writeFile(
+			path.join(dir, 'web', 'components', 'locked', 'Hidden.tsx'),
+			`export const x = Bun.version\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'components', 'VisibleBad.tsx'),
+			`export const y = Bun.version\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'outside-secret.ts'),
+			`export const z = Bun.version\n`,
+			'utf8'
+		)
+		await symlink(
+			path.join(dir, 'outside-secret.ts'),
+			path.join(dir, 'web', 'components', 'SymBad.ts')
+		)
+
+		await chmod(path.join(dir, 'web', 'components', 'locked'), 0o000)
+		try {
+			const staticScan = await scanUnsupportedStaticRoutes(dir, {})
+			expect(staticScan.pages).toEqual([])
+
+			const bunMatches = await scanFrontendBunUsage(dir, {})
+			expect(bunMatches.map((m) => m.file)).toEqual(['web/components/VisibleBad.tsx'])
+		} finally {
+			await chmod(path.join(dir, 'web', 'components', 'locked'), 0o755)
+		}
+	})
+
+	test('scanFrontendBunUsage covers AST edge cases, non-page loader stripping, and custom pagesDir/layoutsDir', async () => {
+		const dir = await makeTempDir('dex-frontend-bun-edges-')
+		await mkdir(path.join(dir, 'web', 'components'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'layouts'), { recursive: true })
+		await mkdir(path.join(dir, 'app', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'app', 'layouts'), { recursive: true })
+
+		// Components/layouts are NOT stripped by createStripLoaderPlugin, so loader() there must still be flagged
+		await writeFile(
+			path.join(dir, 'web', 'components', 'CompWithLoader.tsx'),
+			`export async function loader() { return Bun.version }\nexport function Comp() { return <div /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'layouts', 'LayoutWithLoader.tsx'),
+			`export const loader = () => Bun.version\nexport default function L({ children }: any) { return children }\n`,
+			'utf8'
+		)
+		// ElementAccessExpression + bare Bun aliasing/destructuring
+		await writeFile(
+			path.join(dir, 'web', 'components', 'ElementAndAlias.tsx'),
+			`const f = Bun['file']\nconst g = globalThis['Bun']\nconst b = Bun\nconst { version } = Bun\nexport { f, g, b, version }\n`,
+			'utf8'
+		)
+		// Safe patterns: userObj.Bun.foo, type-only export from bun:sqlite, JsxAttribute matching import name
+		await writeFile(
+			path.join(dir, 'web', 'components', 'SafePatterns.tsx'),
+			`export { type Database } from 'bun:sqlite'\nexport function readUser(userObj: any) { return userObj.Bun.foo }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'app', 'pages', 'SafePage.tsx'),
+			`import { Database } from 'bun:sqlite'\nexport async function loader() { return new Database(':memory:') }\nexport default function SafePage() { return <div Database="ok" /> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'app', 'pages', 'BadCustomPage.tsx'),
+			`export default function BadCustomPage() { return <span>{window['Bun'].version}</span> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'app', 'layouts', 'BadCustomLayout.tsx'),
+			`export default function BadCustomLayout() { return <span>{Bun['version']}</span> }\n`,
+			'utf8'
+		)
+
+		const matches = await scanFrontendBunUsage(dir, {
+			pagesDir: 'app/pages',
+			layoutsDir: 'app/layouts',
+		})
+		expect(matches.map((m) => m.file)).toEqual([
+			'app/layouts/BadCustomLayout.tsx',
+			'app/pages/BadCustomPage.tsx',
+			'web/components/CompWithLoader.tsx',
+			'web/components/ElementAndAlias.tsx',
+			'web/layouts/LayoutWithLoader.tsx',
+		])
+	})
+
+	test('dexPrepareProvider supports silentWarnings, outDir, and defineArgs overrides', async () => {
+		const dir = await makeTempDir('dex-prepare-opts-')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`export default function Home() { return <main>{process.env.PUBLIC_TAG}</main> }\n`,
+			'utf8'
+		)
+
+		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const res = await dexPrepareProvider({
+				rootDir: dir,
+				provider: 'vercel',
+				silentWarnings: true,
+				outDir: '.vercel-custom/output',
+				defineArgs: ['PUBLIC_TAG="hello-define"'],
+			})
+			expect(warnSpy).not.toHaveBeenCalled()
+			expect(res.warnings.length).toBeGreaterThanOrEqual(1)
+			expect(res.outputDir).toBe(path.join(dir, '.vercel-custom', 'output'))
+			expect(res.config?.version).toBe(3)
+			expect(res.filesWritten).toContain('.vercel-custom/output/config.json')
+			expect(existsSync(path.join(dir, '.vercel-custom', 'output', 'config.json'))).toBe(true)
 		} finally {
 			warnSpy.mockRestore()
 		}

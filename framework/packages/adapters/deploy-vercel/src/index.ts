@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
+	collectVercelWarnings,
 	dexBuildVercel,
 	dexPrepareProvider,
 	type VercelBuildOptions,
@@ -76,26 +77,12 @@ export function createVercelAdapter(defaults: VercelAdapterOptions = {}): DexDep
 						// Ignore malformed existing config when skipping rebuild
 					}
 				}
+				const warnings = await collectVercelWarnings(rootDir)
 				return {
 					filesWritten: [],
 					outputDir: targetOutputDir,
 					...(existingConfig ? { config: existingConfig } : {}),
-				}
-			}
-
-			if (outDir !== undefined || defineArgs !== undefined) {
-				const { outputDir, config } = await dexBuildVercel({ rootDir, outDir, defineArgs })
-				const relOut = path.relative(rootDir, outputDir) || '.vercel/output'
-				return {
-					filesWritten: [
-						path.join(relOut, 'config.json'),
-						path.join(relOut, 'static'),
-						path.join(relOut, 'functions', 'api.func', 'index.mjs'),
-						path.join(relOut, 'functions', 'api.func', '.vc-config.json'),
-						path.join(relOut, 'functions', 'api.func', 'package.json'),
-					],
-					outputDir,
-					config,
+					warnings,
 				}
 			}
 
@@ -103,7 +90,12 @@ export function createVercelAdapter(defaults: VercelAdapterOptions = {}): DexDep
 				await rm(path.join(rootDir, '.env.example'), { force: true })
 			}
 
-			return dexPrepareProvider({ rootDir, provider: 'vercel' })
+			return dexPrepareProvider({
+				rootDir,
+				provider: 'vercel',
+				...(outDir !== undefined ? { outDir } : {}),
+				...(defineArgs !== undefined ? { defineArgs } : {}),
+			})
 		},
 	}
 }

@@ -24,7 +24,7 @@ Run `dex construct` to scaffold typed per-target override files in `config/deplo
 
 ## Generating and running deployments
 
-Use `dex deploy <target>` to generate the platform configuration and build output for a target:
+Use `dex deploy <target>` to generate platform configuration, or the `.vercel/output/` bundle for Vercel, and invoke the provider CLI unless `--dry-run` is passed:
 
 ```bash
 dex deploy <vercel|docker|cloudflare|netlify|railway|render> [--dry-run] [--prod]
@@ -45,10 +45,14 @@ Docker, Railway, and Render run the compiled Dex server binary (`build/server`).
 
 #### Docker
 
-`dex deploy docker` generates a multi-stage `Dockerfile`, `docker-compose.yml`, `.dockerignore`, and `.env.example` tailored for the standalone `build/server` binary:
+`dex deploy docker` generates a multi-stage `Dockerfile`, `docker-compose.yml`, `.dockerignore`, and `.env.example` for the standalone `build/server` binary:
 
 ```bash
+# Generate files and start the container
 dex deploy docker
+
+# Or generate files only, then start manually
+dex deploy docker --dry-run
 docker compose up --build -d
 ```
 
@@ -72,4 +76,4 @@ Before generating or publishing files, `dex deploy` inspects your project and ap
 - **Blocks server-rendered pages**: If any page uses `ssr`, `isr`, or `ppr`, `dex deploy` halts with a list of the offending pages and advises you to switch those pages to `spa` or `ssg`, or to choose a full-stack target (`docker`, `railway`, `render`, or `vercel`).
 - **Warns on server-only code**: Prints warnings if `routes/api/` exists or if browser frontend files reference Bun-specific APIs.
 
-When all checks pass, `dex deploy cloudflare` writes `wrangler.toml` and `.assetsignore`, and `dex deploy netlify` writes `netlify.toml`, then prints the provider command (`wrangler deploy` or `netlify deploy --dir=build`) to publish. Pass `--dry-run` to generate configuration files without invoking the provider CLI.
+When all checks pass, `dex deploy cloudflare` writes `wrangler.toml` and `.assetsignore`, and `dex deploy netlify` writes `netlify.toml`, along with `.env.example` if missing. Both commands then invoke `wrangler deploy` or `netlify deploy --dir=<outDir>` automatically, passing `--prod` to Netlify when requested. Pass `--dry-run` to generate the configuration files and print the command without deploying.

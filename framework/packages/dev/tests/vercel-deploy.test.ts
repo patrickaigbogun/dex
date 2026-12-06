@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -362,6 +362,262 @@ export default function SsrPage() {
 			)
 		} finally {
 			await rm(tmpDir, { recursive: true, force: true })
+		}
+	})
+
+	test('excludes static/index.html when root is SSR, and cache-busts __ssg/ HTML when root is SSG alongside SSR routes', async () => {
+		// Case A: Root is SSR -> static/index.html must be excluded so GET / hits /api
+		const ssrRootDir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-root-ssr-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(ssrRootDir, 'node_modules'))
+			await mkdir(path.join(ssrRootDir, 'web', 'public'), { recursive: true })
+			await mkdir(path.join(ssrRootDir, 'web', 'pages'), { recursive: true })
+			await writeFile(
+				path.join(ssrRootDir, 'web', 'public', 'index.html'),
+				`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(ssrRootDir, 'web', 'pages', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'ssr' }
+export async function loader() { return { title: 'root-ssr-ok' } }
+import { useLoaderData } from '@dex/router/client'
+export default function Home() {
+	const d = useLoaderData<{ title: string }>()
+	return <main>{d?.title}</main>
+}
+`,
+				'utf8'
+			)
+
+			const { outputDir } = await dexBuildVercel({ rootDir: ssrRootDir })
+			expect(existsSync(path.join(outputDir, 'static', 'index.html'))).toBe(false)
+			expect(existsSync(path.join(outputDir, 'functions', 'api.func', '__dex', 'index.html'))).toBe(true)
+
+			const funcMod = await import(
+				pathToFileURL(path.join(outputDir, 'functions', 'api.func', 'index.mjs')).href + `?t=${Date.now()}`
+			)
+			const res = await funcMod.default.fetch(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+			expect(res.status).toBe(200)
+			expect(res.headers.get('x-dex-render')).toBe('ssr')
+			expect(await res.text()).toContain('root-ssr-ok')
+		} finally {
+			await rm(ssrRootDir, { recursive: true, force: true })
+		}
+
+		// Case B: Root is SSG alongside an SSR route -> static/index.html exists and __ssg/index.html is cache-busted
+		const ssgAndSsrDir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-ssg-cachebust-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(ssgAndSsrDir, 'node_modules'))
+			await mkdir(path.join(ssgAndSsrDir, 'web', 'public'), { recursive: true })
+			await mkdir(path.join(ssgAndSsrDir, 'web', 'pages'), { recursive: true })
+			await writeFile(
+				path.join(ssgAndSsrDir, 'web', 'public', 'index.html'),
+				`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(ssgAndSsrDir, 'web', 'pages', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'ssg' }
+export default function Home() { return <main>SSG Root</main> }
+`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(ssgAndSsrDir, 'web', 'pages', 'live.tsx'),
+				`export const metadata = { renderStrategy: 'ssr' }
+export default function Live() { return <main>SSR Live</main> }
+`,
+				'utf8'
+			)
+
+			const { outputDir } = await dexBuildVercel({ rootDir: ssgAndSsrDir })
+			expect(existsSync(path.join(outputDir, 'static', 'index.html'))).toBe(true)
+			const funcSsgIndex = path.join(outputDir, 'functions', 'api.func', '__dex', '__ssg', 'index.html')
+			expect(existsSync(funcSsgIndex)).toBe(true)
+			const ssgHtml = await readFile(funcSsgIndex, 'utf8')
+			expect(ssgHtml).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+		} finally {
+			await rm(ssgAndSsrDir, { recursive: true, force: true })
+		}
+	})
+
+	test('mounts dexCsrf and passes trustProxy to dexCsrf and dexLoggerPlugin', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-csrf-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+			await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+			await writeFile(
+				path.join(dir, 'dex.config.ts'),
+				`export default { server: { trustProxy: true, csrf: { secret: 'vercel-test-secret' } } }\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'routes', 'api', 'index.ts'),
+				`import { Elysia } from 'elysia'
+export const api = new Elysia()
+	.get('/ping', () => ({ ok: true }))
+	.post('/submit', () => ({ submitted: true }))
+`,
+				'utf8'
+			)
+
+			const { outputDir } = await dexBuildVercel({ rootDir: dir })
+			const funcMod = await import(
+				pathToFileURL(path.join(outputDir, 'functions', 'api.func', 'index.mjs')).href + `?t=${Date.now()}`
+			)
+
+			// GET via trusted proxy https sets Secure dex_csrf cookie and echoes x-request-id
+			const reqId = '11111111-2222-4333-8444-555555555555'
+			const getRes = await funcMod.default.fetch(
+				new Request('http://localhost/api/ping', {
+					headers: {
+						'x-forwarded-proto': 'https',
+						'x-request-id': reqId,
+					},
+				})
+			)
+			expect(getRes.status).toBe(200)
+			expect(getRes.headers.get('x-request-id')).toBe(reqId)
+			const setCookie = getRes.headers.get('set-cookie') ?? ''
+			expect(setCookie).toContain('dex_csrf=')
+			expect(setCookie).toContain('Secure')
+
+			const tokenMatch = setCookie.match(/dex_csrf=([^;]+)/)
+			expect(tokenMatch).not.toBeNull()
+			const csrfToken = tokenMatch![1]!
+
+			// POST without CSRF token is rejected with 403
+			const blockedRes = await funcMod.default.fetch(
+				new Request('http://localhost/api/submit', { method: 'POST' })
+			)
+			expect(blockedRes.status).toBe(403)
+
+			// POST with valid CSRF cookie + header succeeds
+			const okRes = await funcMod.default.fetch(
+				new Request('http://localhost/api/submit', {
+					method: 'POST',
+					headers: {
+						cookie: `dex_csrf=${csrfToken}`,
+						'x-csrf-token': csrfToken,
+					},
+				})
+			)
+			expect(okRes.status).toBe(200)
+			expect(await okRes.json()).toEqual({ submitted: true })
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	})
+
+	test('omits Edge subdomain rewrites when hasServerRoutes is true so dexSpaFallback handles subdomains without 308 loop', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-subdomains-ssr-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+			await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+			await mkdir(path.join(dir, 'web', 'pages', 'admin'), { recursive: true })
+			await writeFile(
+				path.join(dir, 'dex.config.ts'),
+				`export default {
+	subdomains: { admin: '/admin' },
+	server: { allowedHosts: ['example.com', 'admin.example.com'] },
+}\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'public', 'index.html'),
+				`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'admin', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'ssr' }
+export default function AdminHome() { return <main>Admin SSR Home</main> }
+`,
+				'utf8'
+			)
+
+			const { outputDir, config } = await dexBuildVercel({ rootDir: dir })
+			expect(config.routes.some((r) => r.continue === true && Array.isArray(r.has))).toBe(false)
+
+			const funcMod = await import(
+				pathToFileURL(path.join(outputDir, 'functions', 'api.func', 'index.mjs')).href + `?t=${Date.now()}`
+			)
+			const subRes = await funcMod.default.fetch(
+				new Request('https://admin.example.com/', {
+					headers: { host: 'admin.example.com', accept: 'text/html' },
+				})
+			)
+			expect(subRes.status).toBe(200)
+			expect(await subRes.text()).toContain('Admin SSR Home')
+
+			const canonRes = await funcMod.default.fetch(
+				new Request('https://example.com/admin', {
+					headers: { host: 'example.com', accept: 'text/html' },
+				})
+			)
+			expect(canonRes.status).toBe(308)
+			expect(canonRes.headers.get('location')).toBe('https://admin.example.com/')
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	})
+
+	test('non-SSR /__dex/data passes cookies to loader, rejects traversal/backslashes/null bytes, and returns 500 JSON on loader error', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-data-hardening-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+			await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+			await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+			await writeFile(
+				path.join(dir, 'web', 'public', 'index.html'),
+				`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'index.tsx'),
+				`export async function loader({ cookies }: { cookies: Bun.CookieMap }) {
+	return { session: cookies.get('session') ?? null }
+}
+export default function Home() { return <main>Home</main> }
+`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'boom.tsx'),
+				`export async function loader() { throw new Error('loader exploded') }
+export default function Boom() { return <main>Boom</main> }
+`,
+				'utf8'
+			)
+
+			const { outputDir } = await dexBuildVercel({ rootDir: dir })
+			const funcMod = await import(
+				pathToFileURL(path.join(outputDir, 'functions', 'api.func', 'index.mjs')).href + `?t=${Date.now()}`
+			)
+
+			const cookieRes = await funcMod.default.fetch(
+				new Request('http://localhost/__dex/data?path=%2F', {
+					headers: { cookie: 'session=abc-123' },
+				})
+			)
+			expect(cookieRes.status).toBe(200)
+			expect(await cookieRes.json()).toEqual({ hasLoader: true, data: { session: 'abc-123' } })
+
+			for (const badPath of ['/a/../b', '/%2e%2e/secret', '/a\\b', '/a%5cb', '/a%00b']) {
+				const badRes = await funcMod.default.fetch(
+					new Request(`http://localhost/__dex/data?path=${encodeURIComponent(badPath)}`)
+				)
+				expect(badRes.status).toBe(400)
+			}
+
+			const errRes = await funcMod.default.fetch(
+				new Request('http://localhost/__dex/data?path=%2Fboom')
+			)
+			expect(errRes.status).toBe(500)
+			expect(await errRes.json()).toEqual({ error: 'Internal Server Error' })
+		} finally {
+			await rm(dir, { recursive: true, force: true })
 		}
 	})
 })

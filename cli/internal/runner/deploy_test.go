@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -89,6 +90,9 @@ func assertDeployBunLog(t *testing.T, bunLog, wantProjectDir, wantProvider strin
 	gotArgs := strings.TrimPrefix(lines[2], "ARGS=")
 	if !strings.Contains(gotArgs, "dexPrepareProvider") {
 		t.Fatalf("expected bun args to invoke dexPrepareProvider, got %q", gotArgs)
+	}
+	if !strings.Contains(gotArgs, "silentWarnings: true") {
+		t.Fatalf("expected bun args to pass silentWarnings: true, got %q", gotArgs)
 	}
 	if !strings.Contains(gotArgs, "Array.isArray(res.warnings) && res.warnings.length > 0") {
 		t.Fatalf("expected bun args to check and print res.warnings, got %q", gotArgs)
@@ -331,20 +335,89 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects escaping outDir before invoking bun", func(t *testing.T) {
+	t.Run("normalizes ./dist outDir", func(t *testing.T) {
 		projectDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"../escape"}`), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"./dist"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_ = os.Remove(bunLog)
+		var dryOut bytes.Buffer
+		if err := cmdDeploy(&dryOut, projectDir, "netlify", true, false); err != nil {
+			t.Fatalf("cmdDeploy netlify dry-run failed: %v", err)
+		}
+		assertDeployBunLog(t, bunLog, projectDir, "netlify")
+		if !strings.Contains(dryOut.String(), "netlify deploy --dir=dist") {
+			t.Fatalf("expected dry-run hint to contain 'netlify deploy --dir=dist', got %q", dryOut.String())
+		}
+	})
+
+	t.Run("nested build.outDir in dex.config.json", func(t *testing.T) {
+		projectDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"build":{"outDir":"dist"}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_ = os.Remove(bunLog)
+		var dryOut bytes.Buffer
+		if err := cmdDeploy(&dryOut, projectDir, "netlify", true, false); err != nil {
+			t.Fatalf("cmdDeploy netlify dry-run failed: %v", err)
+		}
+		assertDeployBunLog(t, bunLog, projectDir, "netlify")
+		if !strings.Contains(dryOut.String(), "netlify deploy --dir=dist") {
+			t.Fatalf("expected dry-run hint to contain 'netlify deploy --dir=dist', got %q", dryOut.String())
+		}
+	})
+
+	t.Run("rejects unsafe outDir values before invoking bun", func(t *testing.T) {
+		badOutDirs := []string{
+			`../escape`,
+			`/etc/passwd`,
+			`a\\b`,
+			`.`,
+			`./`,
+			`a\u0000b`,
+			`a/../b`,
+		}
+		for _, outDirJSON := range badOutDirs {
+			projectDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"`+outDirJSON+`"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			_ = os.Remove(bunLog)
+			var dryOut bytes.Buffer
+			err := cmdDeploy(&dryOut, projectDir, "netlify", true, false)
+			if err == nil || !strings.Contains(err.Error(), "unsafe path") {
+				t.Fatalf("outDir=%q: expected unsafe path error, got %v", outDirJSON, err)
+			}
+			if _, statErr := os.Stat(bunLog); !os.IsNotExist(statErr) {
+				t.Fatalf("outDir=%q: expected bun NOT to be invoked when outDir is unsafe, stat err=%v", outDirJSON, statErr)
+			}
+		}
+	})
+
+	t.Run("rejects symlinked outDir before invoking bun", func(t *testing.T) {
+		projectDir := t.TempDir()
+		outsideDir := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(projectDir, "dist")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink creation unavailable on windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"dist"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
 		_ = os.Remove(bunLog)
 		var dryOut bytes.Buffer
 		err := cmdDeploy(&dryOut, projectDir, "netlify", true, false)
-		if err == nil || !strings.Contains(err.Error(), "unsafe path") {
-			t.Fatalf("expected unsafe path error, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
 		}
 		if _, statErr := os.Stat(bunLog); !os.IsNotExist(statErr) {
-			t.Fatalf("expected bun NOT to be invoked when outDir is unsafe, stat err=%v", statErr)
+			t.Fatalf("expected bun NOT to be invoked when outDir is a symlink, stat err=%v", statErr)
 		}
 	})
 }

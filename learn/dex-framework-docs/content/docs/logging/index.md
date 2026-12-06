@@ -53,7 +53,7 @@ When `server.logging` is enabled, the shared `logger` writes to `logs/dex.log` a
 
 ## Request Correlation (`x-request-id`)
 
-When logging is enabled, every incoming HTTP request receives an `x-request-id` header (reusing a valid incoming `x-request-id` header or generating a UUID) and exposes a request-scoped `log` instance on the route handler context:
+When logging is enabled, every incoming HTTP request receives a fresh UUID in the `x-request-id` header by default and exposes a request-scoped `log` instance on the route handler context. Incoming `x-request-id` headers are only reused when `dexLoggerPlugin({ trustProxy: true })` is explicitly configured:
 
 ```ts
 // routes/api/orders.ts

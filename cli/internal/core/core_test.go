@@ -1008,3 +1008,91 @@ func TestGetTemplateTgzPathFromURL_SecurityAndCache(t *testing.T) {
 		t.Fatalf("expected expired TTL to re-download, got state=%q err=%v", cacheState, err)
 	}
 }
+
+func TestLoadDexConfig_NestedBuildOutDirAndCJS(t *testing.T) {
+	t.Run("nested build.outDir in dex.config.json", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "dex.config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"outDir":"legacy","build":{"outDir":"dist"}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: cfgPath})
+		if err != nil {
+			t.Fatalf("LoadDexConfig failed: %v", err)
+		}
+		if cfg.BuildOutDir != "dist" {
+			t.Fatalf("BuildOutDir = %q, want %q", cfg.BuildOutDir, "dist")
+		}
+	})
+
+	t.Run("falls back to top-level outDir when nested build.outDir is empty", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "dex.config.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"outDir":"legacy","build":{"outDir":""}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: cfgPath})
+		if err != nil {
+			t.Fatalf("LoadDexConfig failed: %v", err)
+		}
+		if cfg.BuildOutDir != "legacy" {
+			t.Fatalf("BuildOutDir = %q, want %q", cfg.BuildOutDir, "legacy")
+		}
+	})
+
+	t.Run("nested build.outDir in package.json#dex", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		pkgPath := filepath.Join(tmpDir, "package.json")
+		if err := os.WriteFile(pkgPath, []byte(`{"name":"app","dex":{"build":{"outDir":"dist-pkg"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: pkgPath})
+		if err != nil {
+			t.Fatalf("LoadDexConfig failed: %v", err)
+		}
+		if cfg.BuildOutDir != "dist-pkg" {
+			t.Fatalf("BuildOutDir = %q, want %q", cfg.BuildOutDir, "dist-pkg")
+		}
+	})
+
+	t.Run("discovers dex.config.cjs", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cjsPath := filepath.Join(tmpDir, "dex.config.cjs")
+		if err := os.WriteFile(cjsPath, []byte("module.exports = {\n  mode: 'spa',\n  build: { outDir: 'dist-cjs' },\n}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loc, err := FindProjectRoot(tmpDir)
+		if err != nil || loc == nil || loc.ConfigPath != cjsPath {
+			t.Fatalf("FindProjectRoot = %+v, err=%v; want ConfigPath=%q", loc, err, cjsPath)
+		}
+		cfg, err := LoadDexConfig(loc)
+		if err != nil {
+			t.Fatalf("LoadDexConfig failed: %v", err)
+		}
+		if cfg.Mode != "spa" || cfg.BuildOutDir != "dist-cjs" {
+			t.Fatalf("unexpected cjs config: %+v", cfg)
+		}
+	})
+
+	t.Run("discovers config/dex.config.cjs", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		cjsPath := filepath.Join(tmpDir, "config", "dex.config.cjs")
+		if err := os.MkdirAll(filepath.Dir(cjsPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cjsPath, []byte("module.exports = { mode: 'mpa', outDir: 'dist-cfg-cjs' }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loc, err := FindProjectRoot(tmpDir)
+		if err != nil || loc == nil || loc.ConfigPath != cjsPath {
+			t.Fatalf("FindProjectRoot = %+v, err=%v; want ConfigPath=%q", loc, err, cjsPath)
+		}
+		cfg, err := LoadDexConfig(loc)
+		if err != nil {
+			t.Fatalf("LoadDexConfig failed: %v", err)
+		}
+		if cfg.Mode != "mpa" || cfg.BuildOutDir != "dist-cfg-cjs" {
+			t.Fatalf("unexpected config/dex.config.cjs config: %+v", cfg)
+		}
+	})
+}

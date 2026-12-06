@@ -13,7 +13,7 @@ Different hosting providers support different parts of a Dex application:
 
 | Target | Runtime | APIs, SSR, ISR, PPR & Adapters | Logging behavior |
 | --- | --- | --- | --- |
-| **Docker, Railway, Render** | Compiled `build/server` binary | Full support (all rendering modes, APIs, and adapters) | Writes to `stdout`/`stderr` and rotates `logs/dex.log` |
+| **Docker, Railway, Render** | Compiled `build/server` binary | Full support (all rendering modes, APIs, and adapters) | Writes to `stdout`/`stderr` and rotates `logs/dex.log` when `server.logging` is enabled |
 | **Vercel** | Native Bun `bun1.x` serverless runtime | Full support (APIs, SSR/ISR/PPR, and Bun-native adapters) | Structured JSON to `stdout`/`stderr`; `logs/dex.log` is ephemeral |
 | **Cloudflare Assets & Netlify** | Static file hosting | Static, SPA, and SSG pages only | No Dex server process |
 

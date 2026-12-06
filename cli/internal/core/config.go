@@ -14,10 +14,13 @@ import (
 
 // DexConfig represents the configuration loaded from config/core/*, dex.config.*, or package.json#dex.
 type DexConfig struct {
-	Mode            string            `json:"mode"`
-	Port            int               `json:"port"`
-	RenderStrategy  string            `json:"renderStrategy"`
-	BuildOutDir     string            `json:"outDir"`
+	Mode           string `json:"mode"`
+	Port           int    `json:"port"`
+	RenderStrategy string `json:"renderStrategy"`
+	BuildOutDir    string `json:"outDir"`
+	Build          *struct {
+		OutDir string `json:"outDir"`
+	} `json:"build"`
 	PackageVersions map[string]string `json:"packageVersions"`
 	APISpec         string            `json:"apiSpec"`
 	APIURL          string            `json:"apiUrl"`
@@ -51,10 +54,12 @@ var configCandidates = []string{
 	"dex.config.js",
 	"dex.config.mjs",
 	"dex.config.json",
+	"dex.config.cjs",
 	filepath.Join("config", "dex.config.ts"),
 	filepath.Join("config", "dex.config.js"),
 	filepath.Join("config", "dex.config.mjs"),
 	filepath.Join("config", "dex.config.json"),
+	filepath.Join("config", "dex.config.cjs"),
 }
 
 func hasConfigVariant(dir, base string) bool {
@@ -181,6 +186,15 @@ func isSplitCoreIndexConfig(loc *ProjectLocation) bool {
 	return strings.HasPrefix(base, "index.")
 }
 
+func normalizeBuildOutDir(cfg *DexConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Build != nil && strings.TrimSpace(cfg.Build.OutDir) != "" {
+		cfg.BuildOutDir = cfg.Build.OutDir
+	}
+}
+
 func parseConfigFile(filePath string, isAPIFile bool) (*DexConfig, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
@@ -191,6 +205,7 @@ func parseConfigFile(filePath string, isAPIFile bool) (*DexConfig, error) {
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return nil, err
 		}
+		normalizeBuildOutDir(&cfg)
 		if isAPIFile {
 			var apiRaw struct {
 				Spec   string `json:"spec"`
@@ -238,6 +253,7 @@ func LoadDexConfig(loc *ProjectLocation) (*DexConfig, error) {
 		if wrapper.Dex == nil {
 			return &DexConfig{}, nil
 		}
+		normalizeBuildOutDir(wrapper.Dex)
 		return wrapper.Dex, nil
 	}
 

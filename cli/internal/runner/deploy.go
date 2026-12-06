@@ -99,17 +99,43 @@ func deployCommandHintForOutDir(provider string, prod bool, outDir string) strin
 	return bin + " " + strings.Join(args, " ")
 }
 
+func normalizeDeployOutDir(outDir string) (string, error) {
+	if strings.ContainsRune(outDir, '\x00') ||
+		strings.Contains(outDir, "\\") ||
+		strings.HasPrefix(outDir, "/") ||
+		filepath.IsAbs(outDir) ||
+		filepath.VolumeName(outDir) != "" {
+		return "", fmt.Errorf("unsafe path in build.outDir: %s", outDir)
+	}
+	rawParts := strings.Split(outDir, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p == "" || p == "." {
+			continue
+		}
+		if p == ".." || strings.Contains(p, ":") {
+			return "", fmt.Errorf("unsafe path in build.outDir: %s", outDir)
+		}
+		parts = append(parts, p)
+	}
+	if len(parts) == 0 {
+		return "", fmt.Errorf("unsafe path in build.outDir: %s", outDir)
+	}
+	return strings.Join(parts, "/"), nil
+}
+
 func resolveDeployOutDir(projectRoot string) (string, error) {
 	outDir := "build"
 	absRoot, err := filepath.Abs(projectRoot)
 	if err != nil {
 		return "", err
 	}
+	absRoot = filepath.Clean(absRoot)
 	loc, err := core.FindProjectRoot(absRoot)
 	if err != nil {
 		return "", err
 	}
-	if loc != nil && filepath.Clean(loc.Root) == filepath.Clean(absRoot) {
+	if loc != nil && filepath.Clean(loc.Root) == absRoot {
 		cfg, err := core.LoadDexConfig(loc)
 		if err != nil {
 			return "", fmt.Errorf("failed to load Dex config (%s): %w", loc.ConfigPath, err)
@@ -118,11 +144,18 @@ func resolveDeployOutDir(projectRoot string) (string, error) {
 			outDir = strings.TrimSpace(cfg.BuildOutDir)
 		}
 	}
-	resolvedOutDir, err := core.SafeJoin(projectRoot, outDir)
+	normalizedOutDir, err := normalizeDeployOutDir(outDir)
 	if err != nil {
 		return "", err
 	}
-	relOutDir, err := filepath.Rel(filepath.Clean(projectRoot), resolvedOutDir)
+	resolvedOutDir, err := core.SafeJoin(absRoot, normalizedOutDir)
+	if err != nil {
+		return "", err
+	}
+	if err := core.AssertNoSymlinkPath(absRoot, resolvedOutDir); err != nil {
+		return "", err
+	}
+	relOutDir, err := filepath.Rel(absRoot, resolvedOutDir)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +177,7 @@ func cmdDeploy(out io.Writer, projectRoot, provider string, dryRun, prod bool) e
 		return err
 	}
 
-	script := "import { dexPrepareProvider } from '@dex/dev'; const provider = process.env.DEX_DEPLOY_PROVIDER; if (!provider) throw new Error('Missing DEX_DEPLOY_PROVIDER'); const res = (await dexPrepareProvider({ rootDir: process.cwd(), provider: provider as any })) as { filesWritten: string[]; warnings?: string[] }; if (res.filesWritten.length > 0) { console.log('Generated deployment files:'); for (const f of res.filesWritten) console.log('  - ' + f); } if (Array.isArray(res.warnings) && res.warnings.length > 0) { console.warn('Warnings:'); for (const w of res.warnings) console.warn('  - ' + w); }"
+	script := "import { dexPrepareProvider } from '@dex/dev'; const provider = process.env.DEX_DEPLOY_PROVIDER; if (!provider) throw new Error('Missing DEX_DEPLOY_PROVIDER'); const res = (await dexPrepareProvider({ rootDir: process.cwd(), provider: provider as any, silentWarnings: true })) as { filesWritten: string[]; warnings?: string[] }; if (res.filesWritten.length > 0) { console.log('Generated deployment files:'); for (const f of res.filesWritten) console.log('  - ' + f); } if (Array.isArray(res.warnings) && res.warnings.length > 0) { console.warn('Warnings:'); for (const w of res.warnings) console.warn('  - ' + w); }"
 
 	extraEnv := map[string]string{
 		"DEX_DEPLOY_PROVIDER": provider,

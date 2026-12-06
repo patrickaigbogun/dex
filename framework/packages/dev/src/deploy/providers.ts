@@ -10,13 +10,54 @@ import {
 	resolveSafeSubdir,
 } from '../internal'
 import { scanFrontendBunUsage, scanUnsupportedStaticRoutes } from './checks'
-import { dexBuildVercel } from './vercel'
+import { dexBuildVercel, type VercelBuildOutputConfig } from './vercel'
 
 export type DeployProvider = 'vercel' | 'netlify' | 'cloudflare' | 'railway' | 'render' | 'docker'
+
+export type PrepareProviderOptions = {
+	rootDir: string
+	provider: DeployProvider
+	silentWarnings?: boolean
+	outDir?: string
+	defineArgs?: string[]
+}
 
 export type PrepareProviderResult = {
 	filesWritten: string[]
 	warnings: string[]
+	outputDir?: string
+	config?: VercelBuildOutputConfig
+}
+
+const VERCEL_EPHEMERAL_LOG_WARNING =
+	`Vercel's serverless filesystem is ephemeral, so local logs/dex.log files are not persisted across invocations. ` +
+	`Dex automatically outputs structured JSON logs to stdout/stderr for Vercel Runtime Logs & Observability; ` +
+	`for persistent log files, store logs in Vercel Blob or configure an external log drain.`
+
+/**
+ * Collect frontend Bun usage warnings for client files under `web/` and configured pages/layouts dirs.
+ */
+export async function collectFrontendBunWarnings(
+	rootDir: string,
+	projectCfg?: Record<string, any>
+): Promise<string[]> {
+	const resolvedRoot = path.resolve(rootDir)
+	const cfg = projectCfg ?? (await loadDevProjectConfig(resolvedRoot))
+	const frontendBunMatches = await scanFrontendBunUsage(resolvedRoot, cfg)
+	return frontendBunMatches.map(
+		(match) =>
+			`Client file "${match.file}" ${match.reason}, which cannot run in browser bundles. Move Bun-specific APIs into a page loader() or routes/api/.`
+	)
+}
+
+/**
+ * Collect Vercel deployment warnings (ephemeral logs warning + frontend Bun usage warnings).
+ */
+export async function collectVercelWarnings(
+	rootDir: string,
+	projectCfg?: Record<string, any>
+): Promise<string[]> {
+	return [VERCEL_EPHEMERAL_LOG_WARNING, ...(await collectFrontendBunWarnings(rootDir, projectCfg))]
 }
 
 const ENV_EXAMPLE_CONTENT = `# Dex environment configuration
@@ -240,13 +281,12 @@ async function assertStaticProviderCompatibility(
 /**
  * Prepare deployment artifacts and configuration files for a target provider.
  */
-export async function dexPrepareProvider(opts: {
-	rootDir: string
-	provider: DeployProvider
-}): Promise<PrepareProviderResult> {
+export async function dexPrepareProvider(opts: PrepareProviderOptions): Promise<PrepareProviderResult> {
 	const rootDir = path.resolve(opts.rootDir)
 	const filesWritten: string[] = []
 	const warnings: string[] = []
+	let vercelOutputDir: string | undefined
+	let vercelConfig: VercelBuildOutputConfig | undefined
 
 	const deployCfg = await loadDeployConfig(rootDir)
 	const providerEntry = deployCfg?.[opts.provider]
@@ -264,20 +304,23 @@ export async function dexPrepareProvider(opts: {
 	switch (opts.provider) {
 		case 'vercel': {
 			const outDir =
-				typeof providerOpts.outDir === 'string' && providerOpts.outDir.trim()
-					? providerOpts.outDir.trim()
-					: undefined
-			const defineArgs = Array.isArray(providerOpts.defineArgs)
-				? (providerOpts.defineArgs as string[])
-				: undefined
-			const { outputDir } = await dexBuildVercel({ rootDir, outDir, defineArgs })
-			const vercelFiles = await collectFilesRelative(rootDir, outputDir)
+				opts.outDir !== undefined
+					? opts.outDir
+					: typeof providerOpts.outDir === 'string' && providerOpts.outDir.trim()
+						? providerOpts.outDir.trim()
+						: undefined
+			const defineArgs =
+				opts.defineArgs !== undefined
+					? opts.defineArgs
+					: Array.isArray(providerOpts.defineArgs)
+						? (providerOpts.defineArgs as string[])
+						: undefined
+			const built = await dexBuildVercel({ rootDir, outDir, defineArgs })
+			vercelOutputDir = built.outputDir
+			vercelConfig = built.config
+			const vercelFiles = await collectFilesRelative(rootDir, built.outputDir)
 			filesWritten.push(...vercelFiles)
-			warnings.push(
-				`Vercel's serverless filesystem is ephemeral, so local logs/dex.log files are not persisted across invocations. ` +
-					`Dex automatically outputs structured JSON logs to stdout/stderr for Vercel Runtime Logs & Observability; ` +
-					`for persistent log files, store logs in Vercel Blob or configure an external log drain.`
-			)
+			warnings.push(VERCEL_EPHEMERAL_LOG_WARNING)
 			break
 		}
 		case 'netlify': {
@@ -394,16 +437,18 @@ compatibility_flags = ["nodejs_compat"]
 
 	await writeIfMissing(rootDir, '.env.example', ENV_EXAMPLE_CONTENT, filesWritten)
 
-	const frontendBunMatches = await scanFrontendBunUsage(rootDir, projectCfg)
-	for (const match of frontendBunMatches) {
-		warnings.push(
-			`Client file "${match.file}" ${match.reason}, which cannot run in browser bundles. Move Bun-specific APIs into a page loader() or routes/api/.`
-		)
+	warnings.push(...(await collectFrontendBunWarnings(rootDir, projectCfg)))
+
+	if (!opts.silentWarnings) {
+		for (const warning of warnings) {
+			console.warn(`[dex deploy] Warning: ${warning}`)
+		}
 	}
 
-	for (const warning of warnings) {
-		console.warn(`[dex deploy] Warning: ${warning}`)
+	return {
+		filesWritten,
+		warnings,
+		...(vercelOutputDir !== undefined ? { outputDir: vercelOutputDir } : {}),
+		...(vercelConfig !== undefined ? { config: vercelConfig } : {}),
 	}
-
-	return { filesWritten, warnings }
 }

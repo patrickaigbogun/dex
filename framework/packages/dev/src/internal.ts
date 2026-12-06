@@ -88,6 +88,15 @@ export function resolveSafeBuildDir(
 	return { outDirRel, buildDir }
 }
 
+export function resolveConfigEntryRel(rootDir: string): string | null {
+	for (const rel of CONFIG_CANDIDATES) {
+		if (existsSync(path.join(rootDir, rel))) {
+			return rel
+		}
+	}
+	return null
+}
+
 export function resolveApiEntryRel(rootDir: string): string | null {
 	for (const rel of API_ENTRY_CANDIDATES) {
 		if (existsSync(path.join(rootDir, rel))) {

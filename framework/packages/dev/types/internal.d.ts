@@ -13,6 +13,7 @@ export declare function resolveSafeBuildDir(rootDir: string, cfg: Record<string,
     outDirRel: string;
     buildDir: string;
 };
+export declare function resolveConfigEntryRel(rootDir: string): string | null;
 export declare function resolveApiEntryRel(rootDir: string): string | null;
 export declare function computeShortHash(filePath: string): Promise<string | null>;
 export declare function applyCacheBustingToHtml(html: string, clientHash: string | null, cssHash: string | null): string;

@@ -2,6 +2,18 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.13] - 2026-12-06
+
+### Fixed
+- Prevented static index pages from intercepting server-rendered root routes and subdomain routes on Vercel deployments.
+- Preserved the clean HTML shell for server-rendered pages in hybrid Vercel builds so prerendered home page metadata and loader data do not leak into other routes.
+- Wired CSRF protection and proxy header trust in Vercel serverless functions using runtime configuration so secrets and environment-gated settings resolve at runtime rather than build time.
+- Hardened Vercel client data endpoints to require an explicit path parameter, reject path traversal attempts, pass request cookies to page loaders, and return safe error responses on loader failures.
+- Applied asset cache-busting to prerendered pages bundled inside Vercel serverless functions.
+- Improved static deployment checks to handle aliased re-exports, directory barrel exports, spread overrides, and browser API detection without following symlinks or raising false positives.
+- Eliminated duplicate CLI deployment warnings, unified Vercel adapter warning reporting, and hardened custom build output directory resolution in the CLI.
+- Aligned deployment and logging documentation with actual CLI behavior and proxy request ID rules.
+
 ## [v0.6.12] - 2026-12-06
 
 ### Added

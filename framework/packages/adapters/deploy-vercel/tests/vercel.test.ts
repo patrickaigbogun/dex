@@ -104,13 +104,52 @@ describe('@dex/deploy-vercel', () => {
 		expect(await readFile(path.join(dir, '.env.example'), 'utf8')).toContain('NODE_ENV=production')
 	})
 
-	it('supports custom outDir option and rejects escaping outDir via createVercelAdapter', async () => {
+	it('supports custom outDir and defineArgs routed via dexPrepareProvider (warnings, .env.example, deployCfg false, real filesWritten)', async () => {
 		const dir = await makeTempDir()
-		const adapter = createVercelAdapter({ outDir: '.custom-vercel/output' })
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'components'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/client.js"></script></body></html>\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'components', 'ClientEnv.tsx'),
+			`export function ClientEnv() { return <span>{process.env.PUBLIC_CUSTOM_TAG ?? Bun.version}</span> }\n`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`import { ClientEnv } from '../components/ClientEnv'\nexport default function Home() { return <ClientEnv /> }\n`,
+			'utf8'
+		)
+
+		const adapter = createVercelAdapter({
+			outDir: '.custom-vercel/output',
+			defineArgs: ['PUBLIC_CUSTOM_TAG="from-adapter-define"'],
+		})
 		const res = await adapter.prepare({ rootDir: dir })
 
 		expect(res.outputDir).toBe(path.join(dir, '.custom-vercel', 'output'))
+		expect(res.config?.version).toBe(3)
+		expect(res.filesWritten).toContain('.custom-vercel/output/config.json')
+		expect(res.filesWritten).toContain('.custom-vercel/output/static/assets/client.js')
+		expect(res.filesWritten).toContain('.env.example')
+		expect(res.warnings?.some((w) => w.includes('logs/dex.log'))).toBe(true)
+		expect(res.warnings?.some((w) => w.includes('web/components/ClientEnv.tsx'))).toBe(true)
 		expect(existsSync(path.join(dir, '.custom-vercel', 'output', 'config.json'))).toBe(true)
+
+		// Respects deploy.vercel === false even when custom outDir is passed
+		await mkdir(path.join(dir, 'config', 'deploy'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'config', 'deploy', 'index.ts'),
+			`export default { vercel: false }\n`,
+			'utf8'
+		)
+		await expect(
+			createVercelAdapter({ outDir: '.custom-vercel/output' }).prepare({ rootDir: dir, force: true })
+		).rejects.toThrow(/disabled/i)
 
 		await expect(
 			createVercelAdapter().prepare({ rootDir: dir, outDir: '../escape' }),
@@ -121,10 +160,16 @@ describe('@dex/deploy-vercel', () => {
 		).rejects.toThrow(/Invalid outDir "\."/i)
 	})
 
-	it('preserves existing non-empty .vercel/output when force is false', async () => {
+	it('preserves existing non-empty .vercel/output when force is false and still computes warnings', async () => {
 		const dir = await makeTempDir()
 		const outputDir = path.join(dir, '.vercel', 'output')
 		await mkdir(outputDir, { recursive: true })
+		await mkdir(path.join(dir, 'web', 'components'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'web', 'components', 'BadClient.tsx'),
+			`export const v = Bun.version\n`,
+			'utf8'
+		)
 
 		const existingConfig = { version: 3 as const, routes: [{ src: '/custom', dest: '/custom' }] }
 		const configPath = path.join(outputDir, 'config.json')
@@ -138,6 +183,8 @@ describe('@dex/deploy-vercel', () => {
 		expect(res.filesWritten).toEqual([])
 		expect(res.outputDir).toBe(outputDir)
 		expect(res.config).toEqual(existingConfig)
+		expect(res.warnings?.some((w) => w.includes('logs/dex.log') && w.includes('Observability'))).toBe(true)
+		expect(res.warnings?.some((w) => w.includes('web/components/BadClient.tsx'))).toBe(true)
 		expect(await readFile(markerPath, 'utf8')).toBe('keep-existing-output')
 		expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual(existingConfig)
 	})

@@ -1,15 +1,17 @@
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { generateFsRoutes, generateLayouts } from '@dex/router/generate'
 import { assertSafeRelativePath } from '@dex/shared'
 import {
+	applyCacheBustingToHtml,
 	computeShortHash,
 	ensureTailwindAvailable,
 	formatBuildLogs,
 	loadDevProjectConfig,
 	resolveApiEntryRel,
+	resolveConfigEntryRel,
 	resolveSafeBuildDir,
 	resolveSafeSubdir,
 	updateBuildHtmlCacheBusting,
@@ -71,7 +73,11 @@ function escapeRegex(val: string): string {
 	return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-async function copyStaticArtifacts(buildDir: string, staticDir: string): Promise<void> {
+async function copyStaticArtifacts(
+	buildDir: string,
+	staticDir: string,
+	opts?: { excludeRootIndexHtml?: boolean; excludeHtmlFiles?: boolean }
+): Promise<void> {
 	await mkdir(staticDir, { recursive: true })
 	const entries = await readdir(buildDir, { withFileTypes: true })
 	for (const entry of entries) {
@@ -79,13 +85,19 @@ async function copyStaticArtifacts(buildDir: string, staticDir: string): Promise
 			entry.name === '__ssg' ||
 			entry.name === '__ppr' ||
 			entry.name === 'server' ||
-			entry.name === 'server.exe'
+			entry.name === 'server.exe' ||
+			(opts?.excludeRootIndexHtml && entry.name === 'index.html') ||
+			(opts?.excludeHtmlFiles && !entry.isDirectory() && entry.name.toLowerCase().endsWith('.html'))
 		) {
 			continue
 		}
 		const src = path.join(buildDir, entry.name)
 		const dest = path.join(staticDir, entry.name)
-		await cp(src, dest, { recursive: true, force: true })
+		if (opts?.excludeHtmlFiles && entry.isDirectory()) {
+			await copyStaticArtifacts(src, dest, { excludeHtmlFiles: true })
+		} else {
+			await cp(src, dest, { recursive: true, force: true })
+		}
 	}
 }
 
@@ -108,19 +120,21 @@ function buildVercelConfig(
 		? `assets/|${apiSeg}(?:/|$)|__dex/|__dev/`
 		: `assets/|__dex/|__dev/`
 
-	for (const [sub, prefix] of Object.entries(subdomains)) {
-		const cleanSub = sub.trim()
-		if (!cleanSub || typeof prefix !== 'string' || !prefix.trim()) continue
-		const normPrefix = prefix.startsWith('/') ? prefix : `/${prefix}`
-		const trimmedPrefix = normPrefix.length > 1 && normPrefix.endsWith('/') ? normPrefix.slice(0, -1) : normPrefix
-		const destPrefix = trimmedPrefix === '/' ? '' : trimmedPrefix
-		const escapedSub = escapeRegex(cleanSub)
-		routes.push({
-			src: `^/(?!${subExclude})(.*)`,
-			dest: `${destPrefix}/$1`,
-			has: [{ type: 'host', value: `^${escapedSub}\\..*` }],
-			continue: true,
-		})
+	if (!hasServerRoutes) {
+		for (const [sub, prefix] of Object.entries(subdomains)) {
+			const cleanSub = sub.trim()
+			if (!cleanSub || typeof prefix !== 'string' || !prefix.trim()) continue
+			const normPrefix = prefix.startsWith('/') ? prefix : `/${prefix}`
+			const trimmedPrefix = normPrefix.length > 1 && normPrefix.endsWith('/') ? normPrefix.slice(0, -1) : normPrefix
+			const destPrefix = trimmedPrefix === '/' ? '' : trimmedPrefix
+			const escapedSub = escapeRegex(cleanSub)
+			routes.push({
+				src: `^/(?!${subExclude})(.*)`,
+				dest: `${destPrefix}/$1`,
+				has: [{ type: 'host', value: `^${escapedSub}\\..*` }],
+				continue: true,
+			})
+		}
 	}
 
 	routes.push(
@@ -199,9 +213,19 @@ export async function dexBuildVercel(
 		})
 	}
 
+	let cleanShellHtml: string | null = null
+	let clientHash: string | null = null
+	let cssHash: string | null = null
+
 	if (paths.isLegacy || hasWebHtml) {
 		// 2. Prepare build directory
 		await dexPrepareBuild({ rootDir })
+
+		// Capture clean shell HTML before dexPrerender overwrites <outDir>/index.html with SSG output
+		const preparedIndexHtml = path.join(buildDir, 'index.html')
+		if (existsSync(preparedIndexHtml)) {
+			cleanShellHtml = await readFile(preparedIndexHtml, 'utf8')
+		}
 
 		// 3. Prerender static pages
 		if (paths.isLegacy || hasPages) {
@@ -227,11 +251,11 @@ export async function dexBuildVercel(
 		// 5. Build client ESM bundle
 		await dexBuildClient({ rootDir, defineArgs, minify: buildMinify })
 
-		// 6. Content-hash busting on <outDir>/index.html and prerendered HTML files (excluding __ssg/ and __ppr/)
-		const clientHash = await computeShortHash(path.join(buildDir, 'assets', 'client.js'))
-		const cssHash = await computeShortHash(path.join(buildDir, 'assets', 'styles.css'))
+		// 6. Content-hash busting on <outDir>/index.html and prerendered HTML files (including __ssg/, excluding __ppr/)
+		clientHash = await computeShortHash(path.join(buildDir, 'assets', 'client.js'))
+		cssHash = await computeShortHash(path.join(buildDir, 'assets', 'styles.css'))
 		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash, {
-			excludePrefixes: ['assets/', '__ssg/', '__ppr/'],
+			excludePrefixes: ['assets/', '__ppr/'],
 		})
 	} else {
 		await rm(buildDir, { recursive: true, force: true })
@@ -245,12 +269,18 @@ export async function dexBuildVercel(
 	await mkdir(staticDir, { recursive: true })
 	await mkdir(funcDir, { recursive: true })
 
-	await copyStaticArtifacts(buildDir, staticDir)
-
 	// Check if SSR/ISR/PPR routes exist so we can mount createDexRenderer + dexSpaFallback on bun1.x
 	const staticScan = await scanUnsupportedStaticRoutes(rootDir, projectCfg)
 	const hasServerRoutes =
 		Boolean(staticScan.defaultStrategy) || staticScan.pages.length > 0
+	const hasSubdomains = Object.entries(subdomains).some(
+		([sub, prefix]) => sub.trim().length > 0 && typeof prefix === 'string' && prefix.trim().length > 0
+	)
+	const excludeHtmlFiles = hasServerRoutes && hasSubdomains
+	const excludeRootIndexHtml =
+		excludeHtmlFiles || (hasServerRoutes && !existsSync(path.join(buildDir, '__ssg', 'index.html')))
+
+	await copyStaticArtifacts(buildDir, staticDir, { excludeRootIndexHtml, excludeHtmlFiles })
 
 	// Check if generated routes declare any loaders so /__dex/data can serve loader data when present
 	let hasAnyLoader = false
@@ -266,11 +296,19 @@ export async function dexBuildVercel(
 	}
 
 	const buildIndexHtml = path.join(buildDir, 'index.html')
-	const mountSsrRenderer = hasServerRoutes && existsSync(routesAbs) && existsSync(buildIndexHtml)
+	const mountSsrRenderer = hasServerRoutes && existsSync(routesAbs) && (cleanShellHtml !== null || existsSync(buildIndexHtml))
 	if (mountSsrRenderer) {
 		const runtimeDir = path.join(funcDir, '__dex')
 		await mkdir(runtimeDir, { recursive: true })
-		await cp(buildIndexHtml, path.join(runtimeDir, 'index.html'), { force: true })
+		if (cleanShellHtml !== null) {
+			await writeFile(
+				path.join(runtimeDir, 'index.html'),
+				applyCacheBustingToHtml(cleanShellHtml, clientHash, cssHash),
+				'utf8'
+			)
+		} else {
+			await cp(buildIndexHtml, path.join(runtimeDir, 'index.html'), { force: true })
+		}
 		const buildPprDir = path.join(buildDir, '__ppr')
 		if (existsSync(buildPprDir)) {
 			await cp(buildPprDir, path.join(runtimeDir, '__ppr'), { recursive: true, force: true })
@@ -301,9 +339,20 @@ export async function dexBuildVercel(
 		? `./${globalLayoutRelRaw.split(path.sep).join('/')}`
 		: null
 
+	const serverTrustProxy = projectCfg?.server?.trustProxy
+	const configEntryRelRaw = resolveConfigEntryRel(rootDir)
+	const configImportRel = configEntryRelRaw
+		? `./${configEntryRelRaw.split(path.sep).join('/')}`
+		: null
+	const hasCsrfSupport = Boolean(configImportRel) || Boolean(projectCfg?.server?.csrf)
+
 	const serverImports = mountSsrRenderer
 		? ['createDexRenderer', 'createLogger', 'dexLoggerPlugin', 'dexSpaFallback', 'setDefaultLogger']
 		: ['createLogger', 'dexLoggerPlugin', 'setDefaultLogger']
+	if (hasCsrfSupport) {
+		serverImports.push('dexCsrf')
+	}
+	serverImports.sort()
 
 	const entryLines: string[] = [
 		`import { Elysia } from 'elysia'`,
@@ -312,6 +361,9 @@ export async function dexBuildVercel(
 	if (mountSsrRenderer) {
 		entryLines.push(`import path from 'node:path'`)
 		entryLines.push(`import { fileURLToPath } from 'node:url'`)
+	}
+	if (configImportRel) {
+		entryLines.push(`import * as dexCfgMod from ${JSON.stringify(configImportRel)}`)
 	}
 	if (apiEntryRel) {
 		entryLines.push(`import * as apiMod from ${JSON.stringify(apiEntryRel)}`)
@@ -345,27 +397,49 @@ export async function dexBuildVercel(
 		``
 	)
 
+	if (hasCsrfSupport) {
+		if (configImportRel) {
+			entryLines.push(
+				`const dexRuntimeCfg: any = (dexCfgMod as any)?.default ?? (dexCfgMod as any)?.dexConfig ?? (dexCfgMod as any)?.config ?? {}`,
+				`const rawRuntimeCsrf = dexRuntimeCfg?.server?.csrf`,
+				`const runtimeTrustProxy = dexRuntimeCfg?.server?.trustProxy`,
+				`const runtimeCsrfOpts = rawRuntimeCsrf ? { ...(runtimeTrustProxy !== undefined ? { trustProxy: runtimeTrustProxy } : {}), ...(typeof rawRuntimeCsrf === 'object' && rawRuntimeCsrf !== null ? rawRuntimeCsrf : {}) } : null`
+			)
+		} else {
+			const fallbackTrust = serverTrustProxy !== undefined ? { trustProxy: serverTrustProxy } : {}
+			entryLines.push(`const runtimeCsrfOpts = ${JSON.stringify(fallbackTrust)}`)
+		}
+	}
+
+	const loggerOptsExpr =
+		serverTrustProxy !== undefined
+			? `{ logger: dexLogger, trustProxy: ${JSON.stringify(serverTrustProxy)} }`
+			: `{ logger: dexLogger }`
+
 	if (apiEntryRel) {
 		entryLines.push(
 			`const candidate: any = (apiMod as any)?.apiRoutes ?? (apiMod as any)?.api ?? (apiMod as any)?.default ?? (typeof apiMod === 'function' ? apiMod : undefined)`
 		)
 		entryLines.push(`const resolved = typeof candidate === 'function' ? candidate() : candidate`)
+		entryLines.push(`let baseApp: any = new Elysia().use(dexLoggerPlugin(${loggerOptsExpr}))`)
+		if (hasCsrfSupport) {
+			entryLines.push(`if (runtimeCsrfOpts) { baseApp = baseApp.use(dexCsrf(runtimeCsrfOpts)) }`)
+		}
 		if (apiPrefix === '/') {
-			entryLines.push(
-				`const baseApp = new Elysia().use(dexLoggerPlugin({ logger: dexLogger }))`,
-				`const app = resolved ? baseApp.use(resolved) : baseApp`
-			)
+			entryLines.push(`const app = resolved ? baseApp.use(resolved) : baseApp`)
 		} else {
 			entryLines.push(
-				`const baseApp = new Elysia().use(dexLoggerPlugin({ logger: dexLogger }))`,
-				`const app = resolved ? baseApp.group(${JSON.stringify(apiPrefix)}, (api) => api.use(resolved)) : baseApp`
+				`const app = resolved ? baseApp.group(${JSON.stringify(apiPrefix)}, (api: any) => api.use(resolved)) : baseApp`
 			)
 		}
 	} else {
 		const healthBase = apiPrefix === '/' ? '/api' : apiPrefix
+		entryLines.push(`let app: any = new Elysia().use(dexLoggerPlugin(${loggerOptsExpr}))`)
+		if (hasCsrfSupport) {
+			entryLines.push(`if (runtimeCsrfOpts) { app = app.use(dexCsrf(runtimeCsrfOpts)) }`)
+		}
 		entryLines.push(
-			`const app = new Elysia()`,
-			`\t.use(dexLoggerPlugin({ logger: dexLogger }))`,
+			`app = app`,
 			`\t.get(${JSON.stringify(`${healthBase}/v1/health`)}, () => ({ ok: true }))`,
 			`\t.get(${JSON.stringify(`${healthBase}/health`)}, () => ({ ok: true }))`
 		)
@@ -414,9 +488,21 @@ export async function dexBuildVercel(
 			``,
 			`app.get('/__dex/data', async ({ request }) => {`,
 			`\tconst reqUrl = new URL(request.url)`,
-			`\tconst rawTarget = reqUrl.searchParams.get('path') ?? reqUrl.pathname`,
-			`\tif (!rawTarget.startsWith('/') || rawTarget.startsWith('//') || rawTarget.startsWith('/\\\\')) {`,
+			`\tconst rawTarget = reqUrl.searchParams.get('path')`,
+			`\tif (!rawTarget || !rawTarget.startsWith('/') || rawTarget.startsWith('//') || rawTarget.includes('\\\\') || rawTarget.includes('\\0')) {`,
 			`\t\treturn Response.json({ error: 'Bad Path' }, { status: 400, headers: { 'cache-control': 'no-store' } })`,
+			`\t}`,
+			`\tconst rawPathname = rawTarget.split(/[?#]/)[0] || '/'`,
+			`\tfor (const seg of rawPathname.split('/').filter(Boolean)) {`,
+			`\t\tlet dec: string`,
+			`\t\ttry {`,
+			`\t\t\tdec = decodeURIComponent(seg)`,
+			`\t\t} catch {`,
+			`\t\t\treturn Response.json({ error: 'Bad Path' }, { status: 400, headers: { 'cache-control': 'no-store' } })`,
+			`\t\t}`,
+			`\t\tif (seg === '.' || seg === '..' || dec === '.' || dec === '..' || dec.includes('\\\\') || dec.includes('\\0') || dec.includes('/')) {`,
+			`\t\t\treturn Response.json({ error: 'Bad Path' }, { status: 400, headers: { 'cache-control': 'no-store' } })`,
+			`\t\t}`,
 			`\t}`,
 			`\tlet targetUrl: URL`,
 			`\ttry {`,
@@ -435,12 +521,18 @@ export async function dexBuildVercel(
 			`\tif (typeof importer !== 'function') {`,
 			`\t\treturn Response.json({ hasLoader: false }, { status: 404, headers: { 'cache-control': 'no-store' } })`,
 			`\t}`,
-			`\tconst pageMod: any = await importer()`,
-			`\tif (typeof pageMod?.loader !== 'function') {`,
-			`\t\treturn Response.json({ hasLoader: false }, { headers: { 'cache-control': 'no-store' } })`,
+			`\ttry {`,
+			`\t\tconst pageMod: any = await importer()`,
+			`\t\tif (typeof pageMod?.loader !== 'function') {`,
+			`\t\t\treturn Response.json({ hasLoader: false }, { headers: { 'cache-control': 'no-store' } })`,
+			`\t\t}`,
+			`\t\tconst cookies = new Bun.CookieMap(request.headers.get('cookie') ?? '')`,
+			`\t\tconst data = await pageMod.loader({ params: match.params, query: targetUrl.searchParams, request, url: targetUrl, cookies })`,
+			`\t\treturn Response.json({ hasLoader: true, data }, { headers: { 'cache-control': 'no-store' } })`,
+			`\t} catch (err) {`,
+			`\t\tdexLogger.error('__dex/data loader failed', { error: err instanceof Error ? err.message : String(err) })`,
+			`\t\treturn Response.json({ error: 'Internal Server Error' }, { status: 500, headers: { 'cache-control': 'no-store' } })`,
 			`\t}`,
-			`\tconst data = await pageMod.loader({ params: match.params, query: targetUrl.searchParams, request, url: targetUrl })`,
-			`\treturn Response.json({ hasLoader: true, data }, { headers: { 'cache-control': 'no-store' } })`,
 			`})`
 		)
 	} else {

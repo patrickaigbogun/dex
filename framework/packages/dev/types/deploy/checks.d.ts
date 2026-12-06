@@ -17,7 +17,8 @@ export type FrontendBunUsage = {
  */
 export declare function scanUnsupportedStaticRoutes(rootDir: string, projectCfg: any): Promise<UnsupportedStaticRoutesResult>;
 /**
- * Scan client code under `web/` (excluding `web/public/` and stripped `loader()` exports)
+ * Scan client code under `web/` (plus configured `pagesDir`/`layoutsDir` outside `web/`,
+ * excluding `web/public/` and stripped `loader()` exports inside `pagesDir`)
  * for `bun:` imports or `Bun.*` runtime API usage that cannot execute in browser bundles.
  */
-export declare function scanFrontendBunUsage(rootDir: string, _projectCfg: any): Promise<FrontendBunUsage[]>;
+export declare function scanFrontendBunUsage(rootDir: string, projectCfg: any): Promise<FrontendBunUsage[]>;
