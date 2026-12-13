@@ -18,16 +18,6 @@ const PROD_ROOT_CONFIG_MARKERS = [
 	'config/core/index.js',
 	'config/core/index.mjs',
 	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
 ] as const
 
 const SERVER_RENDER_STRATEGIES = new Set(['ssr', 'isr', 'ppr'])
@@ -169,7 +159,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 			}
 		}
 		if (apiMod) {
-			app = mountApiRoutes(app, apiMod, config.apiPrefix ?? config.api?.prefix)
+			app = mountApiRoutes(app, apiMod, config.api?.prefix ?? config.api?.apiPrefix)
 		}
 
 		const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'
@@ -188,7 +178,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 
 		if (!apiOnly) {
 			if (!routes) {
-				const routesPath = path.join(resolvedRoot, config.outRoutesTs ?? '.dex/generated/routes.ts')
+				const routesPath = path.join(resolvedRoot, config.router?.outRoutesTs ?? '.dex/generated/routes.ts')
 				if (existsSync(routesPath)) {
 					try {
 						const routesMod: any = await import(pathToFileURL(routesPath).href)
@@ -208,7 +198,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				}
 			}
 			if (!layouts) {
-				const layoutsPath = path.join(resolvedRoot, config.outLayoutsTs ?? '.dex/generated/layouts.ts')
+				const layoutsPath = path.join(resolvedRoot, config.router?.outLayoutsTs ?? '.dex/generated/layouts.ts')
 				if (existsSync(layoutsPath)) {
 					try {
 						const layoutsMod: any = await import(pathToFileURL(layoutsPath).href)
@@ -246,6 +236,9 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 			}
 		}
 
+		const effectiveRenderStrategy = config.build?.renderStrategy ?? config.renderStrategy
+		const effectiveFonts = config.server?.fonts ?? config.fonts
+		const effectiveSubdomains = config.server?.subdomains ?? config.subdomains
 		const hasPerRouteServerStrategy =
 			Array.isArray(routes) &&
 			routes.some((r: any) => {
@@ -253,13 +246,13 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				return typeof strategy === 'string' && SERVER_RENDER_STRATEGIES.has(strategy)
 			})
 		const requiresServerRoutes =
-			(typeof config.renderStrategy === 'string' && SERVER_RENDER_STRATEGIES.has(config.renderStrategy)) ||
+			(typeof effectiveRenderStrategy === 'string' && SERVER_RENDER_STRATEGIES.has(effectiveRenderStrategy)) ||
 			hasPerRouteServerStrategy
 
 		if (!apiOnly && existsSync(indexHtmlPath)) {
 			if (requiresServerRoutes && (!Array.isArray(routes) || routes.length === 0)) {
 				throw new Error(
-					`Production server configured with renderStrategy='${config.renderStrategy}', but no routes were found or loaded. ` +
+					`Production server configured with renderStrategy='${effectiveRenderStrategy}', but no routes were found or loaded. ` +
 						`Refusing to fall back to SPA.\n` +
 						`Fix: Run 'dex build' to generate routes, or pass { routes } to createProdServer/startProdServer.\n` +
 						`Docs: https://framework.dexx.systems/docs/configuration`
@@ -274,8 +267,8 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 					layouts,
 					GlobalLayout,
 					indexHtmlPath,
-					defaultStrategy: config.renderStrategy,
-					fonts: config.fonts,
+					defaultStrategy: effectiveRenderStrategy,
+					fonts: effectiveFonts,
 					pprDir: path.join(buildDir, '__ppr'),
 				})
 				renderRoute = renderer.renderRoute
@@ -286,8 +279,8 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 				dexSpaFallback({
 					indexHtmlPath,
 					ssgDir,
-					subdomains: config.subdomains ?? {},
-					fonts: config.fonts ?? {},
+					subdomains: effectiveSubdomains ?? {},
+					fonts: effectiveFonts ?? {},
 					trustProxy: config.server?.trustProxy,
 					allowedHosts: config.server?.allowedHosts,
 					renderRoute,
@@ -297,14 +290,14 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 		} else if (!apiOnly && requiresServerRoutes) {
 			if (!Array.isArray(routes) || routes.length === 0) {
 				throw new Error(
-					`Production server configured with renderStrategy='${config.renderStrategy}', but no routes or build HTML shell (${indexHtmlPath}) were found. ` +
+					`Production server configured with renderStrategy='${effectiveRenderStrategy}', but no routes or build HTML shell (${indexHtmlPath}) were found. ` +
 						`Refusing to fall back to SPA.\n` +
 						`Fix: Run 'dex build' before starting the production server, or pass { routes } to createProdServer/startProdServer.\n` +
 						`Docs: https://framework.dexx.systems/docs/configuration`
 				)
 			}
 			throw new Error(
-				`Production server configured with renderStrategy='${config.renderStrategy ?? 'per-route'}', but build HTML shell is missing at ${indexHtmlPath}.\n` +
+				`Production server configured with renderStrategy='${effectiveRenderStrategy ?? 'per-route'}', but build HTML shell is missing at ${indexHtmlPath}.\n` +
 					`Fix: Run 'dex build' before starting the production server.\n` +
 					`Docs: https://framework.dexx.systems/docs/configuration`
 			)
@@ -335,10 +328,10 @@ export async function startProdServer(rootDirOrOpts?: string | ProdServerOptions
 	} as ProdServerOptions)
 
 	let port: number
-	const basePort = Number(process.env.PORT ?? config.port ?? config.server?.port ?? 7990)
+	const basePort = Number(process.env.PORT ?? config.server?.port ?? config.port ?? 7990)
 	try {
 		if (!Number.isFinite(basePort) || basePort <= 0) {
-			throw new Error(`Invalid PORT: ${process.env.PORT ?? config.port}`)
+			throw new Error(`Invalid PORT: ${process.env.PORT ?? config.server?.port ?? config.port}`)
 		}
 
 		app.listen({ port: basePort, reusePort: false })

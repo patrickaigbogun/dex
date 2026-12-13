@@ -175,8 +175,12 @@ func TestCachePathForTemplate(t *testing.T) {
 func TestLoadDexConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 
-	// 1. TypeScript config
-	tsPath := filepath.Join(tmpDir, "dex.config.ts")
+	// 1. TypeScript config under config/core/index.ts
+	tsCoreDir := filepath.Join(tmpDir, "tsproj", "config", "core")
+	if err := os.MkdirAll(tsCoreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tsPath := filepath.Join(tsCoreDir, "index.ts")
 	tsContent := `export default {
 	// port: 9999,
 	mode: 'spa',
@@ -191,7 +195,11 @@ func TestLoadDexConfig(t *testing.T) {
 	if err := os.WriteFile(tsPath, []byte(tsContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: tsPath})
+	loc, err := FindProjectRoot(filepath.Join(tmpDir, "tsproj"))
+	if err != nil || loc == nil || loc.ConfigPath != tsPath {
+		t.Fatalf("FindProjectRoot ts failed: loc=%+v err=%v", loc, err)
+	}
+	cfg, err := LoadDexConfig(loc)
 	if err != nil {
 		t.Fatalf("LoadDexConfig ts failed: %v", err)
 	}
@@ -201,12 +209,20 @@ func TestLoadDexConfig(t *testing.T) {
 		t.Fatalf("unexpected ts config: %+v", cfg)
 	}
 
-	// 2. JSON config
-	jsonPath := filepath.Join(tmpDir, "dex.config.json")
+	// 2. JSON config under config/core/index.json
+	jsonCoreDir := filepath.Join(tmpDir, "jsonproj", "config", "core")
+	if err := os.MkdirAll(jsonCoreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jsonPath := filepath.Join(jsonCoreDir, "index.json")
 	if err := os.WriteFile(jsonPath, []byte(`{"mode":"mpa","port":4000,"apiPrefix":"/api"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	jcfg, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: jsonPath})
+	jloc, err := FindProjectRoot(filepath.Join(tmpDir, "jsonproj"))
+	if err != nil || jloc == nil || jloc.ConfigPath != jsonPath {
+		t.Fatalf("FindProjectRoot json failed: loc=%+v err=%v", jloc, err)
+	}
+	jcfg, err := LoadDexConfig(jloc)
 	if err != nil {
 		t.Fatalf("LoadDexConfig json failed: %v", err)
 	}
@@ -214,25 +230,47 @@ func TestLoadDexConfig(t *testing.T) {
 		t.Fatalf("unexpected json config: %+v", jcfg)
 	}
 
-	// 3. package.json#dex
-	pkgDir := filepath.Join(tmpDir, "pkgproj")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pkgPath := filepath.Join(pkgDir, "package.json")
-	if err := os.WriteFile(pkgPath, []byte(`{"name":"app","dex":{"mode":"spa","port":3001}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	loc, err := FindProjectRoot(pkgDir)
-	if err != nil || loc == nil || loc.ConfigPath != pkgPath {
-		t.Fatalf("FindProjectRoot failed: loc=%+v err=%v", loc, err)
-	}
-	pcfg, err := LoadDexConfig(loc)
-	if err != nil {
-		t.Fatalf("LoadDexConfig package.json failed: %v", err)
-	}
-	if pcfg.Mode != "spa" || pcfg.Port != 3001 {
-		t.Fatalf("unexpected package.json config: %+v", pcfg)
+	// 3. Legacy dex.config.*, config/dex.config.*, and package.json#dex are NOT discovered
+	for _, legacyCase := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name:  "root dex.config.ts",
+			files: map[string]string{"dex.config.ts": "export default { mode: 'spa', port: 3001 }\n"},
+		},
+		{
+			name:  "root dex.config.json",
+			files: map[string]string{"dex.config.json": `{"mode":"spa","port":3001}`},
+		},
+		{
+			name:  "config/dex.config.ts",
+			files: map[string]string{filepath.Join("config", "dex.config.ts"): "export default { mode: 'spa' }\n"},
+		},
+		{
+			name:  "package.json#dex",
+			files: map[string]string{"package.json": `{"name":"app","dex":{"mode":"spa","port":3001}}`},
+		},
+	} {
+		t.Run("ignores "+legacyCase.name, func(t *testing.T) {
+			legacyDir := t.TempDir()
+			for rel, body := range legacyCase.files {
+				full := filepath.Join(legacyDir, rel)
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := FindProjectRoot(legacyDir)
+			if err != nil {
+				t.Fatalf("FindProjectRoot unexpected error: %v", err)
+			}
+			if got != nil {
+				t.Fatalf("expected FindProjectRoot to ignore %s, but discovered %+v", legacyCase.name, got)
+			}
+		})
 	}
 }
 
@@ -373,7 +411,7 @@ func TestGitHubTokenScoping(t *testing.T) {
 	}
 }
 
-func TestFindProjectRoot_PrefersConfigCoreIndex(t *testing.T) {
+func TestFindProjectRoot_ConfigCoreIndex(t *testing.T) {
 	tmpDir := t.TempDir()
 	coreDir := filepath.Join(tmpDir, "config", "core")
 	if err := os.MkdirAll(coreDir, 0o755); err != nil {
@@ -381,10 +419,6 @@ func TestFindProjectRoot_PrefersConfigCoreIndex(t *testing.T) {
 	}
 	indexPath := filepath.Join(coreDir, "index.ts")
 	if err := os.WriteFile(indexPath, []byte("export default {}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// Also place a legacy dex.config.ts to verify config/core/index.ts wins
-	if err := os.WriteFile(filepath.Join(tmpDir, "dex.config.ts"), []byte("export default {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1009,10 +1043,14 @@ func TestGetTemplateTgzPathFromURL_SecurityAndCache(t *testing.T) {
 	}
 }
 
-func TestLoadDexConfig_NestedBuildOutDirAndCJS(t *testing.T) {
-	t.Run("nested build.outDir in dex.config.json", func(t *testing.T) {
+func TestLoadDexConfig_NestedBuildOutDirAndCoreVariants(t *testing.T) {
+	t.Run("nested build.outDir in config/core/index.json", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		cfgPath := filepath.Join(tmpDir, "dex.config.json")
+		coreDir := filepath.Join(tmpDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(coreDir, "index.json")
 		if err := os.WriteFile(cfgPath, []byte(`{"outDir":"legacy","build":{"outDir":"dist"}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -1027,7 +1065,11 @@ func TestLoadDexConfig_NestedBuildOutDirAndCJS(t *testing.T) {
 
 	t.Run("falls back to top-level outDir when nested build.outDir is empty", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		cfgPath := filepath.Join(tmpDir, "dex.config.json")
+		coreDir := filepath.Join(tmpDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(coreDir, "index.json")
 		if err := os.WriteFile(cfgPath, []byte(`{"outDir":"legacy","build":{"outDir":""}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -1040,59 +1082,29 @@ func TestLoadDexConfig_NestedBuildOutDirAndCJS(t *testing.T) {
 		}
 	})
 
-	t.Run("nested build.outDir in package.json#dex", func(t *testing.T) {
+	t.Run("discovers config/core/index.mjs and merges split build.json", func(t *testing.T) {
 		tmpDir := t.TempDir()
-		pkgPath := filepath.Join(tmpDir, "package.json")
-		if err := os.WriteFile(pkgPath, []byte(`{"name":"app","dex":{"build":{"outDir":"dist-pkg"}}}`), 0o644); err != nil {
+		coreDir := filepath.Join(tmpDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		cfg, err := LoadDexConfig(&ProjectLocation{Root: tmpDir, ConfigPath: pkgPath})
-		if err != nil {
-			t.Fatalf("LoadDexConfig failed: %v", err)
+		mjsPath := filepath.Join(coreDir, "index.mjs")
+		if err := os.WriteFile(mjsPath, []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		if cfg.BuildOutDir != "dist-pkg" {
-			t.Fatalf("BuildOutDir = %q, want %q", cfg.BuildOutDir, "dist-pkg")
-		}
-	})
-
-	t.Run("discovers dex.config.cjs", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cjsPath := filepath.Join(tmpDir, "dex.config.cjs")
-		if err := os.WriteFile(cjsPath, []byte("module.exports = {\n  mode: 'spa',\n  build: { outDir: 'dist-cjs' },\n}\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(coreDir, "build.json"), []byte(`{"build":{"outDir":"dist-mjs"}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		loc, err := FindProjectRoot(tmpDir)
-		if err != nil || loc == nil || loc.ConfigPath != cjsPath {
-			t.Fatalf("FindProjectRoot = %+v, err=%v; want ConfigPath=%q", loc, err, cjsPath)
+		if err != nil || loc == nil || loc.ConfigPath != mjsPath {
+			t.Fatalf("FindProjectRoot = %+v, err=%v; want ConfigPath=%q", loc, err, mjsPath)
 		}
 		cfg, err := LoadDexConfig(loc)
 		if err != nil {
 			t.Fatalf("LoadDexConfig failed: %v", err)
 		}
-		if cfg.Mode != "spa" || cfg.BuildOutDir != "dist-cjs" {
-			t.Fatalf("unexpected cjs config: %+v", cfg)
-		}
-	})
-
-	t.Run("discovers config/dex.config.cjs", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		cjsPath := filepath.Join(tmpDir, "config", "dex.config.cjs")
-		if err := os.MkdirAll(filepath.Dir(cjsPath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cjsPath, []byte("module.exports = { mode: 'mpa', outDir: 'dist-cfg-cjs' }\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		loc, err := FindProjectRoot(tmpDir)
-		if err != nil || loc == nil || loc.ConfigPath != cjsPath {
-			t.Fatalf("FindProjectRoot = %+v, err=%v; want ConfigPath=%q", loc, err, cjsPath)
-		}
-		cfg, err := LoadDexConfig(loc)
-		if err != nil {
-			t.Fatalf("LoadDexConfig failed: %v", err)
-		}
-		if cfg.Mode != "mpa" || cfg.BuildOutDir != "dist-cfg-cjs" {
-			t.Fatalf("unexpected config/dex.config.cjs config: %+v", cfg)
+		if cfg.Mode != "spa" || cfg.BuildOutDir != "dist-mjs" {
+			t.Fatalf("unexpected config: %+v", cfg)
 		}
 	})
 }

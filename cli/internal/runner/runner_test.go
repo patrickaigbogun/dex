@@ -8,14 +8,63 @@ import (
 	"testing"
 )
 
+func envLookup(env []string, key string) (string, bool) {
+	prefix := key + "="
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			return strings.TrimPrefix(entry, prefix), true
+		}
+	}
+	return "", false
+}
+
 func TestResolveBunCmd(t *testing.T) {
-	t.Run("finds bun in PATH or home", func(t *testing.T) {
+	t.Run("prefers $DEX_HOME/runtime/bun/bin/bun over PATH and $HOME/.bun/bin", func(t *testing.T) {
+		dexHome := t.TempDir()
+		dexBunDir := filepath.Join(dexHome, "runtime", "bun", "bin")
+		if err := os.MkdirAll(dexBunDir, 0o755); err != nil {
+			t.Fatalf("failed to mkdir dex bun dir: %v", err)
+		}
+		dexBun := filepath.Join(dexBunDir, platformExeName("bun"))
+		if err := os.WriteFile(dexBun, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("failed to create isolated bun: %v", err)
+		}
+
+		tmpPathBin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(tmpPathBin, platformExeName("bun")), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("failed to create PATH bun: %v", err)
+		}
+
+		tmpHome := t.TempDir()
+		homeBunDir := filepath.Join(tmpHome, ".bun", "bin")
+		if err := os.MkdirAll(homeBunDir, 0o755); err != nil {
+			t.Fatalf("failed to mkdir .bun/bin: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(homeBunDir, platformExeName("bun")), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("failed to create home bun: %v", err)
+		}
+
+		t.Setenv("DEX_HOME", dexHome)
+		t.Setenv("HOME", tmpHome)
+		t.Setenv("PATH", tmpPathBin)
+		cmd, env := ResolveBunCmd()
+		if cmd != dexBun {
+			t.Fatalf("expected isolated bun %q, got %q", dexBun, cmd)
+		}
+		pathVal, ok := envLookup(env, "PATH")
+		if !ok || !strings.HasPrefix(pathVal, dexBunDir) {
+			t.Fatalf("expected returned env PATH to prepend %q, got %q", dexBunDir, pathVal)
+		}
+	})
+
+	t.Run("finds bun in PATH when isolated runtime absent", func(t *testing.T) {
 		tmpBin := t.TempDir()
-		fakeBun := filepath.Join(tmpBin, "bun")
+		fakeBun := filepath.Join(tmpBin, platformExeName("bun"))
 		if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatalf("failed to create fake bun: %v", err)
 		}
 
+		t.Setenv("DEX_HOME", t.TempDir())
 		t.Setenv("PATH", tmpBin)
 		cmd, env := ResolveBunCmd()
 		if cmd != fakeBun {
@@ -32,11 +81,12 @@ func TestResolveBunCmd(t *testing.T) {
 		if err := os.MkdirAll(bunDir, 0o755); err != nil {
 			t.Fatalf("failed to mkdir .bun/bin: %v", err)
 		}
-		fakeBun := filepath.Join(bunDir, "bun")
+		fakeBun := filepath.Join(bunDir, platformExeName("bun"))
 		if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatalf("failed to create fake bun: %v", err)
 		}
 
+		t.Setenv("DEX_HOME", t.TempDir())
 		t.Setenv("HOME", tmpHome)
 		t.Setenv("PATH", "/nonexistent-dir")
 		cmd, env := ResolveBunCmd()
@@ -44,17 +94,67 @@ func TestResolveBunCmd(t *testing.T) {
 			t.Fatalf("expected %q, got %q", fakeBun, cmd)
 		}
 
-		foundPath := false
-		for _, e := range env {
-			if strings.HasPrefix(e, "PATH=") && strings.Contains(e, bunDir) {
-				foundPath = true
-				break
-			}
-		}
-		if !foundPath {
-			t.Fatalf("expected returned env PATH to include %q", bunDir)
+		pathVal, ok := envLookup(env, "PATH")
+		if !ok || !strings.Contains(pathVal, bunDir) {
+			t.Fatalf("expected returned env PATH to include %q, got %q", bunDir, pathVal)
 		}
 	})
+
+	t.Run("injects DO_NOT_TRACK=1 by default and respects explicit DO_NOT_TRACK=0", func(t *testing.T) {
+		t.Setenv("DEX_HOME", t.TempDir())
+		t.Setenv("PATH", "/nonexistent-dir")
+		t.Setenv("DO_NOT_TRACK", "")
+
+		_, env := ResolveBunCmd()
+		val, ok := envLookup(env, "DO_NOT_TRACK")
+		if !ok || val != "1" {
+			t.Fatalf("expected default DO_NOT_TRACK=1, got ok=%v val=%q", ok, val)
+		}
+
+		t.Setenv("DO_NOT_TRACK", "0")
+		_, envExplicit := ResolveBunCmd()
+		valExplicit, okExplicit := envLookup(envExplicit, "DO_NOT_TRACK")
+		if !okExplicit || valExplicit != "0" {
+			t.Fatalf("expected explicit DO_NOT_TRACK=0 to be preserved, got ok=%v val=%q", okExplicit, valExplicit)
+		}
+	})
+}
+
+func TestRunCommand_DoNotTrack(t *testing.T) {
+	tmpBin := t.TempDir()
+	envLog := filepath.Join(tmpBin, "dnt.log")
+	fakeBun := filepath.Join(tmpBin, "bun")
+	script := "#!/bin/sh\nprintf 'DO_NOT_TRACK=%s\\n' \"$DO_NOT_TRACK\" > \"" + envLog + "\"\n"
+	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DEX_HOME", t.TempDir())
+	t.Setenv("PATH", tmpBin)
+	t.Setenv("DO_NOT_TRACK", "")
+
+	if err := RunCommand("bun", []string{"--version"}, t.TempDir(), nil); err != nil {
+		t.Fatalf("RunCommand failed: %v", err)
+	}
+	out, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "DO_NOT_TRACK=1" {
+		t.Fatalf("expected child process DO_NOT_TRACK=1, got %q", string(out))
+	}
+
+	t.Setenv("DO_NOT_TRACK", "0")
+	if err := RunCommand("bun", []string{"--version"}, t.TempDir(), nil); err != nil {
+		t.Fatalf("RunCommand with DO_NOT_TRACK=0 failed: %v", err)
+	}
+	out, err = os.ReadFile(envLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "DO_NOT_TRACK=0" {
+		t.Fatalf("expected child process DO_NOT_TRACK=0, got %q", string(out))
+	}
 }
 
 func TestCmdBuildAndStart_DexCore(t *testing.T) {
@@ -65,6 +165,7 @@ func TestCmdBuildAndStart_DexCore(t *testing.T) {
 	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 
 	projectDir := t.TempDir()
@@ -117,6 +218,7 @@ func TestCmdStartWithOptions_NoWatchAndCustomOutDir(t *testing.T) {
 	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 	t.Setenv("PORT", "")
 
@@ -190,6 +292,7 @@ func TestCmdBuildAndStart_FallbackAndPortEnv(t *testing.T) {
 	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 	t.Setenv("PORT", "9090")
 
@@ -228,5 +331,49 @@ func TestCmdBuildAndStart_FallbackAndPortEnv(t *testing.T) {
 		!strings.Contains(string(out), "PORT=9090") ||
 		!strings.Contains(string(out), "NODE_ENV=production") {
 		t.Fatalf("expected fallback `bun run start` with preserved PORT=9090 and NODE_ENV=production, got %q", string(out))
+	}
+}
+
+func TestCmdBuildAndStart_IgnoresLegacyBootstrap(t *testing.T) {
+	tmpBin := t.TempDir()
+	logFile := filepath.Join(tmpBin, "bun.log")
+	fakeBun := filepath.Join(tmpBin, "bun")
+	if err := os.WriteFile(fakeBun, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > \""+logFile+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEX_HOME", t.TempDir())
+	t.Setenv("PATH", tmpBin)
+
+	projectDir := t.TempDir()
+	bootstrapDir := filepath.Join(projectDir, "core", "bootstrap")
+	if err := os.MkdirAll(bootstrapDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"build.ts", "dev.ts", "scripts.ts"} {
+		if err := os.WriteFile(filepath.Join(bootstrapDir, f), []byte("// legacy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := CmdBuild(projectDir); err != nil {
+		t.Fatalf("CmdBuild failed: %v", err)
+	}
+	out, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "run build" {
+		t.Fatalf("expected legacy core/bootstrap to be ignored and fall back to `run build`, got %q", string(out))
+	}
+
+	if err := CmdStartWithOptions(projectDir, StartOptions{Prod: false}); err != nil {
+		t.Fatalf("CmdStartWithOptions failed: %v", err)
+	}
+	out, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(out)) != "run dev" {
+		t.Fatalf("expected legacy core/bootstrap to be ignored and fall back to `run dev`, got %q", string(out))
 	}
 }

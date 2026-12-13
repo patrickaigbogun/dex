@@ -240,7 +240,7 @@ bunx dex-router watch [options]
 When the same setting appears in multiple places, Dex resolves it in this order:
 
 1. CLI flags passed on the command line
-2. Project configuration values (`config/core/` or `dex.config.*`)
+2. Project configuration values (`config/core/`)
 3. Built-in defaults
 
 ## See Also

@@ -4,11 +4,12 @@ FROM oven/bun:1-slim AS builder
 WORKDIR /app
 
 ARG DEX_VERSION=v0.6.5
+ENV DO_NOT_TRACK=1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/${DEX_VERSION}/install.sh | DEX_VERSION=${DEX_VERSION} DEX_INSTALL_DIR=/usr/local/bin bash
+    && curl -fsSL https://framework.dexx.systems/install.sh | DEX_VERSION=${DEX_VERSION} DEX_INSTALL_DIR=/usr/local/bin bash
 
 COPY package.json bun.lock* ./
 COPY packages/ ./packages/
@@ -33,6 +34,7 @@ COPY --from=builder --chown=dex:dex /app/package.json /app/package.json
 
 ENV NODE_ENV=production
 ENV PORT=7990
+ENV DO_NOT_TRACK=1
 
 USER dex
 EXPOSE 7990

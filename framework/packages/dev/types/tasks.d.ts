@@ -11,7 +11,6 @@ export type DexTaskOptions = {
     sourcemap?: boolean | 'inline' | 'external' | 'linked' | 'none';
 };
 export type ResolvedProjectPaths = {
-    isLegacy: boolean;
     pagesDir: string;
     layoutsDir: string;
     clientEntry: string;
@@ -22,8 +21,7 @@ export type ResolvedProjectPaths = {
     serverProdEntry: string;
 };
 /**
- * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility
- * while honoring `config.router.*` overrides.
+ * Resolve project entrypoints and generated artifact paths, honoring `config.router.*` overrides.
  */
 export declare function resolveProjectPaths(rootDir: string, cfg?: Record<string, any>): ResolvedProjectPaths;
 export declare function resolveGlobalLayoutPath(rootDir: string, layoutsDirRel: string): string | null;

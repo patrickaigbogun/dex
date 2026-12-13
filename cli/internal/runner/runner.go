@@ -22,9 +22,67 @@ func platformExeName(name string) string {
 	return name
 }
 
-// ResolveBunCmd finds the bun executable via PATH or $HOME/.bun/bin/bun and returns an environment slice.
+func resolveDexHome() string {
+	if dexHome := strings.TrimSpace(os.Getenv("DEX_HOME")); dexHome != "" {
+		if abs, err := filepath.Abs(dexHome); err == nil {
+			return abs
+		}
+		return dexHome
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".dex")
+	}
+	return ""
+}
+
+func isEnvKey(entry, target string) (string, bool) {
+	k, v, ok := strings.Cut(entry, "=")
+	if !ok {
+		return "", false
+	}
+	if k == target || (runtime.GOOS == "windows" && strings.EqualFold(k, target)) {
+		return v, true
+	}
+	return "", false
+}
+
+func ensureDoNotTrack(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	set := false
+	for _, entry := range env {
+		if val, ok := isEnvKey(entry, "DO_NOT_TRACK"); ok {
+			if !set {
+				if strings.TrimSpace(val) == "" {
+					out = append(out, "DO_NOT_TRACK=1")
+				} else {
+					out = append(out, entry)
+				}
+				set = true
+			}
+			continue
+		}
+		out = append(out, entry)
+	}
+	if !set {
+		out = append(out, "DO_NOT_TRACK=1")
+	}
+	return out
+}
+
+// ResolveBunCmd finds the bun executable, preferring Dex's isolated runtime
+// ($DEX_HOME/runtime/bun/bin/bun), then PATH, then $HOME/.bun/bin/bun,
+// and returns an environment slice with DO_NOT_TRACK=1 set by default.
 func ResolveBunCmd() (cmd string, env []string) {
-	env = os.Environ()
+	env = ensureDoNotTrack(os.Environ())
+
+	if dexHome := resolveDexHome(); dexHome != "" {
+		dexBunDir := filepath.Join(dexHome, "runtime", "bun", "bin")
+		candidate := filepath.Join(dexBunDir, platformExeName("bun"))
+		if fileExists(candidate) {
+			return candidate, prependPathEnv(env, dexBunDir)
+		}
+	}
+
 	if p, err := exec.LookPath("bun"); err == nil {
 		return p, env
 	}
@@ -32,7 +90,7 @@ func ResolveBunCmd() (cmd string, env []string) {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		bunBinDir := filepath.Join(home, ".bun", "bin")
 		candidate := filepath.Join(bunBinDir, platformExeName("bun"))
-		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+		if fileExists(candidate) {
 			return candidate, prependPathEnv(env, bunBinDir)
 		}
 	}
@@ -45,14 +103,25 @@ func resolveExecutable(name string) (string, []string) {
 		return ResolveBunCmd()
 	}
 	_, env := ResolveBunCmd()
+	if !strings.ContainsAny(name, "/\\") {
+		if dexHome := resolveDexHome(); dexHome != "" {
+			dexBunDir := filepath.Join(dexHome, "runtime", "bun", "bin")
+			candidate := filepath.Join(dexBunDir, platformExeName(name))
+			if fileExists(candidate) {
+				return candidate, prependPathEnv(env, dexBunDir)
+			}
+		}
+	}
 	if p, err := exec.LookPath(name); err == nil {
 		return p, env
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		bunBinDir := filepath.Join(home, ".bun", "bin")
-		candidate := filepath.Join(bunBinDir, platformExeName(name))
-		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
-			return candidate, prependPathEnv(env, bunBinDir)
+	if !strings.ContainsAny(name, "/\\") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			bunBinDir := filepath.Join(home, ".bun", "bin")
+			candidate := filepath.Join(bunBinDir, platformExeName(name))
+			if fileExists(candidate) {
+				return candidate, prependPathEnv(env, bunBinDir)
+			}
 		}
 	}
 	return name, env
@@ -62,12 +131,12 @@ func prependPathEnv(env []string, dir string) []string {
 	out := make([]string, 0, len(env)+1)
 	pathUpdated := false
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "PATH=") {
-			cur := strings.TrimPrefix(entry, "PATH=")
+		if cur, ok := isEnvKey(entry, "PATH"); ok {
+			k, _, _ := strings.Cut(entry, "=")
 			if cur == "" {
-				out = append(out, "PATH="+dir)
+				out = append(out, k+"="+dir)
 			} else if !containsPathDir(cur, dir) {
-				out = append(out, "PATH="+dir+string(os.PathListSeparator)+cur)
+				out = append(out, k+"="+dir+string(os.PathListSeparator)+cur)
 			} else {
 				out = append(out, entry)
 			}
@@ -84,7 +153,11 @@ func prependPathEnv(env []string, dir string) []string {
 
 func containsPathDir(pathEnv, dir string) bool {
 	for _, p := range filepath.SplitList(pathEnv) {
-		if p == dir {
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(p, dir) {
+				return true
+			}
+		} else if p == dir {
 			return true
 		}
 	}
@@ -191,21 +264,11 @@ func RunCommand(cmd string, args []string, cwd string, extraEnv map[string]strin
 	return waitErr
 }
 
-// CmdBuild runs the project build via core/bootstrap/build.ts, @dex/core/build, core/bootstrap/scripts.ts, or `bun run build`.
+// CmdBuild runs the project build via @dex/core/build or `bun run build`.
 func CmdBuild(projectRoot string) error {
-	buildTS := filepath.Join(projectRoot, "core", "bootstrap", "build.ts")
-	if fileExists(buildTS) {
-		return RunCommand("bun", []string{"core/bootstrap/build.ts"}, projectRoot, nil)
-	}
-
 	coreBuildTS := filepath.Join(projectRoot, "packages", "core", "src", "build.ts")
 	if fileExists(coreBuildTS) {
 		return RunCommand("bun", []string{"-e", "import { runBuild } from '@dex/core/build'; await runBuild()"}, projectRoot, nil)
-	}
-
-	scriptsTS := filepath.Join(projectRoot, "core", "bootstrap", "scripts.ts")
-	if fileExists(scriptsTS) {
-		return RunCommand("bun", []string{"-e", "import * as m from './core/bootstrap/scripts.ts'; if (typeof m.runBuild === 'function') await m.runBuild();"}, projectRoot, nil)
 	}
 
 	return RunCommand("bun", []string{"run", "build"}, projectRoot, nil)
@@ -255,19 +318,9 @@ func CmdStartWithOptions(projectRoot string, opts StartOptions) error {
 		return RunCommand("bun", []string{"run", "start"}, projectRoot, extraEnv)
 	}
 
-	devTS := filepath.Join(projectRoot, "core", "bootstrap", "dev.ts")
-	if fileExists(devTS) {
-		return RunCommand("bun", []string{"core/bootstrap/dev.ts"}, projectRoot, extraEnv)
-	}
-
 	coreDevTS := filepath.Join(projectRoot, "packages", "core", "src", "dev.ts")
 	if fileExists(coreDevTS) {
 		return RunCommand("bun", []string{"-e", "import { runDev } from '@dex/core/dev'; await runDev()"}, projectRoot, extraEnv)
-	}
-
-	scriptsTS := filepath.Join(projectRoot, "core", "bootstrap", "scripts.ts")
-	if fileExists(scriptsTS) {
-		return RunCommand("bun", []string{"-e", "import * as m from './core/bootstrap/scripts.ts'; if (typeof m.runDev === 'function') await m.runDev();"}, projectRoot, extraEnv)
 	}
 
 	return RunCommand("bun", []string{"run", "dev"}, projectRoot, extraEnv)

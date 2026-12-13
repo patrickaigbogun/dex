@@ -447,8 +447,9 @@ export default function Live() { return <main>SSR Live</main> }
 		try {
 			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
 			await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+			await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
 			await writeFile(
-				path.join(dir, 'dex.config.ts'),
+				path.join(dir, 'config', 'core', 'index.ts'),
 				`export default { server: { trustProxy: true, csrf: { secret: 'vercel-test-secret' } } }\n`,
 				'utf8'
 			)
@@ -516,11 +517,14 @@ export const api = new Elysia()
 			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
 			await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
 			await mkdir(path.join(dir, 'web', 'pages', 'admin'), { recursive: true })
+			await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
 			await writeFile(
-				path.join(dir, 'dex.config.ts'),
+				path.join(dir, 'config', 'core', 'index.ts'),
 				`export default {
-	subdomains: { admin: '/admin' },
-	server: { allowedHosts: ['example.com', 'admin.example.com'] },
+	server: {
+		subdomains: { admin: '/admin' },
+		allowedHosts: ['example.com', 'admin.example.com'],
+	},
 }\n`,
 				'utf8'
 			)

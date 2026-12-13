@@ -2,6 +2,16 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.6.14] - 2026-12-13
+
+### Added
+- Hosted installer scripts at `framework.dexx.systems/install.sh` and `framework.dexx.systems/install.ps1` with Bun version detection, a supported version range, permission prompts, breaking-change warnings, and an optional Dex-isolated Bun runtime that leaves global Bun untouched.
+- Default Bun telemetry opt-out across CLI commands, scaffolded project templates, and generated production Dockerfiles while still respecting an explicit user override.
+
+### Changed
+- Standardized strictly on the modular `config/` directory across the framework, CLI, templates, and documentation by removing legacy single-file configuration, package metadata, and bootstrap fallbacks.
+- Updated the roadmap through the `v0.6` milestones and outlined upcoming `v0.7` goals.
+
 ## [v0.6.13] - 2026-12-06
 
 ### Fixed

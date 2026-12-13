@@ -22,27 +22,27 @@ Dex is a composable, Bun-first full-stack framework powered by a **Native Go CLI
 - **Subdomain Mounting & Google Variable Fonts**: Map subdomains and variable fonts in `config/core/server.ts` for canonical `308` redirects and Tailwind v4 `@theme` CSS variables.
 - **Typed OpenAPI Client (`@dex/pie`)**: Generate TypeScript DTOs and navigable route trees (`.dex/generated/api.ts`) from JSON or YAML OpenAPI 3.x specs.
 
-## Install `dex` (GitHub Releases)
+## Install `dex`
 
 ### Linux / macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
+curl -fsSL https://framework.dexx.systems/install.sh | bash
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.ps1 | iex
+irm https://framework.dexx.systems/install.ps1 | iex
 ```
 
-The installer stores versioned binaries in `~/.dex/versions/<version>/dex` and links the active binary at `~/.dex/bin/dex` (and `~/.local/bin/dex` if that directory exists).
+The installer stores versioned binaries in `~/.dex/versions/<version>/dex` and links the active binary at `~/.dex/bin/dex`.
 
 Pin a specific version or custom directory:
 
 ```bash
-DEX_VERSION=v0.5.0 curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
-DEX_HOME=/opt/dex curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | sudo bash
+DEX_VERSION=v0.5.0 curl -fsSL https://framework.dexx.systems/install.sh | bash
+DEX_HOME=/opt/dex curl -fsSL https://framework.dexx.systems/install.sh | sudo bash
 ```
 
 ## Quick Start
@@ -54,7 +54,7 @@ dex scaffold my-app
 # Enter the project directory
 cd my-app
 
-# Start the development server (runs core/bootstrap/dev.ts)
+# Start the development server
 dex start
 ```
 
@@ -76,18 +76,18 @@ dex start -p
 | `dex update [version] [--force]` | Install or update to the latest (or specified) CLI release |
 | `dex versions` / `dex list` | List locally installed CLI versions under `~/.dex/versions/` |
 | `dex use <version>` | Switch active CLI version symlink |
-| `dex build` | Run production build (`core/bootstrap/build.ts`) into `build/` |
+| `dex build` | Run production build into `build/` |
 | `dex start [-p]` | Run dev server (`dex start`) or compiled production server (`dex start -p`) |
 | `dex tag <patch\|minor\|major>` | Bump and push SemVer git release tags |
 | `dex -v` / `dex --version [-f]` | Show CLI version (or template version with `-f`) |
 
 ## Repo Layout
 
-- `cli/` — Native Go CLI (`cmd/dex`, `internal/{core,pie,runner,scaffold,version}`)
-- `framework/packages/` — Composable framework packages (`router`, `server`, `dev`, `pie`, `cli`)
-- `templates/starter/` — Starter SPA template (`core/bootstrap/*`, `core/runtime/*`, `lib/api.ts`, `routes/api/`, `web/`)
-- `learn/dex-framework-docs/` — Fumadocs documentation web app
-- `scripts/` — Release tooling (including `generate-template-diff.ts`)
+- `cli/` - Native Go CLI (`cmd/dex`, `internal/{core,pie,runner,saviour,scaffold,version}`)
+- `framework/packages/` - Composable framework packages (`shared`, `core`, `router`, `server`, `dev`, `pie`, `validation`, and adapters)
+- `templates/` - Curated starter templates (`config/`, `routes/api/`, `web/`)
+- `learn/dex-framework-docs/` - Fumadocs documentation web app
+- `scripts/` - Release tooling (including `generate-template-diff.ts`)
 
 ## Development & Testing
 

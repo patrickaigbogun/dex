@@ -18,7 +18,7 @@ If your project follows a different convention, such as keeping application code
 
 ## Updating Router Configuration
 
-Open `config/core/router.ts` (or `dex.config.ts` if your project uses a single root config file) and update the directory paths:
+Open `config/core/router.ts` and update the directory paths:
 
 ```ts
 import { defineRouterConfig } from '@dex/core'

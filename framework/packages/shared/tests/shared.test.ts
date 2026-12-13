@@ -105,7 +105,7 @@ describe('@dex/shared error helpers', () => {
 		const rootCause = new Error('ENOENT');
 		const err = formatDexError({
 			message: 'Could not read config',
-			fix: 'Create dex.config.ts',
+			fix: 'Create config/core/index.ts',
 			docsPath: 'configuration',
 			cause: rootCause,
 		});
@@ -113,7 +113,7 @@ describe('@dex/shared error helpers', () => {
 		expect(err).toBeInstanceOf(Error);
 		expect(err.cause).toBe(rootCause);
 		expect(err.message).toContain('Could not read config');
-		expect(err.message).toContain('Fix: Create dex.config.ts');
+		expect(err.message).toContain('Fix: Create config/core/index.ts');
 		expect(err.message).toContain('Docs: https://framework.dexx.systems/docs/configuration');
 
 		const leadingSlash = formatDexError({
@@ -138,8 +138,8 @@ describe('@dex/shared loadConfigFile', () => {
 	it('returns null when no candidate files exist', async () => {
 		const dir = makeTempDir();
 		// Directory with candidate name should be ignored
-		mkdirSync(path.join(dir, 'dex.config.json'));
-		const result = await loadConfigFile(dir, ['dex.config.ts', 'dex.config.json']);
+		mkdirSync(path.join(dir, 'config', 'core', 'index.json'), { recursive: true });
+		const result = await loadConfigFile(dir, ['config/core/index.ts', 'config/core/index.json']);
 		expect(result).toBeNull();
 	});
 
@@ -161,27 +161,30 @@ describe('@dex/shared loadConfigFile', () => {
 
 	it('loads valid TS/JS configs unwrapping default, dexConfig, config, or module', async () => {
 		const dir1 = makeTempDir();
-		writeFileSync(path.join(dir1, 'dex.config.ts'), `export default { mode: 'spa', port: 3001 };\n`, 'utf8');
-		const res1 = await loadConfigFile<{ mode: string; port: number }>(dir1, ['dex.config.ts']);
+		mkdirSync(path.join(dir1, 'config', 'core'), { recursive: true });
+		writeFileSync(path.join(dir1, 'config/core/index.ts'), `export default { mode: 'spa', port: 3001 };\n`, 'utf8');
+		const res1 = await loadConfigFile<{ mode: string; port: number }>(dir1, ['config/core/index.ts']);
 		expect(res1?.config).toEqual({ mode: 'spa', port: 3001 });
 
 		const dir2 = makeTempDir();
-		writeFileSync(path.join(dir2, 'dex.config.ts'), `export const dexConfig = { port: 3002 };\n`, 'utf8');
-		const res2 = await loadConfigFile<{ port: number }>(dir2, ['dex.config.ts'], {
+		mkdirSync(path.join(dir2, 'config', 'core'), { recursive: true });
+		writeFileSync(path.join(dir2, 'config/core/index.ts'), `export const dexConfig = { port: 3002 };\n`, 'utf8');
+		const res2 = await loadConfigFile<{ port: number }>(dir2, ['config/core/index.ts'], {
 			exportKeys: ['default', 'dexConfig', 'config', 'adaptersConfig'],
 		});
 		expect(res2?.config).toEqual({ port: 3002 });
 
 		const dir3 = makeTempDir();
-		writeFileSync(path.join(dir3, 'dex.config.mjs'), `export const config = { port: 3003 };\n`, 'utf8');
-		const res3 = await loadConfigFile<{ port: number }>(dir3, ['dex.config.mjs'], {
+		mkdirSync(path.join(dir3, 'config', 'core'), { recursive: true });
+		writeFileSync(path.join(dir3, 'config/core/index.mjs'), `export const config = { port: 3003 };\n`, 'utf8');
+		const res3 = await loadConfigFile<{ port: number }>(dir3, ['config/core/index.mjs'], {
 			exportKeys: ['default', 'dexConfig', 'config', 'adaptersConfig'],
 		});
 		expect(res3?.config).toEqual({ port: 3003 });
 
 		const dir4 = makeTempDir();
-		writeFileSync(path.join(dir4, 'dex.config.cjs'), `module.exports = { port: 3004 };\n`, 'utf8');
-		const res4 = await loadConfigFile<{ port: number }>(dir4, ['dex.config.cjs']);
+		writeFileSync(path.join(dir4, 'config.cjs'), `module.exports = { port: 3004 };\n`, 'utf8');
+		const res4 = await loadConfigFile<{ port: number }>(dir4, ['config.cjs']);
 		expect(res4?.config).toEqual({ port: 3004 });
 
 		const dir5 = makeTempDir();
@@ -198,25 +201,28 @@ describe('@dex/shared loadConfigFile', () => {
 
 	it('rejects ModuleNamespaceObject and missing expected exports', async () => {
 		const dir1 = makeTempDir();
-		writeFileSync(path.join(dir1, 'dex.config.ts'), `export const unrelated = { port: 4000 };\n`, 'utf8');
-		await expect(loadConfigFile(dir1, ['dex.config.ts'])).rejects.toThrow(
+		mkdirSync(path.join(dir1, 'config', 'core'), { recursive: true });
+		writeFileSync(path.join(dir1, 'config/core/index.ts'), `export const unrelated = { port: 4000 };\n`, 'utf8');
+		await expect(loadConfigFile(dir1, ['config/core/index.ts'])).rejects.toThrow(
 			/Configuration module must export 'default'/
 		);
 
 		const dir2 = makeTempDir();
-		writeFileSync(path.join(dir2, 'dex.config.ts'), `export const unrelated = { port: 4000 };\n`, 'utf8');
+		mkdirSync(path.join(dir2, 'config', 'core'), { recursive: true });
+		writeFileSync(path.join(dir2, 'config/core/index.ts'), `export const unrelated = { port: 4000 };\n`, 'utf8');
 		await expect(
-			loadConfigFile(dir2, ['dex.config.ts'], { exportKeys: ['dexConfig', 'config'] })
+			loadConfigFile(dir2, ['config/core/index.ts'], { exportKeys: ['dexConfig', 'config'] })
 		).rejects.toThrow(/Configuration module must export 'dexConfig', 'config'/);
 
 		const dir3 = makeTempDir();
-		writeFileSync(path.join(dir3, 'target.ts'), `export const port = 4001;\n`, 'utf8');
+		mkdirSync(path.join(dir3, 'config', 'core'), { recursive: true });
+		writeFileSync(path.join(dir3, 'config/core/target.ts'), `export const port = 4001;\n`, 'utf8');
 		writeFileSync(
-			path.join(dir3, 'dex.config.ts'),
+			path.join(dir3, 'config/core/index.ts'),
 			`import * as ns from './target.ts';\nexport default ns;\n`,
 			'utf8'
 		);
-		await expect(loadConfigFile(dir3, ['dex.config.ts'])).rejects.toThrow(
+		await expect(loadConfigFile(dir3, ['config/core/index.ts'])).rejects.toThrow(
 			/Configuration must export a plain JSON object/
 		);
 	});
@@ -240,12 +246,13 @@ describe('@dex/shared loadConfigFile', () => {
 
 	it('throws formatted DexError on broken JSON config', async () => {
 		const dir = makeTempDir();
-		const cfgPath = path.join(dir, 'dex.config.json');
+		mkdirSync(path.join(dir, 'config', 'core'), { recursive: true });
+		const cfgPath = path.join(dir, 'config', 'core', 'index.json');
 		writeFileSync(cfgPath, '{ invalid json', 'utf8');
 
 		let caught: unknown;
 		try {
-			await loadConfigFile(dir, ['dex.config.json'], {
+			await loadConfigFile(dir, ['config/core/index.json'], {
 				label: 'dex-core',
 				docsPath: '/configuration',
 			});
@@ -264,12 +271,13 @@ describe('@dex/shared loadConfigFile', () => {
 
 	it('throws formatted DexError on broken TS config', async () => {
 		const dir = makeTempDir();
-		const cfgPath = path.join(dir, 'dex.config.ts');
+		mkdirSync(path.join(dir, 'config', 'core'), { recursive: true });
+		const cfgPath = path.join(dir, 'config', 'core', 'index.ts');
 		writeFileSync(cfgPath, `throw new Error('boom in config');\n`, 'utf8');
 
 		let caught: unknown;
 		try {
-			await loadConfigFile(dir, ['dex.config.ts'], {
+			await loadConfigFile(dir, ['config/core/index.ts'], {
 				label: 'dex-router',
 				docsPath: 'configuration',
 			});

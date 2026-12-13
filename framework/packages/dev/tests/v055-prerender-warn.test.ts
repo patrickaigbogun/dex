@@ -28,9 +28,10 @@ async function setupProject(opts: {
 	await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
 
 	if (opts.appStrategy !== undefined) {
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
 		await writeFile(
-			path.join(dir, 'dex.config.ts'),
-			`export default {\n\trenderStrategy: ${JSON.stringify(opts.appStrategy)},\n}\n`,
+			path.join(dir, 'config', 'core', 'index.ts'),
+			`export default {\n\tbuild: { renderStrategy: ${JSON.stringify(opts.appStrategy)} },\n}\n`,
 			'utf8'
 		)
 	}
@@ -302,7 +303,8 @@ export default function DashPage() {
 	it('dexBuildVercel throws when config exists and fails to load', async () => {
 		const dir = await makeTempProject()
 		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
-		await writeFile(path.join(dir, 'dex.config.ts'), `throw new Error('Broken vercel config')\n`, 'utf8')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(dir, 'config', 'core', 'index.ts'), `throw new Error('Broken vercel config')\n`, 'utf8')
 
 		await expect(dexBuildVercel({ rootDir: dir })).rejects.toThrow(/Broken vercel config/)
 	})

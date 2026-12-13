@@ -185,7 +185,7 @@ func runBunAdd(root string, deps []string, dev bool) error {
 	})
 }
 
-// FindProjectRootOrAdapters resolves the Dex project root from core config, dex.config, package.json#dex,
+// FindProjectRootOrAdapters resolves the Dex project root from core config (config/core/index.*),
 // or a config/adapters/index.* or config/deploy/index.* file walking upward from startDir.
 func FindProjectRootOrAdapters(startDir string) (string, error) {
 	proj, err := core.FindProjectRoot(startDir)
@@ -694,7 +694,7 @@ Options:
 			return "", err
 		}
 		if foundRoot == "" {
-			return "", errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, config/adapters/index.*, or config/deploy/index.*)")
+			return "", errors.New("Not in a Dex project (missing config/core/index.*, config/adapters/index.*, or config/deploy/index.*)")
 		}
 		return foundRoot, nil
 	})

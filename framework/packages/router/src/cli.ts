@@ -17,10 +17,10 @@ Options:
 
 Paths are resolved with this precedence:
   1. CLI flags
-  2. Values from dex.config.* (nearest)
+  2. Values from config/core/index.ts (nearest)
   3. Built-in defaults
 
-All paths are relative to the directory containing the dex.config file (project root).
+All paths are relative to the directory containing config/core/index.ts (project root).
 `)
 }
 

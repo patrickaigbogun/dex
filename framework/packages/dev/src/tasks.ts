@@ -43,7 +43,6 @@ export type DexTaskOptions = {
 }
 
 export type ResolvedProjectPaths = {
-	isLegacy: boolean
 	pagesDir: string
 	layoutsDir: string
 	clientEntry: string
@@ -107,38 +106,20 @@ function resolveCoreServerEntry(rootDir: string, filename: 'server-dev.ts' | 'se
 }
 
 /**
- * Resolve project entrypoints and generated artifact paths, preserving legacy `core/` compatibility
- * while honoring `config.router.*` overrides.
+ * Resolve project entrypoints and generated artifact paths, honoring `config.router.*` overrides.
  */
 export function resolveProjectPaths(rootDir: string, cfg?: Record<string, any>): ResolvedProjectPaths {
 	const resolvedRoot = path.resolve(rootDir)
-	const isLegacy = existsSync(path.join(resolvedRoot, 'core', 'bootstrap', 'web.tsx'))
-
-	const pagesDir = cfg?.pagesDir ?? cfg?.router?.pagesDir ?? 'web/pages'
-	const layoutsDir = cfg?.layoutsDir ?? cfg?.router?.layoutsDir ?? 'web/layouts'
-
-	if (isLegacy) {
-		return {
-			isLegacy: true,
-			pagesDir,
-			layoutsDir,
-			clientEntry: 'core/bootstrap/web.tsx',
-			outRoutesTs: cfg?.outRoutesTs ?? cfg?.router?.outRoutesTs ?? 'core/router/.generated/routes.ts',
-			outRoutesJson: cfg?.outRoutesJson ?? cfg?.router?.outRoutesJson ?? 'core/router/.generated/manifest.json',
-			outLayoutsTs: cfg?.outLayoutsTs ?? cfg?.router?.outLayoutsTs ?? 'core/router/.generated/layouts.ts',
-			serverDevEntry: 'core/runtime/app/index.ts',
-			serverProdEntry: 'core/runtime/server/prod.ts',
-		}
-	}
+	const pagesDir = cfg?.router?.pagesDir ?? cfg?.pagesDir ?? 'web/pages'
+	const layoutsDir = cfg?.router?.layoutsDir ?? cfg?.layoutsDir ?? 'web/layouts'
 
 	return {
-		isLegacy: false,
 		pagesDir,
 		layoutsDir,
 		clientEntry: '.dex/generated/client-entry.tsx',
-		outRoutesTs: cfg?.outRoutesTs ?? cfg?.router?.outRoutesTs ?? '.dex/generated/routes.ts',
-		outRoutesJson: cfg?.outRoutesJson ?? cfg?.router?.outRoutesJson ?? '.dex/generated/manifest.json',
-		outLayoutsTs: cfg?.outLayoutsTs ?? cfg?.router?.outLayoutsTs ?? '.dex/generated/layouts.ts',
+		outRoutesTs: cfg?.router?.outRoutesTs ?? cfg?.outRoutesTs ?? '.dex/generated/routes.ts',
+		outRoutesJson: cfg?.router?.outRoutesJson ?? cfg?.outRoutesJson ?? '.dex/generated/manifest.json',
+		outLayoutsTs: cfg?.router?.outLayoutsTs ?? cfg?.outLayoutsTs ?? '.dex/generated/layouts.ts',
 		serverDevEntry: resolveCoreServerEntry(resolvedRoot, 'server-dev.ts'),
 		serverProdEntry: resolveCoreServerEntry(resolvedRoot, 'server-prod.ts'),
 	}
@@ -290,8 +271,6 @@ export async function ensureGeneratedClientEntry(
 	paths: ResolvedProjectPaths = resolveProjectPaths(rootDir),
 	cfg?: Record<string, any>
 ): Promise<void> {
-	if (paths.isLegacy) return
-
 	const entryAbs = path.join(rootDir, paths.clientEntry)
 	const entryDir = path.dirname(entryAbs)
 	await mkdir(entryDir, { recursive: true })
@@ -328,7 +307,7 @@ export async function ensureGeneratedClientEntry(
 		true
 	)
 
-	const rawSubdomains = resolvedCfg?.subdomains ?? resolvedCfg?.server?.subdomains
+	const rawSubdomains = resolvedCfg?.server?.subdomains ?? resolvedCfg?.subdomains
 	const subdomains = rawSubdomains && typeof rawSubdomains === 'object' ? rawSubdomains : undefined
 
 	const mountOpts = subdomains
@@ -940,9 +919,7 @@ export async function dexBuildServer({ rootDir, minify, sourcemap }: DexTaskOpti
 	const outBin = path.join(buildDir, 'server')
 	await mkdir(path.dirname(outBin), { recursive: true })
 
-	const serverEntryRel = paths.isLegacy
-		? paths.serverProdEntry
-		: await ensureGeneratedProdServerEntry(rootDir, cfg, paths)
+	const serverEntryRel = await ensureGeneratedProdServerEntry(rootDir, cfg, paths)
 	const serverEntry = path.resolve(rootDir, serverEntryRel)
 
 	const resolvedMinify =
@@ -1012,17 +989,17 @@ export async function dexBuild({
 	const hasStyles = existsSync(path.join(rootDir, 'web', 'styles', 'index.css'))
 
 	// 1. Generate routes
-	if (paths.isLegacy || hasPages) {
+	if (hasPages) {
 		await generateProjectRoutes(rootDir, paths)
 	}
 	await runOnGeneratePlugins(rootDir, cfg)
 
-	if (paths.isLegacy || hasWebHtml) {
+	if (hasWebHtml) {
 		// 2. Prepare build directory
 		await dexPrepareBuild({ rootDir })
 
 		// 3. Prerender static pages
-		if (paths.isLegacy || hasPages) {
+		if (hasPages) {
 			await dexPrerender({ rootDir })
 		}
 
@@ -1213,12 +1190,12 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 	const hasStyles = existsSync(path.join(rootDir, 'web', 'styles', 'index.css'))
 
 	// Generate routes once before starting watchers (or single-shot build)
-	if (paths.isLegacy || hasPages) {
+	if (hasPages) {
 		await generateProjectRoutes(rootDir, paths)
 	}
 	await runOnGeneratePlugins(rootDir, devCfg)
 
-	if (paths.isLegacy || hasWebHtml) {
+	if (hasWebHtml) {
 		await ensureGeneratedClientEntry(rootDir, paths, devCfg)
 	}
 
@@ -1227,7 +1204,7 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 			await runTailwindBuild(rootDir, 'web/public/assets/styles.css')
 		}
 
-		if (paths.isLegacy || hasWebHtml) {
+		if (hasWebHtml) {
 			await dexBuildClient({
 				rootDir,
 				defineArgs: resolvedDefineArgs,
@@ -1278,7 +1255,7 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 	process.once('exit', cleanup)
 
 	try {
-		if (paths.isLegacy || hasPages) {
+		if (hasPages) {
 			await watchFsRoutes({
 				pagesDir: path.join(rootDir, paths.pagesDir),
 				layoutsDir: path.join(rootDir, paths.layoutsDir),
@@ -1289,7 +1266,7 @@ export async function dexDev({ rootDir, defineArgs, noWatch }: DexTaskOptions) {
 			})
 		}
 
-		if (paths.isLegacy || hasWebHtml) {
+		if (hasWebHtml) {
 			const devClientOutdir = path.resolve(rootDir, 'web', 'public', 'assets')
 			const buildDevClientSafe = async (isInitial = false) => {
 				try {
@@ -1420,8 +1397,8 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 	const rawCfg: Record<string, any> = await loadDevProjectConfig(rootDir)
 	const paths = resolveProjectPaths(rootDir, rawCfg)
 	const cfg: DexConfig = {
-		renderStrategy: (rawCfg?.renderStrategy ?? rawCfg?.build?.renderStrategy) as RenderStrategy | undefined,
-		fonts: (rawCfg?.fonts ?? rawCfg?.server?.fonts) as DexFontsConfig | undefined,
+		renderStrategy: (rawCfg?.build?.renderStrategy ?? rawCfg?.renderStrategy) as RenderStrategy | undefined,
+		fonts: (rawCfg?.server?.fonts ?? rawCfg?.fonts) as DexFontsConfig | undefined,
 		pprAbortDelayMs:
 			pprAbortDelayMs ??
 			(typeof rawCfg?.build?.pprAbortDelayMs === 'number'

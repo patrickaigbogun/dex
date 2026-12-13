@@ -5,7 +5,7 @@ description: "Reference for Dex configuration files, typed helpers, and supporte
 
 # Config
 
-Dex keeps configuration explicit and type-checked. A standard project splits its settings into focused files under `config/core/`, while smaller or custom setups can use a single `dex.config.ts` file at the project root.
+Dex keeps configuration explicit and type-checked. Projects organize settings into focused files under `config/core/`, `config/adapters/`, and `config/deploy/`.
 
 ## Modular `config/core/` Example
 
@@ -76,37 +76,6 @@ export default defineConfig({
 })
 ```
 
-## Flat `dex.config.ts` Example
-
-If you prefer a single file at the project root, flat keys are supported with the exact same options.
-
-```ts
-import type { DexCoreConfig } from '@dex/core'
-
-export default {
-  mode: 'spa',
-  port: 7990,
-  renderStrategy: 'spa',
-  pagesDir: 'web/pages',
-  layoutsDir: 'web/layouts',
-  outRoutesTs: '.dex/generated/routes.ts',
-  outRoutesJson: '.dex/generated/manifest.json',
-  outLayoutsTs: '.dex/generated/layouts.ts',
-  subdomains: {
-    admin: '/admin',
-  },
-  fonts: {
-    sans: 'Inter',
-  },
-  apiSpec: 'https://api.example.com/openapi.json',
-  apiUrl: 'https://api.example.com',
-  outApiTs: '.dex/generated/api.ts',
-  apiPrefix: '/api',
-  watchFiles: [],
-  watchDirs: [],
-} satisfies DexCoreConfig
-```
-
 ## Build Options (`DexBuildConfig`)
 
 | Option | Type | Default | Description |
@@ -166,13 +135,13 @@ Run `dex construct` after changing either file to scaffold per-adapter config fi
 
 ## Config File Resolution
 
-When loading core configuration, Dex checks the project root for these files in order:
+When loading configuration, Dex looks for modular entrypoints from the project root:
 
-1. `config/core/index.ts`, `.js`, `.mjs`, `.json`
-2. `dex.config.ts`, `.js`, `.mjs`, `.json`, `.cjs`
-3. `config/dex.config.ts`, `.js`, `.mjs`, `.json`, `.cjs`
+- Core settings: `config/core/index.ts`, `.js`, `.mjs`, `.json`
+- Adapter settings: `config/adapters/index.ts`, `.js`, `.mjs`, `.json`
+- Deploy settings: `config/deploy/index.ts`, `.js`, `.mjs`, `.json`
 
-All relative paths in your configuration are resolved against the project root containing the config file.
+All relative paths in your configuration are resolved against the project root containing `config/`.
 
 ## See Also
 

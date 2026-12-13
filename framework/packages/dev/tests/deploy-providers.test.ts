@@ -26,6 +26,7 @@ function assertDockerfileStructure(dockerfile: string, outDirRel = 'build', defa
 	const builderStage = dockerfile.slice(builderIdx, runtimeIdx)
 	const runtimeStage = dockerfile.slice(runtimeIdx)
 
+	expect(builderStage).toContain('ENV DO_NOT_TRACK=1')
 	expect(builderStage).toContain('RUN bun install --no-progress && mkdir -p /app/config && bun run build')
 
 	const copyOutIdx = runtimeStage.indexOf(`COPY --from=builder --chown=dex:dex /app/${outDirRel} /app/${outDirRel}`)
@@ -42,6 +43,7 @@ function assertDockerfileStructure(dockerfile: string, outDirRel = 'build', defa
 	expect(userDexIdx).toBeGreaterThan(chownIdx)
 	expect(cmdIdx).toBeGreaterThan(userDexIdx)
 	expect(runtimeStage).toContain(`ENV PORT=${defaultPort}`)
+	expect(runtimeStage).toContain('ENV DO_NOT_TRACK=1')
 	expect(runtimeStage).toContain(`EXPOSE ${defaultPort}`)
 	expect(runtimeStage).toContain(`http://127.0.0.1:\${PORT:-${defaultPort}}/api/v1/health`)
 }
@@ -183,7 +185,8 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 
 	test('respects custom build.outDir: "dist" across docker, netlify, and cloudflare', async () => {
 		const dockerDir = await makeTempDir('dex-custom-outdir-docker-')
-		await writeFile(path.join(dockerDir, 'dex.config.ts'), `export default { build: { outDir: 'dist' } }\n`, 'utf8')
+		await mkdir(path.join(dockerDir, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(dockerDir, 'config', 'core', 'index.ts'), `export default { build: { outDir: 'dist' } }\n`, 'utf8')
 		await dexPrepareProvider({ rootDir: dockerDir, provider: 'docker' })
 		const dockerfile = await readFile(path.join(dockerDir, 'Dockerfile'), 'utf8')
 		assertDockerfileStructure(dockerfile, 'dist', 7990)
@@ -191,7 +194,8 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 		expect(dockerignore.split('\n')).toContain('dist')
 
 		const netlifyDir = await makeTempDir('dex-custom-outdir-netlify-')
-		await writeFile(path.join(netlifyDir, 'dex.config.ts'), `export default { build: { outDir: 'dist' } }\n`, 'utf8')
+		await mkdir(path.join(netlifyDir, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(netlifyDir, 'config', 'core', 'index.ts'), `export default { build: { outDir: 'dist' } }\n`, 'utf8')
 		await dexPrepareProvider({ rootDir: netlifyDir, provider: 'netlify' })
 		const netlify = Bun.TOML.parse(await readFile(path.join(netlifyDir, 'netlify.toml'), 'utf8')) as Record<string, any>
 		expect(netlify.build.publish).toBe('dist')
@@ -200,7 +204,8 @@ describe('dexPrepareProvider (non-Vercel providers)', () => {
 		)
 
 		const cfDir = await makeTempDir('dex-custom-outdir-cf-')
-		await writeFile(path.join(cfDir, 'dex.config.ts'), `export default { build: { outDir: 'dist' } }\n`, 'utf8')
+		await mkdir(path.join(cfDir, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(cfDir, 'config', 'core', 'index.ts'), `export default { build: { outDir: 'dist' } }\n`, 'utf8')
 		const cfRes = await dexPrepareProvider({ rootDir: cfDir, provider: 'cloudflare' })
 		expect(cfRes.filesWritten).toEqual(['wrangler.toml', 'dist/.assetsignore', '.env.example'])
 		const wrangler = Bun.TOML.parse(await readFile(path.join(cfDir, 'wrangler.toml'), 'utf8')) as Record<string, any>
@@ -232,9 +237,10 @@ describe('deploy guardrails and warnings', () => {
 		for (const provider of ['cloudflare', 'netlify'] as const) {
 			// 1. Default renderStrategy in config
 			const cfgDir = await makeTempDir(`dex-block-cfg-${provider}-`)
+			await mkdir(path.join(cfgDir, 'config', 'core'), { recursive: true })
 			await writeFile(
-				path.join(cfgDir, 'dex.config.ts'),
-				`export default { renderStrategy: 'ssr' }\n`,
+				path.join(cfgDir, 'config', 'core', 'index.ts'),
+				`export default { build: { renderStrategy: 'ssr' } }\n`,
 				'utf8'
 			)
 			await expect(dexPrepareProvider({ rootDir: cfgDir, provider })).rejects.toThrow(
@@ -553,8 +559,10 @@ export default function BadClient() {
 		)
 
 		const matches = await scanFrontendBunUsage(dir, {
-			pagesDir: 'app/pages',
-			layoutsDir: 'app/layouts',
+			router: {
+				pagesDir: 'app/pages',
+				layoutsDir: 'app/layouts',
+			},
 		})
 		expect(matches.map((m) => m.file)).toEqual([
 			'app/layouts/BadCustomLayout.tsx',
@@ -598,6 +606,18 @@ export default function BadClient() {
 			expect(existsSync(path.join(dir, '.vercel-custom', 'output', 'config.json'))).toBe(true)
 		} finally {
 			warnSpy.mockRestore()
+		}
+	})
+
+	test('generated Dockerfiles include ENV DO_NOT_TRACK=1 across docker, railway, and render', async () => {
+		for (const provider of ['docker', 'railway', 'render'] as const) {
+			const dir = await makeTempDir(`dex-dockerfile-dnt-${provider}-`)
+			await dexPrepareProvider({ rootDir: dir, provider })
+			const dockerfile = await readFile(path.join(dir, 'Dockerfile'), 'utf8')
+			const runtimeIdx = dockerfile.indexOf('FROM debian:bookworm-slim AS runtime')
+			expect(runtimeIdx).toBeGreaterThan(0)
+			expect(dockerfile.slice(0, runtimeIdx)).toContain('ENV DO_NOT_TRACK=1')
+			expect(dockerfile.slice(runtimeIdx)).toContain('ENV DO_NOT_TRACK=1')
 		}
 	})
 })

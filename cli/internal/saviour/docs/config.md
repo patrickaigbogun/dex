@@ -1,6 +1,6 @@
 # Configuration (`@dex/core`)
 
-Dex supports split configuration under `config/core/` (recommended) or a single `dex.config.ts`.
+Dex uses split configuration under `config/core/`.
 
 ## Split Config (`config/core/`)
 

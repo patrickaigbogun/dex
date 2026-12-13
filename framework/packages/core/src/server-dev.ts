@@ -91,20 +91,10 @@ function formatDevError(err: unknown): {
 }
 
 const ERROR_WATCH_FILE_CANDIDATES = [
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
 	'config/core/index.ts',
 	'config/core/index.js',
 	'config/core/index.mjs',
 	'config/core/index.json',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
 	'.dex/generated/routes.ts',
 	'.dex/generated/layouts.ts',
 	...API_ENTRY_CANDIDATES,
@@ -236,7 +226,7 @@ export async function createDevServer(
 		if (apiEntry) {
 			const mtimeMs = statSync(apiEntry).mtimeMs
 			const apiMod: any = await import(`${pathToFileURL(apiEntry).href}?t=${mtimeMs}-${++apiImportSeq}`)
-			app = mountApiRoutes(app, apiMod, config.apiPrefix ?? config.api?.prefix)
+			app = mountApiRoutes(app, apiMod, config.api?.prefix ?? config.api?.apiPrefix)
 		}
 
 		const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'
@@ -245,26 +235,30 @@ export async function createDevServer(
 
 		if (!apiOnly && existsSync(indexHtmlPath)) {
 			const watchFiles = (
-				config.watchFiles && config.watchFiles.length > 0
-					? config.watchFiles
+				config.server?.watchFiles && config.server.watchFiles.length > 0
+					? config.server.watchFiles
 					: ['web/public/assets/client.js', 'web/public/assets/styles.css']
 			).map((p) => path.resolve(resolvedRoot, p))
 
 			const watchDirs = (
-				config.watchDirs && config.watchDirs.length > 0
-					? config.watchDirs
+				config.server?.watchDirs && config.server.watchDirs.length > 0
+					? config.server.watchDirs
 					: ['web/public/assets']
 			).map((p) => path.resolve(resolvedRoot, p))
 
+			const effectiveRenderStrategy = config.build?.renderStrategy ?? config.renderStrategy
+			const effectiveFonts = config.server?.fonts ?? config.fonts
+			const effectiveSubdomains = config.server?.subdomains ?? config.subdomains
+
 			let renderRoute: any = undefined
 			let loadRouteData: any = undefined
-			const routesPath = path.join(resolvedRoot, config.outRoutesTs ?? '.dex/generated/routes.ts')
+			const routesPath = path.join(resolvedRoot, config.router?.outRoutesTs ?? '.dex/generated/routes.ts')
 			if (existsSync(routesPath)) {
 				const routesMod: any = await import(`${pathToFileURL(routesPath).href}?t=${Date.now()}`)
 				const routes = routesMod?.routes
 				if (Array.isArray(routes) && routes.length > 0) {
 					let layouts: Record<string, () => Promise<any>> | undefined
-					const layoutsPath = path.join(resolvedRoot, config.outLayoutsTs ?? '.dex/generated/layouts.ts')
+					const layoutsPath = path.join(resolvedRoot, config.router?.outLayoutsTs ?? '.dex/generated/layouts.ts')
 					if (existsSync(layoutsPath)) {
 						const layoutsMod: any = await import(`${pathToFileURL(layoutsPath).href}?t=${Date.now()}`)
 						layouts = layoutsMod?.layouts
@@ -283,8 +277,8 @@ export async function createDevServer(
 						layouts,
 						GlobalLayout,
 						indexHtmlPath,
-						defaultStrategy: config.renderStrategy,
-						fonts: config.fonts,
+						defaultStrategy: effectiveRenderStrategy,
+						fonts: effectiveFonts,
 					})
 					renderRoute = renderer.renderRoute
 					loadRouteData = renderer.loadRouteData
@@ -297,8 +291,8 @@ export async function createDevServer(
 				.use(
 					dexSpaFallback({
 						indexHtmlPath,
-						subdomains: config.subdomains ?? {},
-						fonts: config.fonts ?? {},
+						subdomains: effectiveSubdomains ?? {},
+						fonts: effectiveFonts ?? {},
 						trustProxy: config.server?.trustProxy,
 						allowedHosts: config.server?.allowedHosts,
 						injectDevConsole: true,
@@ -337,10 +331,10 @@ export async function startDevServer(rootDir = process.cwd()): Promise<any> {
 	const app = await createDevServer(resolvedRoot, { preloadedConfig, configError })
 
 	let port: number
-	const basePort = Number(process.env.PORT ?? config.port ?? config.server?.port ?? 7990)
+	const basePort = Number(process.env.PORT ?? config.server?.port ?? config.port ?? 7990)
 	try {
 		if (!Number.isFinite(basePort) || basePort <= 0) {
-			throw new Error(`Invalid PORT: ${process.env.PORT ?? config.port}`)
+			throw new Error(`Invalid PORT: ${process.env.PORT ?? config.server?.port ?? config.port}`)
 		}
 
 		port = listenOnAvailablePort(app, basePort)

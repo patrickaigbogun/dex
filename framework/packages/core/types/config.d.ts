@@ -70,19 +70,6 @@ export type DexCoreConfig = {
     subdomains?: Record<string, string>;
     fonts?: Record<string, any>;
     plugins?: DexPlugin[];
-    pagesDir?: string;
-    layoutsDir?: string;
-    outRoutesTs?: string;
-    outRoutesJson?: string;
-    outLayoutsTs?: string;
-    apiSpec?: string;
-    apiUrl?: string;
-    outApiTs?: string;
-    apiPrefix?: string;
-    watchFiles?: string[];
-    watchDirs?: string[];
-    devWatchFiles?: string[];
-    devWatchDirs?: string[];
 };
 /** Define a full Dex project configuration. */
 export declare function defineConfig(config: DexCoreConfig): DexCoreConfig;
@@ -95,11 +82,10 @@ export declare function defineApiConfig(config: DexApiConfig): DexApiConfig;
 /** Define build-specific configuration. */
 export declare function defineBuildConfig(config: DexBuildConfig): DexBuildConfig;
 /**
- * Normalize flat and nested Dex configuration fields into a consistent shape.
+ * Normalize nested Dex configuration fields into a consistent shape.
  */
 export declare function normalizeConfig(raw: DexCoreConfig): DexCoreConfig;
 /**
- * Load and normalize the project's Dex configuration from `rootDir`.
- * Prefers `config/core/index.{ts,js,mjs,json}` before legacy `dex.config.*` and `config/dex.config.*`.
+ * Load and normalize the project's Dex configuration from `config/core/index.{ts,js,mjs,json}` under `rootDir`.
  */
 export declare function loadProjectConfig(rootDir?: string): Promise<DexCoreConfig>;

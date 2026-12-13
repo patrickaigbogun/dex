@@ -16,7 +16,7 @@ import (
 )
 
 // Version is set at compile time via -ldflags="-X main.Version=vX.Y.Z"
-var Version = "0.6.13"
+var Version = "0.6.14"
 
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
@@ -47,7 +47,7 @@ Update options:
 Pie options:
   --out <path>               Output file path (default: .dex/generated/api.ts)
   --prefix <prefix>          Path prefix to strip from route tree (default: /api)
-  --url <baseUrl>            Default API base URL (default from dex.config or env)
+  --url <baseUrl>            Default API base URL (default from config/core/ or env)
 
 Scaffold options:
   --repo <owner/repo>        GitHub repo containing release templates
@@ -145,7 +145,7 @@ func cmdPieGenerate(args core.ParsedArgs, positionalSpec string) error {
 			return nil, err
 		}
 		if proj == nil {
-			return nil, errors.New("Not in a Dex project (missing dex.config.*)")
+			return nil, errors.New("Not in a Dex project (missing config/core/index.*)")
 		}
 		return proj, nil
 	})
@@ -169,7 +169,7 @@ func cmdPieGenerate(args core.ParsedArgs, positionalSpec string) error {
 		spec = os.Getenv("DEX_API_SPEC")
 	}
 	if spec == "" {
-		return errors.New("Missing OpenAPI spec. Provide spec URL/path: dex pie generate <url-or-path>, or set `apiSpec` in dex.config.ts")
+		return errors.New("Missing OpenAPI spec. Provide spec URL/path: dex pie generate <url-or-path>, or set `spec` in config/core/api.ts")
 	}
 
 	outTS := args.GetFlag("out", "outTs")
@@ -289,11 +289,11 @@ func cmdDB(args core.ParsedArgs, argv []string) error {
 		return err
 	}
 	if root == "" {
-		return errors.New("Not in a Dex project (missing config/core/index.*, dex.config.*, or config/adapters/index.*)")
+		return errors.New("Not in a Dex project (missing config/core/index.* or config/adapters/index.*)")
 	}
 
-	cmdArgs := append([]string{"drizzle-kit", sub}, dbPassthroughArgs(argv, args)...)
-	return runner.RunCommand("bunx", cmdArgs, root, nil)
+	cmdArgs := append([]string{"x", "drizzle-kit", sub}, dbPassthroughArgs(argv, args)...)
+	return runner.RunCommand("bun", cmdArgs, root, nil)
 }
 
 func run(argv []string) error {
@@ -394,7 +394,7 @@ func run(argv []string) error {
 			return err
 		}
 		if found == nil {
-			return errors.New("Not in a Dex project (missing dex.config.*)")
+			return errors.New("Not in a Dex project (missing config/core/index.*)")
 		}
 		return runner.CmdBuild(found.Root)
 
@@ -416,7 +416,7 @@ func run(argv []string) error {
 			return err
 		}
 		if found == nil {
-			return errors.New("Not in a Dex project (missing dex.config.*)")
+			return errors.New("Not in a Dex project (missing config/core/index.*)")
 		}
 		return runner.CmdDeploy(found.Root, provider, args.HasFlag("dry-run"), args.HasFlag("prod"))
 
@@ -430,7 +430,7 @@ func run(argv []string) error {
 			return err
 		}
 		if found == nil {
-			return errors.New("Not in a Dex project (missing config/core/index.* or dex.config.*)")
+			return errors.New("Not in a Dex project (missing config/core/index.*)")
 		}
 		cfg, err := core.LoadDexConfig(found)
 		if err != nil {

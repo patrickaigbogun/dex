@@ -261,7 +261,7 @@ await watchAndGenerate({
 - `parseSegment(seg)`: Parses a segment string into a `RouteSegment`.
 - `fileToRoute(relPosixNoExt)`: Converts a relative page file path into `{ path, segments }`.
 - `fileToLayoutName(relPosixNoExt)`: Normalizes a layout file path into a layout identifier.
-- `loadDexConfig(startDir?)` and `DEFAULT_PATHS`: Walks up from `startDir` (or `process.cwd()`), checking `config/core/index.{ts,js,mjs,json}` first, then `dex.config.{ts,js,mjs,json,cjs}` and `config/dex.config.{ts,js,mjs,json,cjs}`.
+- `loadDexConfig(startDir?)` and `DEFAULT_PATHS`: Walks up from `startDir` (or `process.cwd()`) looking for `config/core/index.{ts,js,mjs,json}`.
 
 ## See Also
 

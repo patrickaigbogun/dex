@@ -45,8 +45,6 @@ export default defineRouterConfig({
 })
 ```
 
-If your project uses a single `dex.config.ts` at the app root instead of `config/core/`, the same fields apply there too.
-
 ## Root Workspace Scripts
 
 From the root `package.json`, declare your workspaces and forward `dev` and `build` commands to the Dex package:

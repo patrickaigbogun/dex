@@ -182,7 +182,7 @@ export async function dexBuildVercel(
 	const { outDirRel, buildDir } = resolveSafeBuildDir(rootDir, projectCfg)
 	const paths = resolveProjectPaths(rootDir, projectCfg)
 	const apiPrefix = normalizeApiPrefix(
-		projectCfg?.apiPrefix ?? projectCfg?.api?.prefix ?? projectCfg?.api?.apiPrefix
+		projectCfg?.api?.prefix ?? projectCfg?.api?.apiPrefix ?? projectCfg?.apiPrefix
 	)
 	if (apiPrefix === '/') {
 		throw new Error(
@@ -191,7 +191,7 @@ export async function dexBuildVercel(
 	}
 	const buildMinify =
 		typeof projectCfg?.build?.minify === 'boolean' ? projectCfg.build.minify : true
-	const rawSubdomains = projectCfg?.subdomains ?? projectCfg?.server?.subdomains
+	const rawSubdomains = projectCfg?.server?.subdomains ?? projectCfg?.subdomains
 	const subdomains: Record<string, string> =
 		rawSubdomains && typeof rawSubdomains === 'object'
 			? (rawSubdomains as Record<string, string>)
@@ -201,7 +201,7 @@ export async function dexBuildVercel(
 	const hasPages = existsSync(path.join(rootDir, paths.pagesDir))
 	const hasWebHtml = existsSync(path.join(rootDir, 'web', 'public', 'index.html'))
 
-	if (paths.isLegacy || hasPages) {
+	if (hasPages) {
 		await generateFsRoutes({
 			pagesDir: path.join(rootDir, paths.pagesDir),
 			outTs: path.join(rootDir, paths.outRoutesTs),
@@ -217,7 +217,7 @@ export async function dexBuildVercel(
 	let clientHash: string | null = null
 	let cssHash: string | null = null
 
-	if (paths.isLegacy || hasWebHtml) {
+	if (hasWebHtml) {
 		// 2. Prepare build directory
 		await dexPrepareBuild({ rootDir })
 
@@ -228,7 +228,7 @@ export async function dexBuildVercel(
 		}
 
 		// 3. Prerender static pages
-		if (paths.isLegacy || hasPages) {
+		if (hasPages) {
 			await dexPrerender({ rootDir })
 		}
 
@@ -446,8 +446,8 @@ export async function dexBuildVercel(
 	}
 
 	if (mountSsrRenderer) {
-		const defaultStrategy = projectCfg?.renderStrategy ?? projectCfg?.build?.renderStrategy
-		const fonts = projectCfg?.fonts ?? projectCfg?.server?.fonts
+		const defaultStrategy = projectCfg?.build?.renderStrategy ?? projectCfg?.renderStrategy
+		const fonts = projectCfg?.server?.fonts ?? projectCfg?.fonts
 		const allowedHosts = Array.isArray(projectCfg?.server?.allowedHosts)
 			? projectCfg.server.allowedHosts
 			: undefined

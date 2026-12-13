@@ -224,17 +224,9 @@ func runScaffoldChecks(destDir string, packageDirs []string) []string {
 		filepath.Join("config", "core", "index.js"),
 		filepath.Join("config", "core", "index.mjs"),
 		filepath.Join("config", "core", "index.json"),
-		"dex.config.ts",
-		"dex.config.js",
-		"dex.config.mjs",
-		"dex.config.json",
-		filepath.Join("config", "dex.config.ts"),
-		filepath.Join("config", "dex.config.js"),
-		filepath.Join("config", "dex.config.mjs"),
-		filepath.Join("config", "dex.config.json"),
 	})
 	if dexConfig == "" {
-		warnings = append(warnings, "Missing config/core/index.* or dex.config.*.")
+		warnings = append(warnings, "Missing config/core/index.*.")
 	}
 
 	if !fileExists(filepath.Join(destDir, "packages")) {
@@ -959,7 +951,7 @@ Options:
 			return nil, err
 		}
 		if proj == nil {
-			return nil, errors.New("Not in a Dex project (missing config/core/index.* or dex.config.*)")
+			return nil, errors.New("Not in a Dex project (missing config/core/index.*)")
 		}
 		return proj, nil
 	})
@@ -1105,7 +1097,7 @@ Options:
 			return nil, err
 		}
 		if proj == nil {
-			return nil, errors.New("Not in a Dex project (missing config/core/index.* or dex.config.*)")
+			return nil, errors.New("Not in a Dex project (missing config/core/index.*)")
 		}
 		return proj, nil
 	})

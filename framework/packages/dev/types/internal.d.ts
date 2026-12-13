@@ -1,4 +1,4 @@
-export declare const CONFIG_CANDIDATES: readonly ["config/core/index.ts", "config/core/index.js", "config/core/index.mjs", "config/core/index.json", "dex.config.ts", "dex.config.js", "dex.config.mjs", "dex.config.json", "dex.config.cjs", "config/dex.config.ts", "config/dex.config.js", "config/dex.config.mjs", "config/dex.config.json", "config/dex.config.cjs"];
+export declare const CONFIG_CANDIDATES: readonly ["config/core/index.ts", "config/core/index.js", "config/core/index.mjs", "config/core/index.json"];
 export declare const API_ENTRY_CANDIDATES: readonly ["routes/api/index.ts", "routes/api/index.js", "routes/api.ts", "routes/api.js"];
 export declare const CLOUDFLARE_ASSETSIGNORE_CONTENT = "server\nserver.exe\n__ssg\n__ppr/\n*.map\n";
 export declare function loadDevProjectConfig(rootDir: string): Promise<Record<string, any>>;

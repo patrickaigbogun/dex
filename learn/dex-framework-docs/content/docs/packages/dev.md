@@ -74,7 +74,7 @@ Spawns a group of child tasks concurrently, prefixes stdout and stderr lines wit
 
 ### `resolveProjectPaths(rootDir: string)`
 
-Returns `{ isLegacy, clientEntry, outRoutesTs, outRoutesJson, outLayoutsTs, serverDevEntry, serverProdEntry }` without reading config. Preserves legacy `core/` paths when `core/bootstrap/web.tsx` exists; otherwise resolves standard `.dex/generated/` and `@dex/core` entrypoints.
+Returns `{ clientEntry, outRoutesTs, outRoutesJson, outLayoutsTs, serverDevEntry, serverProdEntry }` using standard `.dex/generated/` and `@dex/core` entrypoints.
 
 ### `ensureGeneratedClientEntry(rootDir: string, paths?)`
 
@@ -110,7 +110,6 @@ export type DexPrerenderOptions = DexTaskOptions
 
 ```ts
 export type ResolvedProjectPaths = {
-  isLegacy: boolean
   clientEntry: string
   outRoutesTs: string
   outRoutesJson: string

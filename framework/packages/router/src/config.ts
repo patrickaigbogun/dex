@@ -29,34 +29,29 @@ const CONFIG_FILENAMES = [
 	'config/core/index.js',
 	'config/core/index.mjs',
 	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
 ]
 
 function normalizeRouterConfig(raw: any): DexConfig {
 	const router = raw?.router ?? {}
 	const api = raw?.api ?? {}
 	const server = raw?.server ?? {}
+	const build = raw?.build ?? {}
 	return {
 		...raw,
-		port: raw?.port ?? server.port,
-		pagesDir: raw?.pagesDir ?? router.pagesDir,
-		layoutsDir: raw?.layoutsDir ?? router.layoutsDir,
-		outRoutesTs: raw?.outRoutesTs ?? router.outRoutesTs,
-		outRoutesJson: raw?.outRoutesJson ?? router.outRoutesJson,
-		outLayoutsTs: raw?.outLayoutsTs ?? router.outLayoutsTs,
-		apiSpec: raw?.apiSpec ?? api.spec ?? api.apiSpec,
-		apiUrl: raw?.apiUrl ?? api.url ?? api.apiUrl,
-		outApiTs: raw?.outApiTs ?? api.outTs ?? api.outApiTs,
-		apiPrefix: raw?.apiPrefix ?? api.prefix ?? api.apiPrefix,
+		mode: build.mode ?? raw?.mode,
+		renderStrategy: build.renderStrategy ?? raw?.renderStrategy,
+		port: server.port ?? raw?.port,
+		subdomains: server.subdomains ?? raw?.subdomains,
+		fonts: server.fonts ?? raw?.fonts,
+		pagesDir: router.pagesDir ?? raw?.pagesDir,
+		layoutsDir: router.layoutsDir ?? raw?.layoutsDir,
+		outRoutesTs: router.outRoutesTs ?? raw?.outRoutesTs,
+		outRoutesJson: router.outRoutesJson ?? raw?.outRoutesJson,
+		outLayoutsTs: router.outLayoutsTs ?? raw?.outLayoutsTs,
+		apiSpec: api.spec ?? api.apiSpec ?? raw?.apiSpec,
+		apiUrl: api.url ?? api.apiUrl ?? raw?.apiUrl,
+		outApiTs: api.outTs ?? api.outApiTs ?? raw?.outApiTs,
+		apiPrefix: api.prefix ?? api.apiPrefix ?? raw?.apiPrefix,
 	}
 }
 

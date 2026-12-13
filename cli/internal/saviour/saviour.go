@@ -74,7 +74,7 @@ var topics = []Topic{
 		Name:        "config",
 		Aliases:     []string{"configuration"},
 		WebPath:     "core-concepts/configuration",
-		Description: "Split config/core/, dex.config.ts, config/adapters/, and config/deploy/",
+		Description: "Split config/core/, config/adapters/, and config/deploy/",
 	},
 	{
 		Name:        "adapters",
@@ -212,7 +212,7 @@ func stripFlagPrefix(arg string) string {
 func normalizeVersion(cliVersion string) string {
 	v := strings.TrimPrefix(strings.TrimSpace(cliVersion), "v")
 	if v == "" {
-		return "0.6.13"
+		return "0.6.14"
 	}
 	return v
 }

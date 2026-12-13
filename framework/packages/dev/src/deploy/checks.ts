@@ -17,16 +17,16 @@ function isIgnorableFsError(err: unknown): boolean {
 
 function resolveClientDirRels(projectCfg: any): { pagesDirRel: string; layoutsDirRel: string } {
 	const pagesDirRel =
-		typeof projectCfg?.pagesDir === 'string' && projectCfg.pagesDir.trim()
-			? projectCfg.pagesDir.trim()
-			: typeof projectCfg?.router?.pagesDir === 'string' && projectCfg.router.pagesDir.trim()
-				? projectCfg.router.pagesDir.trim()
+		typeof projectCfg?.router?.pagesDir === 'string' && projectCfg.router.pagesDir.trim()
+			? projectCfg.router.pagesDir.trim()
+			: typeof projectCfg?.pagesDir === 'string' && projectCfg.pagesDir.trim()
+				? projectCfg.pagesDir.trim()
 				: 'web/pages'
 	const layoutsDirRel =
-		typeof projectCfg?.layoutsDir === 'string' && projectCfg.layoutsDir.trim()
-			? projectCfg.layoutsDir.trim()
-			: typeof projectCfg?.router?.layoutsDir === 'string' && projectCfg.router.layoutsDir.trim()
-				? projectCfg.router.layoutsDir.trim()
+		typeof projectCfg?.router?.layoutsDir === 'string' && projectCfg.router.layoutsDir.trim()
+			? projectCfg.router.layoutsDir.trim()
+			: typeof projectCfg?.layoutsDir === 'string' && projectCfg.layoutsDir.trim()
+				? projectCfg.layoutsDir.trim()
 				: 'web/layouts'
 	return { pagesDirRel, layoutsDirRel }
 }
@@ -400,7 +400,7 @@ export async function scanUnsupportedStaticRoutes(
 	projectCfg: any
 ): Promise<UnsupportedStaticRoutesResult> {
 	const resolvedRoot = path.resolve(rootDir)
-	const rawDefault = projectCfg?.renderStrategy ?? projectCfg?.build?.renderStrategy
+	const rawDefault = projectCfg?.build?.renderStrategy ?? projectCfg?.renderStrategy
 	const defaultStrategy =
 		typeof rawDefault === 'string' && UNSUPPORTED_STATIC_STRATEGIES.has(rawDefault)
 			? rawDefault

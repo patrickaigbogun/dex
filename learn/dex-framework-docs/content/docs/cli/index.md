@@ -14,14 +14,16 @@ Having one predictable command surface keeps day-to-day work straightforward for
 ### Linux and macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
+curl -fsSL https://framework.dexx.systems/install.sh | bash
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-irm https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.ps1 | iex
+irm https://framework.dexx.systems/install.ps1 | iex
 ```
+
+The installer checks for a supported Bun version and can optionally install a Dex-isolated Bun runtime without affecting other projects.
 
 ## Core Workflow
 

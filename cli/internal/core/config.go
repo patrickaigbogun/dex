@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// DexConfig represents the configuration loaded from config/core/*, dex.config.*, or package.json#dex.
+// DexConfig represents the configuration loaded from config/core/*.
 type DexConfig struct {
 	Mode           string `json:"mode"`
 	Port           int    `json:"port"`
@@ -21,6 +21,15 @@ type DexConfig struct {
 	Build          *struct {
 		OutDir string `json:"outDir"`
 	} `json:"build"`
+	Server *struct {
+		Port int `json:"port"`
+	} `json:"server"`
+	API *struct {
+		Spec   string `json:"spec"`
+		URL    string `json:"url"`
+		OutTs  string `json:"outTs"`
+		Prefix string `json:"prefix"`
+	} `json:"api"`
 	PackageVersions map[string]string `json:"packageVersions"`
 	APISpec         string            `json:"apiSpec"`
 	APIURL          string            `json:"apiUrl"`
@@ -50,16 +59,6 @@ var configCandidates = []string{
 	filepath.Join("config", "core", "index.js"),
 	filepath.Join("config", "core", "index.mjs"),
 	filepath.Join("config", "core", "index.json"),
-	"dex.config.ts",
-	"dex.config.js",
-	"dex.config.mjs",
-	"dex.config.json",
-	"dex.config.cjs",
-	filepath.Join("config", "dex.config.ts"),
-	filepath.Join("config", "dex.config.js"),
-	filepath.Join("config", "dex.config.mjs"),
-	filepath.Join("config", "dex.config.json"),
-	filepath.Join("config", "dex.config.cjs"),
 }
 
 func hasConfigVariant(dir, base string) bool {
@@ -73,8 +72,8 @@ func hasConfigVariant(dir, base string) bool {
 }
 
 // ResolveEnabledPackages inspects config/core/ split config files in root and returns
-// the enabled framework packages. Always includes "core". If no split config files exist
-// (e.g. legacy dex.config.ts), returns DefaultPackages.
+// the enabled framework packages. Always includes "core". If no split config files exist,
+// returns DefaultPackages.
 func ResolveEnabledPackages(root string) []string {
 	coreConfigDir := filepath.Join(root, "config", "core")
 	mapping := []struct {
@@ -105,7 +104,7 @@ func ResolveEnabledPackages(root string) []string {
 	return pkgs
 }
 
-// FindProjectRoot walks up from startDir looking for a Dex config file or package.json with a "dex" field.
+// FindProjectRoot walks up from startDir looking for a Dex config file under config/core/index.{ts,js,mjs,json}.
 func FindProjectRoot(startDir string) (*ProjectLocation, error) {
 	dir, err := filepath.Abs(startDir)
 	if err != nil {
@@ -117,21 +116,6 @@ func FindProjectRoot(startDir string) (*ProjectLocation, error) {
 			p := filepath.Join(dir, rel)
 			if info, err := os.Stat(p); err == nil && !info.IsDir() {
 				return &ProjectLocation{Root: dir, ConfigPath: p}, nil
-			}
-		}
-
-		pkgPath := filepath.Join(dir, "package.json")
-		if info, err := os.Stat(pkgPath); err == nil && !info.IsDir() {
-			if data, err := os.ReadFile(pkgPath); err == nil {
-				var raw map[string]json.RawMessage
-				if json.Unmarshal(data, &raw) == nil {
-					if dexRaw, ok := raw["dex"]; ok {
-						trimmed := strings.TrimSpace(string(dexRaw))
-						if trimmed != "" && trimmed != "null" && trimmed != "false" {
-							return &ProjectLocation{Root: dir, ConfigPath: pkgPath}, nil
-						}
-					}
-				}
 			}
 		}
 
@@ -186,12 +170,29 @@ func isSplitCoreIndexConfig(loc *ProjectLocation) bool {
 	return strings.HasPrefix(base, "index.")
 }
 
-func normalizeBuildOutDir(cfg *DexConfig) {
+func normalizeNestedConfig(cfg *DexConfig) {
 	if cfg == nil {
 		return
 	}
 	if cfg.Build != nil && strings.TrimSpace(cfg.Build.OutDir) != "" {
 		cfg.BuildOutDir = cfg.Build.OutDir
+	}
+	if cfg.Server != nil && cfg.Server.Port != 0 {
+		cfg.Port = cfg.Server.Port
+	}
+	if cfg.API != nil {
+		if strings.TrimSpace(cfg.API.Spec) != "" {
+			cfg.APISpec = cfg.API.Spec
+		}
+		if strings.TrimSpace(cfg.API.URL) != "" {
+			cfg.APIURL = cfg.API.URL
+		}
+		if strings.TrimSpace(cfg.API.OutTs) != "" {
+			cfg.OutAPITs = cfg.API.OutTs
+		}
+		if strings.TrimSpace(cfg.API.Prefix) != "" {
+			cfg.APIPrefix = cfg.API.Prefix
+		}
 	}
 }
 
@@ -205,7 +206,7 @@ func parseConfigFile(filePath string, isAPIFile bool) (*DexConfig, error) {
 		if err := json.Unmarshal(data, &cfg); err != nil {
 			return nil, err
 		}
-		normalizeBuildOutDir(&cfg)
+		normalizeNestedConfig(&cfg)
 		if isAPIFile {
 			var apiRaw struct {
 				Spec   string `json:"spec"`
@@ -233,28 +234,10 @@ func parseConfigFile(filePath string, isAPIFile bool) (*DexConfig, error) {
 	return parseJSConfig(string(data), isAPIFile), nil
 }
 
-// LoadDexConfig parses Dex configuration from JSON, package.json, split config/core/*, or TS/JS config files.
+// LoadDexConfig parses Dex configuration from split config/core/* (TS/JS/MJS/JSON).
 func LoadDexConfig(loc *ProjectLocation) (*DexConfig, error) {
 	if loc == nil {
 		return nil, errors.New("project location is nil")
-	}
-
-	if filepath.Base(loc.ConfigPath) == "package.json" {
-		data, err := os.ReadFile(loc.ConfigPath)
-		if err != nil {
-			return nil, err
-		}
-		var wrapper struct {
-			Dex *DexConfig `json:"dex"`
-		}
-		if err := json.Unmarshal(data, &wrapper); err != nil {
-			return nil, err
-		}
-		if wrapper.Dex == nil {
-			return &DexConfig{}, nil
-		}
-		normalizeBuildOutDir(wrapper.Dex)
-		return wrapper.Dex, nil
 	}
 
 	cfg, err := parseConfigFile(loc.ConfigPath, false)

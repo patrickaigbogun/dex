@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { symlinkSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import React from 'react'
@@ -182,7 +182,8 @@ describe('loadDexConfig error handling', () => {
 	it('throws a descriptive Error with file path, root cause, fix hint, and docs link on invalid JSON config', async () => {
 		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-bad-json-'))
 		tempDirs.push(dir)
-		const cfgPath = path.join(dir, 'dex.config.json')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		const cfgPath = path.join(dir, 'config', 'core', 'index.json')
 		await writeFile(cfgPath, '{ invalid json ')
 
 		let caught: unknown
@@ -202,7 +203,8 @@ describe('loadDexConfig error handling', () => {
 	it('throws a descriptive Error with file path, root cause, fix hint, and docs link when TS config throws on import', async () => {
 		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-bad-ts-'))
 		tempDirs.push(dir)
-		const cfgPath = path.join(dir, 'dex.config.ts')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		const cfgPath = path.join(dir, 'config', 'core', 'index.ts')
 		await writeFile(cfgPath, 'throw new Error("broken config boom")\n')
 
 		let caught: unknown
@@ -228,7 +230,8 @@ describe('loadDexConfig error handling', () => {
 
 		const validDir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-valid-'))
 		tempDirs.push(validDir)
-		await writeFile(path.join(validDir, 'dex.config.json'), JSON.stringify({ server: { port: 4123 } }))
+		await mkdir(path.join(validDir, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(validDir, 'config', 'core', 'index.json'), JSON.stringify({ server: { port: 4123 } }))
 		const validRes = await loadDexConfig(validDir)
 		expect(validRes.config.port).toBe(4123)
 		expect(validRes.root).toBe(path.resolve(validDir))
@@ -237,13 +240,14 @@ describe('loadDexConfig error handling', () => {
 	it('reloads updated config monotonically when bypassCache: true is passed', async () => {
 		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-config-bypass-'))
 		tempDirs.push(dir)
-		const jsonPath = path.join(dir, 'dex.config.json')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		const jsonPath = path.join(dir, 'config', 'core', 'index.json')
 
-		await writeFile(jsonPath, JSON.stringify({ port: 5001 }))
+		await writeFile(jsonPath, JSON.stringify({ server: { port: 5001 } }))
 		const first = await loadDexConfig(dir)
 		expect(first.config.port).toBe(5001)
 
-		await writeFile(jsonPath, JSON.stringify({ port: 5002 }))
+		await writeFile(jsonPath, JSON.stringify({ server: { port: 5002 } }))
 		// Default cached read still returns 5001
 		const cached = await loadDexConfig(dir)
 		expect(cached.config.port).toBe(5001)
@@ -252,12 +256,12 @@ describe('loadDexConfig error handling', () => {
 		const second = await loadDexConfig(dir, { bypassCache: true })
 		expect(second.config.port).toBe(5002)
 
-		await writeFile(jsonPath, JSON.stringify({ port: 5003 }))
+		await writeFile(jsonPath, JSON.stringify({ server: { port: 5003 } }))
 		const third = await loadDexConfig(dir, { bypassCache: true })
 		expect(third.config.port).toBe(5003)
 
 		// Newly added higher-priority TS config is also discovered when bypassCache: true
-		await writeFile(path.join(dir, 'dex.config.ts'), 'export default { port: 5004 }\n')
+		await writeFile(path.join(dir, 'config', 'core', 'index.ts'), 'export default { server: { port: 5004 } }\n')
 		const fourth = await loadDexConfig(dir, { bypassCache: true })
 		expect(fourth.config.port).toBe(5004)
 		expect((await loadDexConfig(dir)).config.port).toBe(5004)

@@ -8,7 +8,7 @@
 dex pie generate https://api.example.com/openapi.json --out .dex/generated/api.ts --prefix /api
 ```
 
-Reads `api.spec`, `api.outTs`, `api.prefix`, and `api.url` from `config/core/api.ts` (or `dex.config.ts`) if flags are omitted. Supports both JSON and YAML specs.
+Reads `api.spec`, `api.outTs`, `api.prefix`, and `api.url` from `config/core/api.ts` if flags are omitted. Supports both JSON and YAML specs.
 
 ## Generate Directly from Elysia
 

@@ -100,6 +100,8 @@ function buildDockerfileContent(outDirRel: string, defaultPort = 7990): string {
 FROM oven/bun:1-slim AS builder
 WORKDIR /app
 
+ENV DO_NOT_TRACK=1
+
 COPY . .
 RUN bun install --no-progress && mkdir -p /app/config && bun run build
 
@@ -121,6 +123,7 @@ RUN chown -R dex:dex /app
 
 ENV NODE_ENV=production
 ENV PORT=${defaultPort}
+ENV DO_NOT_TRACK=1
 
 USER dex
 EXPOSE ${defaultPort}

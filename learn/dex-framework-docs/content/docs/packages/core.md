@@ -11,11 +11,7 @@ description: "API reference for @dex/core configuration helpers, servers, build 
 
 ### `defineConfig(config)` and `loadProjectConfig(rootDir?)`
 
-Define and load normalized `DexCoreConfig` settings. `loadProjectConfig` searches `rootDir` (default `process.cwd()`) in order:
-
-1. `config/core/index.{ts,js,mjs,json}`
-2. `dex.config.{ts,js,mjs,json,cjs}`
-3. `config/dex.config.{ts,js,mjs,json,cjs}`
+Define and load normalized `DexCoreConfig` settings. `loadProjectConfig` reads `config/core/index.{ts,js,mjs,json}` relative to `rootDir` (default `process.cwd()`).
 
 ```ts
 // config/core/index.ts

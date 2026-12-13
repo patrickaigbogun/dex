@@ -77,7 +77,9 @@ import { loadConfigFile } from '@dex/shared'
 
 const loaded = await loadConfigFile(process.cwd(), [
   'config/core/index.ts',
-  'dex.config.ts',
+  'config/core/index.js',
+  'config/core/index.mjs',
+  'config/core/index.json',
 ])
 ```
 

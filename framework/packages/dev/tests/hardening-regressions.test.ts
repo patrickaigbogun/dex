@@ -291,9 +291,10 @@ describe('@dex/dev hardening regressions: safe outDir and assetsignore', () => {
 		await writeFile(parentCanary, 'DO_NOT_DELETE_PARENT', 'utf8')
 		await writeFile(rootCanary, 'DO_NOT_DELETE_ROOT', 'utf8')
 
+		await mkdir(path.join(appDir, 'config', 'core'), { recursive: true })
 		for (const badOutDir of ['..', '.']) {
 			await writeFile(
-				path.join(appDir, 'dex.config.ts'),
+				path.join(appDir, 'config', 'core', 'index.ts'),
 				`export default { build: { outDir: ${JSON.stringify(badOutDir)} } }\n`,
 				'utf8'
 			)
@@ -305,7 +306,7 @@ describe('@dex/dev hardening regressions: safe outDir and assetsignore', () => {
 		}
 
 		// Reset config to valid and verify direct option overrides are also rejected before rm()
-		await writeFile(path.join(appDir, 'dex.config.ts'), `export default {}\n`, 'utf8')
+		await writeFile(path.join(appDir, 'config', 'core', 'index.ts'), `export default {}\n`, 'utf8')
 		await expect(dexBuildClient({ rootDir: appDir, outdir: '..' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
 		await expect(dexBuildClient({ rootDir: appDir, outdir: '.' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
 		await expect(dexBuildVercel({ rootDir: appDir, outDir: '..' })).rejects.toThrow(/escapes|must not equal|invalid|outside/i)
@@ -416,7 +417,8 @@ export default function DashPage() {
 	it('rejects apiPrefix: "/" for Vercel builds', async () => {
 		const dir = await makeTempDir('dex-vercel-root-prefix-')
 		await symlink(NODE_MODULES_SRC, path.join(dir, 'node_modules'))
-		await writeFile(path.join(dir, 'dex.config.ts'), `export default { apiPrefix: '/' }\n`, 'utf8')
+		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(dir, 'config', 'core', 'index.ts'), `export default { api: { prefix: '/' } }\n`, 'utf8')
 
 		await expect(dexBuildVercel({ rootDir: dir })).rejects.toThrow(/non-root apiPrefix/)
 	})

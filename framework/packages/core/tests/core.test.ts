@@ -33,22 +33,20 @@ afterEach(async () => {
 })
 
 describe('@dex/core config loader', () => {
-	it('loads config/core/index.ts first and normalizes nested fields', async () => {
+	it('loads config/core/index.ts and normalizes structured sections', async () => {
 		const dir = await makeTempDir()
 		await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
 
-		// Legacy config also present, should be ignored in favor of config/core/index.ts
+		// Legacy config also present, should be ignored
 		await writeFile(
 			path.join(dir, 'dex.config.ts'),
-			`export default { port: 4000, pagesDir: 'legacy/pages' }\n`,
+			`export default { server: { port: 4000 }, router: { pagesDir: 'legacy/pages' } }\n`,
 			'utf8'
 		)
 
 		await writeFile(
 			path.join(dir, 'config', 'core', 'index.ts'),
 			`export default {
-				mode: 'fullstack',
-				renderStrategy: 'ssg',
 				router: {
 					pagesDir: 'app/pages',
 					layoutsDir: 'app/layouts',
@@ -57,59 +55,59 @@ describe('@dex/core config loader', () => {
 				server: {
 					port: 8123,
 					trustProxy: true,
+					subdomains: { blog: '/blog' },
 				},
 				api: {
 					spec: './openapi.yaml',
 					prefix: '/v1',
 				},
 				build: {
+					mode: 'fullstack',
+					renderStrategy: 'ssg',
 					outDir: 'dist',
 					minify: true,
 				},
-				subdomains: { blog: '/blog' },
 			}\n`,
 			'utf8'
 		)
 
 		const cfg = await loadProjectConfig(dir)
 		expect(cfg.mode).toBe('fullstack')
+		expect(cfg.build?.mode).toBe('fullstack')
 		expect(cfg.renderStrategy).toBe('ssg')
+		expect(cfg.build?.renderStrategy).toBe('ssg')
 		expect(cfg.port).toBe(8123)
 		expect(cfg.server?.port).toBe(8123)
 		expect(cfg.server?.trustProxy).toBe(true)
-		expect(cfg.pagesDir).toBe('app/pages')
 		expect(cfg.router?.pagesDir).toBe('app/pages')
-		expect(cfg.layoutsDir).toBe('app/layouts')
-		expect(cfg.outRoutesTs).toBe('.dex/generated/routes.ts')
-		expect(cfg.apiSpec).toBe('./openapi.yaml')
+		expect(cfg.router?.layoutsDir).toBe('app/layouts')
+		expect(cfg.router?.outRoutesTs).toBe('.dex/generated/routes.ts')
 		expect(cfg.api?.spec).toBe('./openapi.yaml')
-		expect(cfg.apiPrefix).toBe('/v1')
 		expect(cfg.api?.prefix).toBe('/v1')
 		expect(cfg.build?.outDir).toBe('dist')
 		expect(cfg.subdomains).toEqual({ blog: '/blog' })
+		expect(cfg.server?.subdomains).toEqual({ blog: '/blog' })
 	})
 
-	it('falls back to legacy dex.config.ts when config/core is absent', async () => {
+	it('ignores legacy dex.config.ts when config/core is absent', async () => {
 		const dir = await makeTempDir()
 		await writeFile(
 			path.join(dir, 'dex.config.ts'),
 			`export default {
-				port: 7999,
-				renderStrategy: 'spa',
-				pagesDir: 'web/pages',
-				apiPrefix: '/api',
+				server: { port: 7999 },
+				build: { renderStrategy: 'spa' },
+				router: { pagesDir: 'web/pages' },
+				api: { prefix: '/api' },
 			}\n`,
 			'utf8'
 		)
 
 		const cfg = await loadProjectConfig(dir)
-		expect(cfg.port).toBe(7999)
-		expect(cfg.server?.port).toBe(7999)
-		expect(cfg.renderStrategy).toBe('spa')
-		expect(cfg.pagesDir).toBe('web/pages')
-		expect(cfg.router?.pagesDir).toBe('web/pages')
-		expect(cfg.apiPrefix).toBe('/api')
-		expect(cfg.api?.prefix).toBe('/api')
+		expect(cfg.port).toBeUndefined()
+		expect(cfg.server?.port).toBeUndefined()
+		expect(cfg.renderStrategy).toBeUndefined()
+		expect(cfg.router).toEqual({})
+		expect(cfg.api).toEqual({})
 	})
 
 	it('normalizes raw nested config passed directly to createProdServer', async () => {
@@ -418,7 +416,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 		await expect(
 			createProdServer({
 				rootDir: dir,
-				config: defineConfig({ renderStrategy: 'ssr' }),
+				config: defineConfig({ build: defineBuildConfig({ renderStrategy: 'ssr' }) }),
 			})
 		).rejects.toThrow(/renderStrategy='ssr'/)
 	})
@@ -441,7 +439,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 		await expect(
 			createProdServer({
 				rootDir: dir,
-				config: defineConfig({ renderStrategy: 'ssr' }),
+				config: defineConfig({ build: defineBuildConfig({ renderStrategy: 'ssr' }) }),
 			})
 		).rejects.toThrow(/Corrupt prod routes/)
 	})
@@ -465,8 +463,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 				await startProdServer({
 					rootDir: dir,
 					config: defineConfig({
-						port: blockedPort,
-						server: defineServerConfig({ compression: false }),
+						server: defineServerConfig({ port: blockedPort, compression: false }),
 					}),
 					apiModule: {
 						api: () => new Elysia().get('/health', () => ({ ok: true })),
@@ -505,8 +502,7 @@ describe('@dex/core explicit errors and dev error resilience', () => {
 			app = await startProdServer({
 				rootDir: dir,
 				config: defineConfig({
-					port: openPort,
-					server: defineServerConfig({ compression: false }),
+					server: defineServerConfig({ port: openPort, compression: false }),
 				}),
 				apiModule: {
 					api: () => new Elysia().get('/health', () => ({ ok: true, port: openPort })),

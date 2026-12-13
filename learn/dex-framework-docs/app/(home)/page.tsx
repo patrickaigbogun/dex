@@ -121,7 +121,7 @@ const features = [
 ];
 
 const quickStartCode = `# Install the Dex CLI
-curl -fsSL https://raw.githubusercontent.com/patrickaigbogun/dex/master/install.sh | bash
+curl -fsSL https://framework.dexx.systems/install.sh | bash
 
 # Create a project and start working
 dex scaffold my-app && cd my-app && dex start`;

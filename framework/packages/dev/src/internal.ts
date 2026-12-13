@@ -8,16 +8,6 @@ export const CONFIG_CANDIDATES = [
 	'config/core/index.js',
 	'config/core/index.mjs',
 	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
 ] as const
 
 export const API_ENTRY_CANDIDATES = [

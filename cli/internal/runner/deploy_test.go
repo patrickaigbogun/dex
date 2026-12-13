@@ -108,6 +108,7 @@ func TestCmdDeploy_AllProvidersDryRunMissingCLIAndExec(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 	projectDir := t.TempDir()
 
@@ -197,6 +198,7 @@ func TestCmdDeploy_VercelDryRunAndRealCli(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 	projectDir := t.TempDir()
 
@@ -250,6 +252,7 @@ func TestCmdDeploy_BunFailureAbortsBeforeVercel(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 	if err := CmdDeploy(t.TempDir(), "vercel", false, false); err == nil {
 		t.Fatalf("expected CmdDeploy to return error when bun fails")
@@ -272,6 +275,7 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 	if err := os.WriteFile(fakeNetlify, []byte("#!/bin/sh\nprintf '%s\\n%s\\n' \"$(pwd)\" \"$*\" > \""+netlifyLog+"\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DEX_HOME", t.TempDir())
 	t.Setenv("PATH", tmpBin)
 
 	t.Run("config/core/build.ts custom outDir", func(t *testing.T) {
@@ -318,9 +322,13 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 		}
 	})
 
-	t.Run("dex.config.json custom outDir", func(t *testing.T) {
+	t.Run("config/core/index.json custom outDir", func(t *testing.T) {
 		projectDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"custom/out"}`), 0o644); err != nil {
+		coreDir := filepath.Join(projectDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "index.json"), []byte(`{"outDir":"custom/out"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -337,7 +345,11 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 
 	t.Run("normalizes ./dist outDir", func(t *testing.T) {
 		projectDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"./dist"}`), 0o644); err != nil {
+		coreDir := filepath.Join(projectDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "index.json"), []byte(`{"outDir":"./dist"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -352,9 +364,13 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 		}
 	})
 
-	t.Run("nested build.outDir in dex.config.json", func(t *testing.T) {
+	t.Run("nested build.outDir in config/core/index.json", func(t *testing.T) {
 		projectDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"build":{"outDir":"dist"}}`), 0o644); err != nil {
+		coreDir := filepath.Join(projectDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "index.json"), []byte(`{"build":{"outDir":"dist"}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -381,7 +397,11 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 		}
 		for _, outDirJSON := range badOutDirs {
 			projectDir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"`+outDirJSON+`"}`), 0o644); err != nil {
+			coreDir := filepath.Join(projectDir, "config", "core")
+			if err := os.MkdirAll(coreDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(coreDir, "index.json"), []byte(`{"outDir":"`+outDirJSON+`"}`), 0o644); err != nil {
 				t.Fatal(err)
 			}
 
@@ -406,7 +426,11 @@ func TestCmdDeploy_NetlifyRespectsCustomOutDir(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.json"), []byte(`{"outDir":"dist"}`), 0o644); err != nil {
+		coreDir := filepath.Join(projectDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "index.json"), []byte(`{"outDir":"dist"}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 

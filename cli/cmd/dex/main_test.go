@@ -77,15 +77,16 @@ func TestRunHelpAndVersion(t *testing.T) {
 
 func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 	tmpBin := t.TempDir()
-	logFile := filepath.Join(tmpBin, "bunx.log")
-	fakeBunx := filepath.Join(tmpBin, "bunx")
+	logFile := filepath.Join(tmpBin, "bun.log")
+	fakeBun := filepath.Join(tmpBin, "bun")
 	script := "#!/bin/sh\npwd > \"" + logFile + "\"\nprintf '%s\\n' \"$@\" >> \"" + logFile + "\"\n"
-	if err := os.WriteFile(fakeBunx, []byte(script), 0o755); err != nil {
-		t.Fatalf("failed to create fake bunx: %v", err)
+	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
+		t.Fatalf("failed to create fake bun: %v", err)
 	}
 
 	origPath := os.Getenv("PATH")
 	t.Setenv("PATH", tmpBin+string(os.PathListSeparator)+origPath)
+	t.Setenv("DEX_HOME", t.TempDir())
 
 	projectDir := t.TempDir()
 	adaptersDir := filepath.Join(projectDir, "config", "adapters")
@@ -130,9 +131,9 @@ func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 		t.Fatalf("bunx cwd = %q, want %q", gotCwd, wantRoot)
 	}
 
-	wantArgs := []string{"drizzle-kit", "generate", "--name=init", "--custom", "--config", "drizzle.config.ts"}
+	wantArgs := []string{"x", "drizzle-kit", "generate", "--name=init", "--custom", "--config", "drizzle.config.ts"}
 	if !reflect.DeepEqual(lines[1:], wantArgs) {
-		t.Fatalf("bunx args = %v, want %v", lines[1:], wantArgs)
+		t.Fatalf("bun args = %v, want %v", lines[1:], wantArgs)
 	}
 
 	if err := run([]string{"db"}); err == nil {
@@ -165,8 +166,8 @@ func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 		t.Fatalf("expected drizzle-kit to be invoked for `dex db generate --help`: %v", err)
 	}
 	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	if !reflect.DeepEqual(lines[1:], []string{"drizzle-kit", "generate", "--help"}) {
-		t.Fatalf("expected drizzle-kit generate --help passthrough, got %v", lines[1:])
+	if !reflect.DeepEqual(lines[1:], []string{"x", "drizzle-kit", "generate", "--help"}) {
+		t.Fatalf("expected x drizzle-kit generate --help passthrough, got %v", lines[1:])
 	}
 
 	// Flag value equal to "db" before the subcommand must not confuse dbPassthroughArgs
@@ -179,14 +180,18 @@ func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	if !reflect.DeepEqual(lines[1:], []string{"drizzle-kit", "push", "--force"}) {
-		t.Fatalf("expected drizzle-kit push --force passthrough, got %v", lines[1:])
+	if !reflect.DeepEqual(lines[1:], []string{"x", "drizzle-kit", "push", "--force"}) {
+		t.Fatalf("expected x drizzle-kit push --force passthrough, got %v", lines[1:])
 	}
 }
 
 func TestPiePositionalSpecDispatch(t *testing.T) {
 	projectDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+	coreDir := filepath.Join(projectDir, "config", "core")
+	if err := os.MkdirAll(coreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coreDir, "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	spec := `{"openapi":"3.0.3","info":{"title":"Test","version":"1.0.0"},"paths":{"/api/ping":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
@@ -214,5 +219,27 @@ func TestPiePositionalSpecDispatch(t *testing.T) {
 	apiCode := string(apiBytes)
 	if !strings.Contains(apiCode, `prefix: "/api"`) || !strings.Contains(apiCode, "ping: {") || !strings.Contains(apiCode, "get:") {
 		t.Fatalf("expected generated api.ts to contain /api/ping GET route, got:\n%s", apiCode)
+	}
+}
+
+func TestLegacyDexConfigRejected(t *testing.T) {
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(legacyDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+
+	for _, argv := range [][]string{{"build"}, {"start"}, {"pie", "openapi.json"}} {
+		err := run(argv)
+		if err == nil || !strings.Contains(err.Error(), "missing config/core/index.*") {
+			t.Fatalf("run(%v) expected missing config/core/index.* error, got %v", argv, err)
+		}
 	}
 }

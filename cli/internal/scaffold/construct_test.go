@@ -655,7 +655,11 @@ func TestCmdConstructDeployAllTargetsAndSymlinkRejection(t *testing.T) {
 
 func TestCmdConstructMissingConfigsPrintsHint(t *testing.T) {
 	tmpDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tmpDir, "package.json"), []byte(`{"name":"demo","dex":{}}`), 0o644); err != nil {
+	coreDir := filepath.Join(tmpDir, "config", "core")
+	if err := os.MkdirAll(coreDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coreDir, "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

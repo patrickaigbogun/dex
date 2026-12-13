@@ -31,7 +31,7 @@ app.use(
 When `bunx dex-router generate` finds no pages:
 
 - Confirm that `web/pages/` exists and contains `.tsx` files.
-- Check `pagesDir` in `config/core/router.ts` (or `dex.config.ts`) if you moved your pages to a custom folder.
+- Check `pagesDir` in `config/core/router.ts` (or `config/core/index.ts`) if you moved your pages to a custom folder.
 - Run `bun install` if the `@dex/router` package is missing.
 
 ## Configuration Paths Not Taking Effect
@@ -39,7 +39,7 @@ When `bunx dex-router generate` finds no pages:
 If changes to `pagesDir` or `layoutsDir` appear to be ignored:
 
 - Check whether you passed CLI flags such as `--pagesDir` that override your config file.
-- Verify your configuration lives in `config/core/` or `dex.config.ts` at the project root.
+- Verify your configuration lives in `config/core/` at the project root.
 - Restart `dex start` after changing folder paths in config.
 
 ## Dynamic Route Not Matching

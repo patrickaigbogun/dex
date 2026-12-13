@@ -72,24 +72,6 @@ export type DexCoreConfig = {
 	subdomains?: Record<string, string>
 	fonts?: Record<string, any>
 	plugins?: DexPlugin[]
-
-	// Flat compatibility fields
-	pagesDir?: string
-	layoutsDir?: string
-	outRoutesTs?: string
-	outRoutesJson?: string
-	outLayoutsTs?: string
-
-	apiSpec?: string
-	apiUrl?: string
-	outApiTs?: string
-	apiPrefix?: string
-
-	// Dev watch compatibility fields
-	watchFiles?: string[]
-	watchDirs?: string[]
-	devWatchFiles?: string[]
-	devWatchDirs?: string[]
 }
 
 const CORE_CONFIG_CANDIDATES = [
@@ -97,16 +79,6 @@ const CORE_CONFIG_CANDIDATES = [
 	'config/core/index.js',
 	'config/core/index.mjs',
 	'config/core/index.json',
-	'dex.config.ts',
-	'dex.config.js',
-	'dex.config.mjs',
-	'dex.config.json',
-	'dex.config.cjs',
-	'config/dex.config.ts',
-	'config/dex.config.js',
-	'config/dex.config.mjs',
-	'config/dex.config.json',
-	'config/dex.config.cjs',
 ] as const
 
 /** Define a full Dex project configuration. */
@@ -135,7 +107,7 @@ export function defineBuildConfig(config: DexBuildConfig): DexBuildConfig {
 }
 
 /**
- * Normalize flat and nested Dex configuration fields into a consistent shape.
+ * Normalize nested Dex configuration fields into a consistent shape.
  */
 export function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
 	const mode = raw.mode ?? raw.build?.mode
@@ -143,34 +115,19 @@ export function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
 	const port = raw.port ?? raw.server?.port
 	const subdomains = raw.subdomains ?? raw.server?.subdomains
 	const fonts = raw.fonts ?? raw.server?.fonts
-	const pagesDir = raw.pagesDir ?? raw.router?.pagesDir
-	const layoutsDir = raw.layoutsDir ?? raw.router?.layoutsDir
-	const outRoutesTs = raw.outRoutesTs ?? raw.router?.outRoutesTs
-	const outRoutesJson = raw.outRoutesJson ?? raw.router?.outRoutesJson
-	const outLayoutsTs = raw.outLayoutsTs ?? raw.router?.outLayoutsTs
 
-	const apiSpec = raw.apiSpec ?? raw.api?.spec ?? raw.api?.apiSpec
-	const apiUrl = raw.apiUrl ?? raw.api?.url ?? raw.api?.apiUrl
-	const outApiTs = raw.outApiTs ?? raw.api?.outTs ?? raw.api?.outApiTs
-	const apiPrefix = raw.apiPrefix ?? raw.api?.prefix ?? raw.api?.apiPrefix
-
-	const watchFiles = raw.watchFiles ?? raw.devWatchFiles ?? raw.server?.watchFiles
-	const watchDirs = raw.watchDirs ?? raw.devWatchDirs ?? raw.server?.watchDirs
+	const apiSpec = raw.api?.spec ?? raw.api?.apiSpec
+	const apiUrl = raw.api?.url ?? raw.api?.apiUrl
+	const outApiTs = raw.api?.outTs ?? raw.api?.outApiTs
+	const apiPrefix = raw.api?.prefix ?? raw.api?.apiPrefix
 
 	const router: DexRouterConfig = {
 		...raw.router,
-		...(pagesDir !== undefined ? { pagesDir } : {}),
-		...(layoutsDir !== undefined ? { layoutsDir } : {}),
-		...(outRoutesTs !== undefined ? { outRoutesTs } : {}),
-		...(outRoutesJson !== undefined ? { outRoutesJson } : {}),
-		...(outLayoutsTs !== undefined ? { outLayoutsTs } : {}),
 	}
 
 	const server: DexServerConfig = {
 		...raw.server,
 		...(port !== undefined ? { port } : {}),
-		...(watchFiles !== undefined ? { watchFiles } : {}),
-		...(watchDirs !== undefined ? { watchDirs } : {}),
 		...(subdomains !== undefined ? { subdomains } : {}),
 		...(fonts !== undefined ? { fonts } : {}),
 	}
@@ -196,17 +153,6 @@ export function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
 		...(port !== undefined ? { port } : {}),
 		...(subdomains !== undefined ? { subdomains } : {}),
 		...(fonts !== undefined ? { fonts } : {}),
-		...(pagesDir !== undefined ? { pagesDir } : {}),
-		...(layoutsDir !== undefined ? { layoutsDir } : {}),
-		...(outRoutesTs !== undefined ? { outRoutesTs } : {}),
-		...(outRoutesJson !== undefined ? { outRoutesJson } : {}),
-		...(outLayoutsTs !== undefined ? { outLayoutsTs } : {}),
-		...(apiSpec !== undefined ? { apiSpec } : {}),
-		...(apiUrl !== undefined ? { apiUrl } : {}),
-		...(outApiTs !== undefined ? { outApiTs } : {}),
-		...(apiPrefix !== undefined ? { apiPrefix } : {}),
-		...(watchFiles !== undefined ? { watchFiles } : {}),
-		...(watchDirs !== undefined ? { watchDirs } : {}),
 		router,
 		server,
 		api,
@@ -215,8 +161,7 @@ export function normalizeConfig(raw: DexCoreConfig): DexCoreConfig {
 }
 
 /**
- * Load and normalize the project's Dex configuration from `rootDir`.
- * Prefers `config/core/index.{ts,js,mjs,json}` before legacy `dex.config.*` and `config/dex.config.*`.
+ * Load and normalize the project's Dex configuration from `config/core/index.{ts,js,mjs,json}` under `rootDir`.
  */
 export async function loadProjectConfig(rootDir = process.cwd()): Promise<DexCoreConfig> {
 	const resolvedRoot = path.resolve(rootDir)

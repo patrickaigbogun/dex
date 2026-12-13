@@ -57,8 +57,8 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 	// Prepare local template tgz
 	tmplPath := filepath.Join(tmpDir, "dex-template-spa.tgz")
 	tmplBytes := createTestTgz(t, "dex-template-spa", map[string]string{
-		"package.json":  `{"name":"dex-starter","dex":{"mode":"spa"}}`,
-		"dex.config.ts": "export default { mode: 'spa', port: 7990 }\n",
+		"package.json":         `{"name":"dex-starter"}`,
+		"config/core/index.ts": "export default { mode: 'spa', port: 7990 }\n",
 	})
 	if err := os.WriteFile(tmplPath, tmplBytes, 0o644); err != nil {
 		t.Fatal(err)
@@ -124,13 +124,13 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 		t.Fatalf("unexpected packageVersions: %v", pkgVersions)
 	}
 
-	// Verify extracted dex.config.ts and packages/<pkg>/package.json on disk
-	cfgRaw, err := os.ReadFile(filepath.Join(projectDir, "dex.config.ts"))
+	// Verify extracted config/core/index.ts and packages/<pkg>/package.json on disk
+	cfgRaw, err := os.ReadFile(filepath.Join(projectDir, "config", "core", "index.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(cfgRaw) != "export default { mode: 'spa', port: 7990 }\n" {
-		t.Fatalf("unexpected dex.config.ts: %q", string(cfgRaw))
+		t.Fatalf("unexpected config/core/index.ts: %q", string(cfgRaw))
 	}
 	for _, pkg := range core.DefaultPackages {
 		pRaw, err := os.ReadFile(filepath.Join(projectDir, "packages", pkg, "package.json"))
@@ -191,8 +191,8 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 	t.Setenv("DEX_CACHE_DIR", cacheDir)
 
 	tmplBytes := createTestTgz(t, "dex-template-spa", map[string]string{
-		"package.json":  `{"name":"dex-starter"}`,
-		"dex.config.ts": "export default { mode: 'spa', port: 3000 }\n",
+		"package.json":         `{"name":"dex-starter"}`,
+		"config/core/index.ts": "export default { mode: 'spa', port: 3000 }\n",
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(tmplBytes)
@@ -238,12 +238,12 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 		t.Fatalf("CmdScaffold from URL failed: %v", err)
 	}
 
-	cfgRaw, err := os.ReadFile(filepath.Join(projectDir, "dex.config.ts"))
+	cfgRaw, err := os.ReadFile(filepath.Join(projectDir, "config", "core", "index.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(cfgRaw) != "export default { mode: 'spa', port: 3000 }\n" {
-		t.Fatalf("unexpected dex.config.ts: %q", string(cfgRaw))
+		t.Fatalf("unexpected config/core/index.ts: %q", string(cfgRaw))
 	}
 	for _, pkg := range core.DefaultPackages {
 		pRaw, err := os.ReadFile(filepath.Join(projectDir, "packages", pkg, "package.json"))
@@ -290,7 +290,10 @@ func TestCmdSync_ChecksumMismatch(t *testing.T) {
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := core.WriteDexMetadataWithChannel(projectDir, "v0.1.0", "v0.1.0", ""); err != nil {
@@ -357,9 +360,13 @@ func TestCmdTemplateCacheClean_RejectsInvalidTag(t *testing.T) {
 }
 
 func TestResolveEnabledPackages(t *testing.T) {
-	t.Run("legacy project without split files returns DefaultPackages", func(t *testing.T) {
+	t.Run("project without split files returns DefaultPackages", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "dex.config.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		coreDir := filepath.Join(dir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(coreDir, "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		got := core.ResolveEnabledPackages(dir)
@@ -829,8 +836,8 @@ func TestCmdScaffold_TemplateSHA256MismatchAndPrereleaseSync(t *testing.T) {
 	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
 
 	tmplTgz := createTestTgz(t, "dex-template-spa", map[string]string{
-		"package.json":  `{"name":"dex-starter","dex":{"mode":"spa"}}`,
-		"dex.config.ts": "export default { mode: 'spa', port: 7990 }\n",
+		"package.json":         `{"name":"dex-starter"}`,
+		"config/core/index.ts": "export default { mode: 'spa', port: 7990 }\n",
 	})
 	tmplSum := sha256.Sum256(tmplTgz)
 
@@ -1007,7 +1014,10 @@ func TestSyncWithTemplate_TemplateSHA256Mismatch(t *testing.T) {
 	if err := os.MkdirAll(projectDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := core.WriteDexMetadataWithChannel(projectDir, "v0.1.0", "v0.1.0", ""); err != nil {
@@ -1252,7 +1262,10 @@ func TestCmdTemplate_CacheCleanAndUnknownSubAction(t *testing.T) {
 func TestCmdSync_NormalizesVPrefixAndTemplateSyncRunsBunInstallAndGuardsDeletes(t *testing.T) {
 	t.Run("normalizes v-prefix in currentTag == targetTag", func(t *testing.T) {
 		projectDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+		if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := core.WriteDexMetadataWithChannel(projectDir, "0.4.0", "0.4.0", "latest"); err != nil {
@@ -1306,13 +1319,17 @@ func TestCmdSync_NormalizesVPrefixAndTemplateSyncRunsBunInstallAndGuardsDeletes(
 		if err := os.WriteFile(filepath.Join(tmpBin, "bun"), []byte("#!/bin/sh\necho \"$*\" >> \""+bunLog+"\"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		t.Setenv("DEX_HOME", filepath.Join(tmpDir, "dex-home"))
 		t.Setenv("PATH", tmpBin)
 
 		projectDir := filepath.Join(tmpDir, "proj")
 		if err := os.MkdirAll(projectDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(projectDir, "dex.config.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
+		if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := core.WriteDexMetadataWithChannel(projectDir, "v0.1.0", "v0.1.0", "latest"); err != nil {
