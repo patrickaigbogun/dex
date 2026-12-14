@@ -149,11 +149,12 @@
 
 ---
 
-## v0.7: Ecosystem & Observability
+## v0.7: Official Registry, Ecosystem & Observability
 
-> **Goal:** Deepen official framework integrations across open-source tools and expand observability for serverless deployments.
+> **Goal:** Launch the official Dex package and template registry, deepen official framework integrations across open-source tools, and expand observability for serverless deployments.
 
 ### Upcoming Milestones
+- [ ] **Official Dex Registry:** Fast edge-hosted registry delivering verified CLI binaries, core packages, adapters, and starter templates with structured error reporting and automated release publishing.
 - [ ] **Ecosystem Integrations:** First-class ecosystem integrations and official framework support across key open-source tools.
 - [ ] **Managed Serverless Observability:** Optional managed observability and external log ingestion for serverless deployments with ephemeral filesystems.
 
