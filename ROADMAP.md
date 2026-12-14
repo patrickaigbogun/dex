@@ -149,13 +149,14 @@
 
 ---
 
-## v0.7: Dex Registry, Cross-Platform Apps & Ecosystem
+## v0.7: Dex Registry, Cross-Platform Apps, CI/CD & Ecosystem
 
-> **Goal:** Launch the official Dex package and template registry, expand Dex into lightweight native desktop and mobile builds, deepen official framework integrations across open-source tools, and add optional managed observability for serverless deployments.
+> **Goal:** Launch the official Dex package and template registry, expand Dex into lightweight native desktop and mobile builds, add config-driven CI/CD workflows with flexible runner strategies, deepen official framework integrations across open-source tools, and add optional managed observability for serverless deployments.
 
 ### Upcoming Milestones
 - [ ] **Official Dex Registry:** Fast edge-hosted registry at `shelf.dexx.systems` delivering verified CLI binaries, core packages, adapters, and starter templates with automated release publishing and future support for community packages.
 - [ ] **Cross-Platform Application Builds:** Cross-platform application builds starting with desktop apps and expanding to mobile, focused on a lightweight native toolchain rather than heavy runtime wrappers.
+- [ ] **Built-in CI/CD Workflows & Runner Strategies:** Config-driven workflow generation across GitHub Actions, GitLab CI, and self-hosted runners supporting parallel job execution, staggered build stages, automated database migrations, target-aware deployments, and cross-platform release matrices.
 - [ ] **Ecosystem Integrations:** First-class ecosystem integrations and official framework support across key open-source tools.
 - [ ] **Managed Serverless Observability:** Optional managed observability and external log ingestion for serverless deployments with ephemeral filesystems.
 
