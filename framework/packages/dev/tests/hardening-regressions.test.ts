@@ -390,10 +390,16 @@ export default function DashPage() {
 
 		const { outputDir, config } = await dexBuildVercel({ rootDir: dir })
 
-		// __ppr/ was generated in build/ by dexPrerender, but MUST be excluded from .vercel/output/static/
-		expect(existsSync(path.join(dir, 'build', '__ppr', 'dash', 'prelude.html'))).toBe(true)
+		// __ppr/ was generated in build/ by dexPrerender, cache-busted, and MUST be excluded from .vercel/output/static/
+		const buildPreludePath = path.join(dir, 'build', '__ppr', 'dash', 'prelude.html')
+		expect(existsSync(buildPreludePath)).toBe(true)
+		expect(await readFile(buildPreludePath, 'utf8')).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+		const funcPreludePath = path.join(outputDir, 'functions', 'api.func', '__dex', '__ppr', 'dash', 'prelude.html')
+		expect(existsSync(funcPreludePath)).toBe(true)
+		expect(await readFile(funcPreludePath, 'utf8')).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
 		expect(existsSync(path.join(outputDir, 'static', '__ppr'))).toBe(false)
 		expect(existsSync(path.join(outputDir, 'static', '__ssg'))).toBe(false)
+		expect(existsSync(path.join(outputDir, 'static', '__dex-shell.html'))).toBe(false)
 		expect(existsSync(path.join(outputDir, 'static', 'server'))).toBe(false)
 
 		const fsIdx = config.routes.findIndex((r) => r.handle === 'filesystem')

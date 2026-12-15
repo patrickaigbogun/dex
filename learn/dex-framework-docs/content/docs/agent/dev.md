@@ -17,7 +17,7 @@ description: "Agent reference for @dex/dev development watchers, build pipeline 
 
 - `dexDev({ rootDir, defineArgs, define, plugins, noWatch, outdir, minify })`: Accepts `DexTaskOptions`, generates initial routes, injects public environment defines, and starts the development watchers and server via `spawnGroup`.
 - `dexBuild({ rootDir, defineArgs, ... })`: Accepts `DexTaskOptions` and executes route generation, build preparation, static and PPR pre-rendering, CSS compilation, client bundling with hash busting, and server binary compilation.
-- `dexPrepareBuild({ rootDir })`: Prepares `build/`, `build/assets/`, and `build/index.html`.
+- `dexPrepareBuild({ rootDir })`: Prepares `build/`, `build/assets/`, copies static assets from `web/public/`, and writes the auto-generated `build/index.html` shell.
 - `dexBuildClient({ rootDir, defineArgs, define, plugins, outdir, minify })`: Bundles the client entry into `build/assets/` (or `outdir`) with code splitting and minification.
 - `dexBuildServer({ rootDir })`: Compiles the production server into `build/server`.
 - `dexPrerender({ rootDir })`: Accepts `DexPrerenderOptions` (same fields as `DexTaskOptions`, with no `outDir` option; reads `build.outDir` from config) and pre-renders `ssg` and `ppr` pages into `build/__ssg/` and `build/__ppr/`.

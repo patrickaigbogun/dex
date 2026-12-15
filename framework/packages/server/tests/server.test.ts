@@ -7,6 +7,7 @@ import {
 	dexDevReloadRouter,
 	dexPrettyLogger,
 	dexSpaFallback,
+	dexStaticAssets,
 	generateFontThemeCss,
 	injectGoogleFonts,
 	injectHeadMeta,
@@ -1062,6 +1063,148 @@ describe('security and routing hardening regressions', () => {
 			console.log = origLog
 			if (prevNoColor === undefined) delete process.env.NO_COLOR
 			else process.env.NO_COLOR = prevNoColor
+		}
+	})
+})
+
+describe('dexStaticAssets root publicDir serving and security', () => {
+	it('serves publicDir root files, protects build internals, blocks traversal/symlink escapes, and falls through to SPA/API', async () => {
+		const tmpDir = path.join(os.tmpdir(), `dex-public-static-${Date.now()}`)
+		const buildDir = path.join(tmpDir, 'build')
+		const assetsDir = path.join(buildDir, 'assets')
+		const publicSubImages = path.join(buildDir, 'images')
+		const ssgDir = path.join(buildDir, '__ssg')
+		const pprDir = path.join(buildDir, '__ppr', 'dash')
+		const outsideFile = path.join(tmpDir, 'outside-secret.txt')
+
+		mkdirSync(assetsDir, { recursive: true })
+		mkdirSync(publicSubImages, { recursive: true })
+		mkdirSync(ssgDir, { recursive: true })
+		mkdirSync(pprDir, { recursive: true })
+
+		writeFileSync(path.join(assetsDir, 'client.js'), 'console.log("client")')
+		writeFileSync(path.join(buildDir, 'index.html'), '<!doctype html><html><body>SPA SHELL</body></html>')
+		writeFileSync(path.join(buildDir, '__dex-shell.html'), '<!doctype html><html><body>CLEAN SHELL</body></html>')
+		writeFileSync(path.join(buildDir, 'favicon.ico'), 'FAVICON_OK')
+		writeFileSync(path.join(buildDir, 'robots.txt'), 'User-agent: *')
+		writeFileSync(path.join(buildDir, 'app.js.map'), '{"mappings":""}')
+		writeFileSync(path.join(publicSubImages, 'logo.png'), 'LOGO_PNG_OK')
+		writeFileSync(path.join(publicSubImages, 'index.html'), 'NESTED_INDEX_SECRET')
+		writeFileSync(path.join(publicSubImages, 'logo.png.map'), '{"mappings":"nested"}')
+		writeFileSync(path.join(publicSubImages, '__dex-shell.html'), 'NESTED_SHELL_SECRET')
+		writeFileSync(path.join(publicSubImages, '.hidden'), 'HIDDEN_NESTED')
+		writeFileSync(path.join(buildDir, '.env'), 'SECRET=1')
+		writeFileSync(path.join(buildDir, '.assetsignore'), 'server')
+		writeFileSync(path.join(buildDir, 'server'), 'BINARY_SECRET')
+		writeFileSync(path.join(buildDir, 'server.exe'), 'BINARY_EXE_SECRET')
+		writeFileSync(path.join(ssgDir, 'index.html'), 'SSG_INTERNAL')
+		writeFileSync(path.join(pprDir, 'prelude.html'), 'PPR_INTERNAL')
+		writeFileSync(outsideFile, 'OUTSIDE_SECRET')
+		symlinkSync(outsideFile, path.join(buildDir, 'escape.txt'))
+		// Even if an api/ folder existed inside publicDir, API prefix routes must not be shadowed
+		mkdirSync(path.join(buildDir, 'api'), { recursive: true })
+		writeFileSync(path.join(buildDir, 'api', 'health'), 'STATIC_SHADOW')
+
+		try {
+			// Standalone dexStaticAssets checks
+			const standalone = new Elysia().use(
+				dexStaticAssets({
+					assetsDir,
+					publicDir: buildDir,
+					apiPrefix: '/api',
+				})
+			)
+
+			const favRes = await standalone.handle(new Request('http://localhost/favicon.ico'))
+			expect(favRes.status).toBe(200)
+			expect(await favRes.text()).toBe('FAVICON_OK')
+
+			const headFavRes = await standalone.handle(new Request('http://localhost/favicon.ico', { method: 'HEAD' }))
+			expect(headFavRes.status).toBe(200)
+			expect(await headFavRes.text()).toBe('')
+			expect(headFavRes.headers.get('content-length')).toBe(String(Buffer.byteLength('FAVICON_OK')))
+			expect(headFavRes.headers.get('content-type')).toBeTruthy()
+			expect(headFavRes.headers.get('cache-control')).toBe('no-store')
+
+			const logoRes = await standalone.handle(new Request('http://localhost/images/logo.png'))
+			expect(logoRes.status).toBe(200)
+			expect(await logoRes.text()).toBe('LOGO_PNG_OK')
+
+			const headLogoRes = await standalone.handle(
+				new Request('http://localhost/images/logo.png', { method: 'HEAD' })
+			)
+			expect(headLogoRes.status).toBe(200)
+			expect(await headLogoRes.text()).toBe('')
+			expect(headLogoRes.headers.get('content-length')).toBe(String(Buffer.byteLength('LOGO_PNG_OK')))
+			expect(headLogoRes.headers.get('content-type')).toContain('image/png')
+			expect(headLogoRes.headers.get('cache-control')).toBe('no-store')
+
+			const clientRes = await standalone.handle(new Request('http://localhost/assets/client.js'))
+			expect(clientRes.status).toBe(200)
+			expect(await clientRes.text()).toBe('console.log("client")')
+
+			// Internal build artifacts, nested index.html, sourcemaps, and dotfiles MUST NOT be exposed
+			for (const hiddenPath of [
+				'/index.html',
+				'/images/index.html',
+				'/__dex-shell.html',
+				'/images/__dex-shell.html',
+				'/app.js.map',
+				'/images/logo.png.map',
+				'/server',
+				'/server.exe',
+				'/__ssg/index.html',
+				'/__ppr/dash/prelude.html',
+				'/.env',
+				'/.assetsignore',
+				'/images/.hidden',
+				'/api/health',
+			]) {
+				const res = await standalone.handle(new Request(`http://localhost${hiddenPath}`))
+				expect(res.status).toBe(404)
+			}
+
+			// Symlink escape -> 403; traversal/null/backslash -> 400
+			const escapeRes = await standalone.handle(new Request('http://localhost/escape.txt'))
+			expect(escapeRes.status).toBe(403)
+			expect(await escapeRes.text()).not.toContain('OUTSIDE_SECRET')
+
+			for (const badPath of ['/%2e%2e%5coutside-secret.txt', '/images/%5clogo.png', '/foo%00bar.txt']) {
+				const badRes = await standalone.handle(new Request(`http://localhost${badPath}`))
+				expect(badRes.status).toBe(400)
+			}
+			const normTraversalRes = await standalone.handle(new Request('http://localhost/%2e%2e/outside-secret.txt'))
+			expect(normTraversalRes.status).toBe(404)
+			expect(await normTraversalRes.text()).not.toContain('OUTSIDE_SECRET')
+
+			// Composed with API routes and dexSpaFallback: non-matching paths fall through cleanly
+			const fullApp = new Elysia()
+				.get('/api/health', () => ({ ok: true }))
+				.use(dexStaticAssets({ assetsDir, publicDir: buildDir, apiPrefix: '/api' }))
+				.use(dexSpaFallback({ indexHtmlPath: path.join(buildDir, 'index.html'), ssgDir }))
+
+			expect(await (await fullApp.handle(new Request('http://localhost/favicon.ico'))).text()).toBe('FAVICON_OK')
+			expect(await (await fullApp.handle(new Request('http://localhost/images/logo.png'))).text()).toBe('LOGO_PNG_OK')
+			expect(await (await fullApp.handle(new Request('http://localhost/api/health'))).json()).toEqual({ ok: true })
+			const spaRes = await fullApp.handle(
+				new Request('http://localhost/dashboard', { headers: { accept: 'text/html' } })
+			)
+			expect(spaRes.status).toBe(200)
+			expect(await spaRes.text()).toContain('SPA SHELL')
+
+			const serverSpaRes = await fullApp.handle(
+				new Request('http://localhost/server', { headers: { accept: 'text/html' } })
+			)
+			expect(await serverSpaRes.text()).not.toContain('BINARY_SECRET')
+
+			for (const blockedFallbackPath of ['/images/index.html', '/app.js.map', '/__dex-shell.html']) {
+				const res = await fullApp.handle(
+					new Request(`http://localhost${blockedFallbackPath}`, { headers: { accept: 'text/html' } })
+				)
+				expect(res.status).toBe(404)
+			}
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true })
 		}
 	})
 })

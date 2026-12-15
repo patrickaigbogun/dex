@@ -6,6 +6,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,24 +166,51 @@ func containsPathDir(pathEnv, dir string) bool {
 }
 
 func mergeEnv(base []string, extra map[string]string) []string {
+	return mergeEnvWithFold(base, extra, runtime.GOOS == "windows")
+}
+
+func mergeEnvWithFold(base []string, extra map[string]string, caseInsensitive bool) []string {
 	if len(extra) == 0 {
 		return base
 	}
+
+	extraKeys := make([]string, 0, len(extra))
+	for k := range extra {
+		extraKeys = append(extraKeys, k)
+	}
+	sort.Strings(extraKeys)
+
+	matchExtraKey := func(k string) (string, string, bool) {
+		if !caseInsensitive {
+			val, ok := extra[k]
+			return k, val, ok
+		}
+		for _, ek := range extraKeys {
+			if strings.EqualFold(k, ek) {
+				return ek, extra[ek], true
+			}
+		}
+		return "", "", false
+	}
+
 	result := make([]string, 0, len(base)+len(extra))
 	seen := make(map[string]bool, len(extra))
 	for _, entry := range base {
 		if k, _, ok := strings.Cut(entry, "="); ok {
-			if val, override := extra[k]; override {
-				result = append(result, k+"="+val)
-				seen[k] = true
+			if ek, val, override := matchExtraKey(k); override {
+				if !seen[ek] {
+					result = append(result, ek+"="+val)
+					seen[ek] = true
+				}
 				continue
 			}
 		}
 		result = append(result, entry)
 	}
-	for k, v := range extra {
+	for _, k := range extraKeys {
 		if !seen[k] {
-			result = append(result, k+"="+v)
+			result = append(result, k+"="+extra[k])
+			seen[k] = true
 		}
 	}
 	return result
@@ -288,7 +316,7 @@ func CmdStartWithOptions(projectRoot string, opts StartOptions) error {
 	if opts.Prod {
 		extraEnv["NODE_ENV"] = "production"
 	}
-	if opts.NoWatch {
+	if !opts.Prod && opts.NoWatch {
 		extraEnv["DEX_NO_WATCH"] = "1"
 	}
 	if os.Getenv("PORT") == "" && opts.ConfiguredPort > 0 {
@@ -299,8 +327,11 @@ func CmdStartWithOptions(projectRoot string, opts StartOptions) error {
 	if outDir == "" {
 		outDir = "build"
 	}
-	resolvedOutDir, err := core.SafeJoin(projectRoot, outDir)
+	resolvedOutDir, err := core.SafeJoinRel(projectRoot, outDir)
 	if err != nil {
+		return err
+	}
+	if err := core.AssertNoSymlinkPath(projectRoot, resolvedOutDir); err != nil {
 		return err
 	}
 

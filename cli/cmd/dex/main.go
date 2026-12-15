@@ -12,6 +12,7 @@ import (
 	"github.com/patrickaigbogun/dex/cli/internal/runner"
 	"github.com/patrickaigbogun/dex/cli/internal/saviour"
 	"github.com/patrickaigbogun/dex/cli/internal/scaffold"
+	"github.com/patrickaigbogun/dex/cli/internal/vcs"
 	"github.com/patrickaigbogun/dex/cli/internal/version"
 )
 
@@ -22,115 +23,116 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `dex
 
 Usage:
-  dex scaffold <dir>
-  dex install [--packages <list>] [--tag <tag>] [--no-install]
-  dex construct [--dry-run] [--no-install]
-  dex db <generate|migrate|push|studio>
-  dex sync [--dry-run] [--include-template] [--interactive]
-  dex template <list|cache|diff>
-  dex update [version] [--force]
-  dex prune
-  dex versions | dex list
-  dex use <version>
-  dex tag <patch|minor|major> [--no-push]
-  dex build
-  dex deploy <vercel|netlify|cloudflare|railway|render|docker> [--dry-run] [--prod]
-  dex start [-p]
-  dex pie [generate] [spec-url-or-file] [--out <path>] [--prefix <prefix>]
-  dex saviour [topic|--<topic>|--update|--helpme]
+  Project:
+    dex scaffold <dir>
+    dex construct [--dry-run] [--no-install]
+    dex sync [--dry-run] [--force]
+    dex template <list|cache|diff>
 
-Update options:
-  [version]                  Target version/tag (default: latest release)
-  --prerelease               Update to latest prerelease instead of stable release
-  --force                    Force re-download even if already on this version
+  Development & Shipping:
+    dex start [-p] [--no-watch]
+    dex build
+    dex deploy <vercel|netlify|cloudflare|railway|render|docker> [--dry-run] [--prod]
 
-Pie options:
-  --out <path>               Output file path (default: .dex/generated/api.ts)
-  --prefix <prefix>          Path prefix to strip from route tree (default: /api)
-  --url <baseUrl>            Default API base URL (default from config/core/ or env)
+  Data & Codegen:
+    dex db <generate|migrate|push|studio>
+    dex pie [generate] [spec-url-or-file] [--out <path>] [--prefix <prefix>]
+
+  Version Control:
+    dex tag <patch|minor|major> [--no-push]
+
+  CLI & Docs:
+    dex self <update|list|use|prune>
+    dex saviour [topic|--<topic>|--update|--helpme]
 
 Scaffold options:
-  --repo <owner/repo>        GitHub repo containing release templates
-  --tag <tag|latest>         Release tag (default: latest)
-  --prerelease               Resolve latest prerelease instead of stable release
+  --repo <owner/repo>           GitHub repo containing release templates
+  --tag <tag|latest>            Release tag (default: latest)
+  --prerelease                  Resolve latest prerelease instead of stable release
   --packages-repo <owner/repo>  GitHub repo containing dex-package-*.tgz assets
   --packages-tag <tag|latest>   Release tag for dex-package-*.tgz assets
-  --template <path>          Use local template .tgz instead of GitHub
-  --template-url <url>       Download template .tgz from a URL (skips GitHub)
-  --template-sha256 <hex>    Expected SHA-256 hex digest for --template-url
-  --no-install               Do not run bun install
-  --no-cache, --fresh        Bypass local template cache
-
-Install options:
-  --packages <list>          Comma-separated packages override (default: resolved from config/core/)
-  --tag <tag|latest>         Release tag (default: .dex/metadata.json or latest)
-  --prerelease               Resolve latest prerelease instead of stable release
-  --repo <owner/repo>        GitHub repo containing dex-package-*.tgz assets
-  --no-install               Do not run bun install
-  --no-cache, --fresh        Bypass local package cache
+  --template <path>             Use local template .tgz instead of GitHub
+  --template-url <url>          Download template .tgz from a URL (skips GitHub)
+  --template-sha256 <hex>       Expected SHA-256 hex digest for --template-url
+  --no-install                  Do not run bun install
+  --no-cache, --fresh           Bypass local template cache
 
 Construct options:
-  --dry-run                  Preview adapter stubs, env vars, and peer packages without modifying disk
-  --no-install               Do not run bun add for adapter peer dependencies
-
-DB options:
-  dex db generate            Generate Drizzle SQL migrations
-  dex db migrate             Apply Drizzle migrations
-  dex db push                Push Drizzle schema directly to database
-  dex db studio              Launch Drizzle Studio
+  --dry-run                     Preview packages, stubs, env vars, and deps without modifying disk
+  --no-install                  Do not run bun install or bun add
+  --tag <tag|latest>            Release tag for core packages (default: .dex/metadata.json or latest)
+  --prerelease                  Resolve latest prerelease instead of stable release
+  --repo <owner/repo>           GitHub repo containing dex-package-*.tgz assets
+  --no-cache, --fresh           Bypass local package cache
 
 Sync options:
-  --dry-run                  Print packages that would be upgraded/added without modifying disk
-  --include-template         Also sync upstream template file diffs
-  --interactive              Interactively select template files to sync (with --include-template)
-  --repo <owner/repo>        Template/package repo (default from .dex/metadata.json)
-  --tag <tag>                Release tag (default: latest)
-  --prerelease               Resolve latest prerelease instead of stable release
-  --force                    Force sync even if project is already on target version
-  --no-install               Do not run bun install
-  --no-cache, --fresh        Bypass local template cache
+  --dry-run                     Print packages that would be upgraded/added/skipped without modifying disk
+  --repo <owner/repo>           Package repo (default: patrickaigbogun/dex)
+  --tag <tag>                   Release tag (default: latest)
+  --prerelease                  Resolve latest prerelease instead of stable release
+  --force                       Overwrite locally modified packages and re-sync even if on target version
+  --no-install                  Do not run bun install
+  --no-cache, --fresh           Bypass local package cache
 
 Template options:
-  dex template list | ls     List official and locally cached templates
-  dex template cache list    List cached template tarballs and sizes
-  dex template cache clean [--all | <tag>]  Clear cached template tarballs
-  dex template diff [tag]    Show changed and deleted files for a template tag
+  dex template list | ls                     List official and locally cached templates
+  dex template cache list                    List cached template tarballs and sizes
+  dex template cache clean [--all | <tag>]   Clear cached template tarballs
+  dex template diff [tag]                    Show changed and deleted files for a template tag
 
 Start options:
-  -p                         Production mode (NODE_ENV=production)
-  --no-watch                 Disable file watchers in dev mode
+  -p                            Production mode (NODE_ENV=production)
+  --no-watch                    Disable file watchers in dev mode
 
 Deploy options:
-  --dry-run                  Prepare deployment artifacts without invoking provider CLI
-  --prod                     Deploy to production (passed through to provider CLI)
+  --dry-run                     Prepare deployment artifacts without invoking provider CLI
+  --prod                        Deploy to production (passed through to provider CLI)
 
-Saviour options:
-  [topic] | --<topic>        Show embedded/cached documentation for a topic or alias
-  --helpme                   List all available documentation topics
-  --update                   Refresh cached docs from https://framework.dexx.systems/docs/cli
+DB options:
+  dex db generate               Generate Drizzle SQL migrations
+  dex db migrate                Apply Drizzle migrations
+  dex db push                   Push Drizzle schema directly to database
+  dex db studio                 Launch Drizzle Studio
+
+Pie options:
+  --out <path>                  Output file path (default: .dex/generated/api.ts)
+  --prefix <prefix>             Path prefix to strip from route tree (default: /api)
+  --url <baseUrl>               Default API base URL (default from config/core/ or env)
 
 Tag options:
-  patch                      Bump SemVer patch (e.g. v0.1.44 -> v0.1.45)
-  minor                      Bump SemVer minor (e.g. v0.1.44 -> v0.2.0)
-  major                      Bump SemVer major (e.g. v0.1.44 -> v1.0.0)
-  --no-push                  Create git tag locally without pushing to origin
+  patch                         Bump SemVer patch (e.g. v0.1.44 -> v0.1.45)
+  minor                         Bump SemVer minor (e.g. v0.1.44 -> v0.2.0)
+  major                         Bump SemVer major (e.g. v0.1.44 -> v1.0.0)
+  --no-push                     Create git tag locally without pushing to origin
+
+Self options:
+  dex self update [version] [--force] [--prerelease]  Update dex CLI binary from GitHub Releases
+  dex self list                                       List installed CLI versions
+  dex self use <version>                              Switch active CLI version
+  dex self prune                                      Remove inactive installed CLI versions
+
+Saviour options:
+  [topic] | --<topic>           Show embedded/cached documentation for a topic or alias
+  --helpme                      List all available documentation topics
+  --update                      Refresh cached docs from https://framework.dexx.systems/docs/cli
 
 Version:
-  -v, --version              Show CLI version
-  --version -f               Show framework template version (if in scaffolded project)
+  -v, --version                 Show CLI version
+  --version -f                  Show framework template version (if in scaffolded project)
 
 Environment:
-  DEX_HOME                   Custom Dex directory (default: ~/.dex)
-  DEX_TEMPLATE_REPO          Default template repo (owner/repo)
-  DEX_TEMPLATE_TGZ           Local template .tgz path (skips GitHub)
-  DEX_TEMPLATE_URL           Template .tgz URL (skips GitHub)
-  DEX_TEMPLATE_SHA256        Expected SHA-256 hex digest for DEX_TEMPLATE_URL
-  DEX_PACKAGE_REPO           Package repo (owner/repo) for dex-package-*.tgz assets
-  DEX_PACKAGE_TAG            Release tag for dex-package-*.tgz (default: template tag)
-  DEX_CACHE_DIR              Optional cache directory for template downloads
-  DEX_TEMPLATE_CACHE_TTL_MS  TTL for cached 'latest' template (default: 1800000)
-  DEX_FETCH_TIMEOUT_MS       Network timeout for GitHub fetches (default: 30000)
-  GITHUB_TOKEN               Optional GitHub token (avoids rate limits)
+  DEX_HOME                      Custom Dex directory (default: ~/.dex)
+  DEX_CLI_REPO                  GitHub repo for dex self update (default: patrickaigbogun/dex)
+  DEX_TEMPLATE_REPO             Default template repo (owner/repo)
+  DEX_TEMPLATE_TGZ              Local template .tgz path (skips GitHub)
+  DEX_TEMPLATE_URL              Template .tgz URL (skips GitHub)
+  DEX_TEMPLATE_SHA256           Expected SHA-256 hex digest for DEX_TEMPLATE_URL
+  DEX_PACKAGE_REPO              Package repo (owner/repo) for dex-package-*.tgz assets
+  DEX_PACKAGE_TAG               Release tag for dex-package-*.tgz (default: template tag)
+  DEX_CACHE_DIR                 Optional cache directory for template downloads
+  DEX_TEMPLATE_CACHE_TTL_MS     TTL for cached 'latest' template (default: 1800000)
+  DEX_FETCH_TIMEOUT_MS          Network timeout for GitHub fetches (default: 30000)
+  GITHUB_TOKEN                  Optional GitHub token (avoids rate limits)
 `)
 }
 
@@ -172,7 +174,7 @@ func cmdPieGenerate(args core.ParsedArgs, positionalSpec string) error {
 		return errors.New("Missing OpenAPI spec. Provide spec URL/path: dex pie generate <url-or-path>, or set `spec` in config/core/api.ts")
 	}
 
-	outTS := args.GetFlag("out", "outTs")
+	outTS := args.GetFlag("out")
 	if outTS == "" {
 		outTS = cfg.OutAPITs
 	}
@@ -303,7 +305,7 @@ func run(argv []string) error {
 		cmd = args.Positional[0]
 	}
 
-	if args.HasFlag("v", "version") {
+	if cmd == "" && args.HasFlag("v", "version") {
 		showTemplate := args.HasFlag("f")
 		var cwd string
 		if showTemplate {
@@ -317,60 +319,26 @@ func run(argv []string) error {
 	}
 
 	if cmd == "" || cmd == "help" || args.HasFlag("h", "help") {
-		if cmd != "sync" && cmd != "install" && cmd != "construct" && cmd != "db" && cmd != "saviour" {
+		if cmd != "scaffold" && cmd != "construct" && cmd != "sync" && cmd != "template" && cmd != "db" && cmd != "self" && cmd != "saviour" {
 			printUsage(os.Stdout)
 			return nil
 		}
 	}
 
 	switch cmd {
-	case "update", "upgrade":
-		repo, err := core.RepoFromEnvOrFlag(args)
-		if err != nil {
-			return err
-		}
-		targetTag := ""
-		if len(args.Positional) > 1 {
-			targetTag = args.Positional[1]
-		}
-		if targetTag == "" {
-			targetTag = args.GetFlag("tag")
-		}
-		resolveFn := core.GetLatestReleaseTag
-		if args.HasFlag("prerelease") {
-			resolveFn = core.GetLatestPrereleaseTag
-		}
-		return version.CmdUpdate(
-			targetTag,
-			repo,
-			args.HasFlag("force"),
-			Version,
-			resolveFn,
-			core.DownloadToFile,
-		)
-
-	case "prune":
-		return version.CmdPrune()
-
-	case "versions", "list", "ls":
-		return version.CmdVersions()
-
-	case "use":
-		var verArg string
-		if len(args.Positional) > 1 {
-			verArg = args.Positional[1]
-		}
-		return version.CmdUse(verArg)
+	case "self":
+		return version.CmdSelf(args, Version)
 
 	case "scaffold":
-		if len(args.Positional) < 2 || args.Positional[1] == "" {
+		var dirArg string
+		if len(args.Positional) > 1 {
+			dirArg = args.Positional[1]
+		}
+		if !args.HasFlag("h", "help") && dirArg == "" {
 			printUsage(os.Stderr)
 			return errors.New("missing destination directory for scaffold")
 		}
-		return scaffold.CmdScaffold(args.Positional[1], args)
-
-	case "install":
-		return scaffold.CmdInstall(args)
+		return scaffold.CmdScaffold(dirArg, args)
 
 	case "construct":
 		return scaffold.CmdConstruct(args)
@@ -420,7 +388,7 @@ func run(argv []string) error {
 		}
 		return runner.CmdDeploy(found.Root, provider, args.HasFlag("dry-run"), args.HasFlag("prod"))
 
-	case "start", "dev":
+	case "start":
 		cwd, err := os.Getwd()
 		if err != nil {
 			return err
@@ -462,9 +430,9 @@ func run(argv []string) error {
 		if err != nil {
 			return err
 		}
-		return version.CmdTagWithOptions(kind, cwd, args.HasFlag("no-push"))
+		return vcs.CmdTagWithOptions(kind, cwd, args.HasFlag("no-push"))
 
-	case "pie", "api":
+	case "pie":
 		var sub string
 		if len(args.Positional) > 1 {
 			sub = args.Positional[1]

@@ -1,40 +1,33 @@
 package version
 
 import (
-	"os"
-	"os/exec"
-	"strings"
 	"testing"
 )
 
 func TestParseSemverLikeTag(t *testing.T) {
 	tests := []struct {
-		tag    string
+		tag         string
 		expectParts SemverParts
-		expectStrict bool
-		expectOk     bool
+		expectOk    bool
 	}{
-		{"v0.1.45", SemverParts{0, 1, 45}, true, true},
-		{"0.2.0", SemverParts{0, 2, 0}, true, true},
-		{"v1.2", SemverParts{1, 2, 0}, false, true},
-		{"v0.1.44.1", SemverParts{0, 1, 44}, false, true},
-		{"v1", SemverParts{}, false, false},
-		{"abc", SemverParts{}, false, false},
-		{"v1.a.3", SemverParts{}, false, false},
-		{"   ", SemverParts{}, false, false},
+		{"v0.1.45", SemverParts{0, 1, 45}, true},
+		{"0.2.0", SemverParts{0, 2, 0}, true},
+		{"v1.2", SemverParts{1, 2, 0}, true},
+		{"v0.1.44.1", SemverParts{0, 1, 44}, true},
+		{"v1", SemverParts{}, false},
+		{"abc", SemverParts{}, false},
+		{"v1.a.3", SemverParts{}, false},
+		{"   ", SemverParts{}, false},
 	}
 
 	for _, tt := range tests {
-		parts, strict, ok := ParseSemverLikeTag(tt.tag)
+		parts, ok := ParseSemverLikeTag(tt.tag)
 		if ok != tt.expectOk {
 			t.Errorf("ParseSemverLikeTag(%q) ok = %v, expected %v", tt.tag, ok, tt.expectOk)
 			continue
 		}
 		if !ok {
 			continue
-		}
-		if strict != tt.expectStrict {
-			t.Errorf("ParseSemverLikeTag(%q) strict = %v, expected %v", tt.tag, strict, tt.expectStrict)
 		}
 		if parts != tt.expectParts {
 			t.Errorf("ParseSemverLikeTag(%q) parts = %v, expected %v", tt.tag, parts, tt.expectParts)
@@ -54,6 +47,25 @@ func TestCompareSemver(t *testing.T) {
 	}
 }
 
+func TestCompareSemverFull(t *testing.T) {
+	a, okA := ParseSemverFull("v0.7.0-rc.1")
+	b, okB := ParseSemverFull("v0.7.0")
+	c, okC := ParseSemverFull("v0.7.0-alpha.2")
+	d, okD := ParseSemverFull("v0.10.0")
+	if !okA || !okB || !okC || !okD {
+		t.Fatalf("expected valid SemverFull parses")
+	}
+	if CompareSemverFull(c, a) >= 0 {
+		t.Errorf("expected v0.7.0-alpha.2 < v0.7.0-rc.1")
+	}
+	if CompareSemverFull(a, b) >= 0 {
+		t.Errorf("expected v0.7.0-rc.1 < v0.7.0")
+	}
+	if CompareSemverFull(b, d) >= 0 {
+		t.Errorf("expected v0.7.0 < v0.10.0")
+	}
+}
+
 func TestFormatSemverTag(t *testing.T) {
 	if s := FormatSemverTag(SemverParts{0, 2, 1}); s != "v0.2.1" {
 		t.Errorf("FormatSemverTag returned %q, expected 'v0.2.1'", s)
@@ -62,7 +74,7 @@ func TestFormatSemverTag(t *testing.T) {
 
 func TestBumpSemver(t *testing.T) {
 	curr := SemverParts{0, 1, 44}
-	
+
 	patch, err := BumpSemver(curr, "patch")
 	if err != nil || patch != (SemverParts{0, 1, 45}) {
 		t.Errorf("Bump patch failed: %v, %v", patch, err)
@@ -82,39 +94,4 @@ func TestBumpSemver(t *testing.T) {
 	if err == nil {
 		t.Error("Expected error on invalid bump kind")
 	}
-}
-
-func TestCmdTag(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "dex-git-test-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tmpDir)
-
-	runGit := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = tmpDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s failed: %v (%s)", strings.Join(args, " "), err, string(out))
-		}
-	}
-
-	runGit("init")
-	runGit("config", "user.name", "Test User")
-	runGit("config", "user.email", "test@example.com")
-	runGit("commit", "--allow-empty", "-m", "initial")
-	runGit("tag", "v0.1.0")
-
-	err = CmdTag("patch", tmpDir)
-	if err != nil {
-		t.Fatalf("CmdTag failed: %v", err)
-	}
-
-	cmd := exec.Command("git", "tag", "--list")
-	cmd.Dir = tmpDir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertExactTagLines(t, string(out), []string{"v0.1.0", "v0.1.1"})
 }

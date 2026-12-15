@@ -38,9 +38,26 @@ export default createDrizzleConfig(
 `, schemaPath)
 }
 
+func drizzleSchemaStub() string {
+	return `import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+
+export const example = sqliteTable('example', {
+	id: integer('id').primaryKey({ autoIncrement: true }),
+	name: text('name').notNull(),
+})
+`
+}
+
 var knownAdapters = []string{"db", "auth", "storage", "mail", "cache", "queue"}
 
 var knownDeployTargets = []string{"vercel", "docker", "cloudflare", "netlify", "railway", "render"}
+
+var coreConfigCandidates = []string{
+	filepath.Join("config", "core", "index.ts"),
+	filepath.Join("config", "core", "index.js"),
+	filepath.Join("config", "core", "index.mjs"),
+	filepath.Join("config", "core", "index.json"),
+}
 
 var adapterConfigCandidates = []string{
 	filepath.Join("config", "adapters", "index.ts"),
@@ -88,7 +105,7 @@ func adapterStubBody(name string, spec adapterSpec, ext string) string {
 
 var adapterSpecs = map[string]adapterSpec{
 	"db": {
-		deps:    []string{"@dex/adapter-db", "drizzle-orm"},
+		deps:    []string{"drizzle-orm"},
 		devDeps: []string{"drizzle-kit"},
 		envVars: []envVarEntry{
 			{Key: "DATABASE_URL", DefaultVal: "file:./dex.db"},
@@ -220,6 +237,10 @@ func findConfigPath(root string, candidates []string) string {
 		}
 	}
 	return ""
+}
+
+func findCoreConfigPath(root string) string {
+	return findConfigPath(root, coreConfigCandidates)
 }
 
 func findAdaptersConfigPath(root string) string {
@@ -664,22 +685,26 @@ func collectAdapterDevDeps(enabled []string) []string {
 	return collectSpecDeps(enabled, func(s adapterSpec) []string { return s.devDeps })
 }
 
-// CmdConstruct reconciles enabled adapters from config/adapters/index.{ts,js,mjs,json}
-// and enabled deploy targets from config/deploy/index.{ts,js,mjs,json},
-// scaffolds missing override stubs, appends missing env placeholders
-// to root .env.example, and installs adapter peer dependencies via bun add.
+// CmdConstruct reconciles the entire config/ directory (config/core/, config/adapters/,
+// config/deploy/): installs enabled core packages and starter files, scaffolds missing
+// adapter/deploy stubs (including drizzle.config.* and ./db/schema.*), updates .env.example,
+// and installs peer dependencies.
 func CmdConstruct(args core.ParsedArgs) error {
 	if args.HasFlag("h", "help") {
 		fmt.Print(`
 Usage: dex construct [options]
 
-Construct enabled adapters declared in config/adapters/index.{ts,js,mjs,json}
-and deploy targets declared in config/deploy/index.{ts,js,mjs,json}.
+Reconcile config/core/, config/adapters/, and config/deploy/ for the project.
 
 Options:
-  --dry-run     Preview stubs, env vars, and packages without modifying disk
-  --no-install  Do not run bun add for adapter peer dependencies
-  -h, --help    Show help
+  --dry-run            Preview packages, starter files, stubs, env vars, and deps without modifying disk
+  --no-install         Do not run bun install or bun add
+  --tag <tag>          Target release tag for core packages (default: .dex/metadata.json or latest)
+  --prerelease         Resolve latest prerelease instead of stable release
+  --force              Overwrite locally modified packages
+  --repo <owner/repo>  GitHub repo containing dex-package-*.tgz assets (default: patrickaigbogun/dex)
+  --no-cache, --fresh  Bypass local package cache
+  -h, --help           Show help
 `)
 		return nil
 	}
@@ -702,10 +727,11 @@ Options:
 		return err
 	}
 
+	coreCfgPath := findCoreConfigPath(root)
 	adaptersCfgPath := findAdaptersConfigPath(root)
 	deployCfgPath := findDeployConfigPath(root)
-	if adaptersCfgPath == "" && deployCfgPath == "" {
-		fmt.Println("No config/adapters/index.ts or config/deploy/index.ts (also supports .js, .mjs, .json) found; nothing to construct.")
+	if coreCfgPath == "" && adaptersCfgPath == "" && deployCfgPath == "" {
+		fmt.Println("No config/core/index.ts, config/adapters/index.ts, or config/deploy/index.ts (also supports .js, .mjs, .json) found; nothing to construct.")
 		return nil
 	}
 
@@ -725,13 +751,88 @@ Options:
 		}
 	}
 
-	if len(enabledAdapters) == 0 && len(enabledDeploy) == 0 {
+	if coreCfgPath == "" && len(enabledAdapters) == 0 && len(enabledDeploy) == 0 {
 		fmt.Println("No enabled adapters or deploy targets found; nothing to construct.")
 		return nil
 	}
 
 	dryRun := args.HasFlag("dry-run")
 	noInstall := args.HasFlag("no-install")
+	noCache := args.HasFlag("no-cache", "fresh")
+	force := args.HasFlag("force")
+
+	var (
+		corePackages      []string
+		candidatePackages []string
+		packagesToInstall []string
+		skippedSet        map[string]bool
+		starterFiles      []starterFile
+		meta              *core.DexMetadata
+		pkgRepo           string
+		targetTag         string
+		prerelease        bool
+	)
+	if coreCfgPath != "" {
+		corePackages = core.ResolveEnabledPackages(root)
+		for _, p := range corePackages {
+			if err := validatePackageName(p); err != nil {
+				return err
+			}
+		}
+
+		meta, err = core.GetTemplateMetadata(root)
+		if err != nil {
+			return err
+		}
+
+		rawExplicitTag := args.GetFlag("tag", "packages-tag")
+		if rawExplicitTag == "" {
+			rawExplicitTag = os.Getenv("DEX_PACKAGE_TAG")
+		}
+		explicitTag, err := normalizeAndValidateTagInput(rawExplicitTag)
+		if err != nil {
+			return err
+		}
+		explicitPrerelease := args.HasFlag("prerelease")
+		if explicitTag != "" || explicitPrerelease {
+			candidatePackages = append(candidatePackages, corePackages...)
+		} else {
+			for _, pkg := range corePackages {
+				if !fileExists(filepath.Join(root, "packages", pkg, "package.json")) {
+					candidatePackages = append(candidatePackages, pkg)
+				}
+			}
+		}
+
+		if len(candidatePackages) > 0 {
+			prerelease = explicitPrerelease
+			if !prerelease && explicitTag == "" && meta != nil && meta.Channel == "prerelease" {
+				prerelease = true
+			}
+
+			targetTag = explicitTag
+			if targetTag == "" && !explicitPrerelease && meta != nil {
+				if meta.ReleaseTag != "" && meta.ReleaseTag != "unknown" {
+					targetTag = meta.ReleaseTag
+				} else if meta.Version != "" && meta.Version != "unknown" {
+					targetTag = meta.Version
+				}
+			}
+			if targetTag == "prerelease" {
+				prerelease = true
+			}
+
+			packagesToInstall, skippedSet, _ = filterModifiedPackages(root, candidatePackages, meta, force)
+			if len(packagesToInstall) > 0 {
+				pkgRepo, err = resolvePackageRepo(args)
+				if err != nil {
+					return err
+				}
+			}
+		}
+
+		starterFiles = plannedStarterFiles(root, corePackages)
+	}
 
 	type fileAction struct {
 		path    string
@@ -743,7 +844,7 @@ Options:
 	adapterExt := resolveStubExt(adaptersCfgPath, root)
 	deployExt := resolveStubExt(deployCfgPath, root)
 
-	files := make([]fileAction, 0, len(enabledAdapters)+len(enabledDeploy)+1)
+	files := make([]fileAction, 0, len(enabledAdapters)+len(enabledDeploy)+2)
 	for _, name := range enabledAdapters {
 		spec, ok := adapterSpecs[name]
 		if !ok {
@@ -767,6 +868,15 @@ Options:
 			exists:  fileExists(drizzlePath),
 			content: drizzleConfigStub(adapterExt),
 		})
+
+		schemaRel := filepath.Join("db", "schema"+adapterExt)
+		schemaPath := filepath.Join(root, schemaRel)
+		files = append(files, fileAction{
+			path:    schemaPath,
+			relPath: schemaRel,
+			exists:  fileExists(schemaPath),
+			content: drizzleSchemaStub(),
+		})
 	}
 	for _, target := range enabledDeploy {
 		rel := filepath.Join("config", "deploy", target+deployExt)
@@ -789,6 +899,46 @@ Options:
 	devDeps := collectAdapterDevDeps(enabledAdapters)
 
 	if dryRun {
+		if coreCfgPath != "" {
+			tagLabel := targetTag
+			if tagLabel == "" {
+				if prerelease {
+					tagLabel = "prerelease"
+				} else {
+					tagLabel = "latest"
+				}
+			} else if tagLabel != "latest" && tagLabel != "prerelease" {
+				tagLabel = normalizeVersionTag(tagLabel)
+			}
+			fmt.Printf("\nDry run — core packages (%s): %s\n", tagLabel, strings.Join(corePackages, ", "))
+			if len(packagesToInstall) == 0 && len(skippedSet) == 0 {
+				fmt.Println("  skip  packages/* (all enabled packages present)")
+			} else {
+				for _, pkg := range candidatePackages {
+					if skippedSet[pkg] {
+						fmt.Printf("  skip  packages/%s (local modifications; pass --force to overwrite)\n", pkg)
+					} else if fileExists(filepath.Join(root, "packages", pkg, "package.json")) {
+						fmt.Printf("  sync  packages/%s (%s)\n", pkg, tagLabel)
+					} else {
+						fmt.Printf("  add   packages/%s (%s)\n", pkg, tagLabel)
+					}
+				}
+			}
+			for _, sf := range starterFiles {
+				if sf.exists {
+					fmt.Printf("  skip  %s (already exists)\n", sf.relPath)
+				} else {
+					fmt.Printf("  create %s\n", sf.relPath)
+				}
+			}
+			if len(packagesToInstall) > 0 {
+				if noInstall {
+					fmt.Println("  skip  bun install (--no-install)")
+				} else {
+					fmt.Println("  run   bun install")
+				}
+			}
+		}
 		if len(enabledAdapters) > 0 {
 			fmt.Printf("\nDry run — enabled adapters: %s\n", strings.Join(enabledAdapters, ", "))
 		}
@@ -834,15 +984,93 @@ Options:
 		return nil
 	}
 
-	if err := core.StepRun("Scaffold config stubs", func() error {
-		for _, f := range files {
-			if err := writeFileIfMissing(root, f.path, f.content); err != nil {
-				return fmt.Errorf("failed to write %s: %w", f.relPath, err)
+	if coreCfgPath != "" {
+		for _, pkg := range candidatePackages {
+			if skippedSet[pkg] {
+				fmt.Fprintf(os.Stderr, "⚠ Skipping packages/%s: local modifications detected. Pass --force to overwrite.\n", pkg)
 			}
 		}
-		return nil
-	}); err != nil {
-		return err
+		if len(packagesToInstall) > 0 {
+			if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
+				targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
+					rel, err := resolveReleaseTag(pkgRepo, prerelease)
+					if err != nil || rel == "" {
+						if err != nil {
+							return "", err
+						}
+						return "", fmt.Errorf("could not determine latest release tag for %s", pkgRepo)
+					}
+					return rel, nil
+				})
+				if err != nil {
+					return err
+				}
+			}
+			targetTag = normalizeVersionTag(targetTag)
+			if err := core.ValidateTag(targetTag); err != nil {
+				return err
+			}
+
+			channel := "latest"
+			if prerelease {
+				channel = "prerelease"
+			}
+
+			var existingHashes map[string]string
+			if meta != nil {
+				existingHashes = meta.PackageHashes
+			}
+
+			if err := core.StepRun(fmt.Sprintf("Install framework packages (%s@%s)", pkgRepo, targetTag), func() error {
+				versions, newHashes, err := downloadAndExtractPackages(root, pkgRepo, targetTag, packagesToInstall, noCache)
+				if err != nil {
+					return err
+				}
+				allPackages := detectInstalledPackages(root)
+				if err := writePackagesIndex(root, allPackages); err != nil {
+					return err
+				}
+				if err := updateProjectPackageJSON(root, allPackages, versions, true); err != nil {
+					return err
+				}
+				mergedHashes := mergePackageHashes(existingHashes, newHashes)
+				return core.WriteDexMetadataWithHashes(root, targetTag, targetTag, channel, mergedHashes)
+			}); err != nil {
+				return err
+			}
+		} else if len(corePackages) > 0 && !fileExists(filepath.Join(root, "packages", "index.ts")) {
+			if err := writePackagesIndex(root, detectInstalledPackages(root)); err != nil {
+				return err
+			}
+		}
+
+		hasMissingStarter := false
+		for _, sf := range starterFiles {
+			if !sf.exists {
+				hasMissingStarter = true
+				break
+			}
+		}
+		if hasMissingStarter {
+			if err := core.StepRun("Scaffold missing starter files", func() error {
+				return scaffoldMissingStarterFiles(root, corePackages)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(files) > 0 {
+		if err := core.StepRun("Scaffold config stubs", func() error {
+			for _, f := range files {
+				if err := writeFileIfMissing(root, f.path, f.content); err != nil {
+					return fmt.Errorf("failed to write %s: %w", f.relPath, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	if len(missingEnv) > 0 {
@@ -857,6 +1085,11 @@ Options:
 	}
 
 	if !noInstall {
+		if len(packagesToInstall) > 0 {
+			if err := runBunInstall(root); err != nil {
+				return err
+			}
+		}
 		if len(deps) > 0 {
 			if err := runBunAddFunc(root, deps, false); err != nil {
 				return err
@@ -869,15 +1102,24 @@ Options:
 		}
 	}
 
-	switch {
-	case len(enabledAdapters) > 0 && len(enabledDeploy) > 0:
-		fmt.Printf("\nConstructed %d adapter(s) (%s) and %d deploy target(s) (%s) ✓\n",
-			len(enabledAdapters), strings.Join(enabledAdapters, ", "),
-			len(enabledDeploy), strings.Join(enabledDeploy, ", "))
-	case len(enabledAdapters) > 0:
-		fmt.Printf("\nConstructed %d adapter(s) (%s) ✓\n", len(enabledAdapters), strings.Join(enabledAdapters, ", "))
-	default:
-		fmt.Printf("\nConstructed %d deploy target(s) (%s) ✓\n", len(enabledDeploy), strings.Join(enabledDeploy, ", "))
+	var parts []string
+	if len(packagesToInstall) > 0 {
+		parts = append(parts, fmt.Sprintf("%d package(s) (%s)", len(packagesToInstall), targetTag))
+	}
+	if len(enabledAdapters) > 0 {
+		parts = append(parts, fmt.Sprintf("%d adapter(s) (%s)", len(enabledAdapters), strings.Join(enabledAdapters, ", ")))
+	}
+	if len(enabledDeploy) > 0 {
+		parts = append(parts, fmt.Sprintf("%d deploy target(s) (%s)", len(enabledDeploy), strings.Join(enabledDeploy, ", ")))
+	}
+	if len(parts) == 0 {
+		if len(skippedSet) > 0 {
+			fmt.Println("\nNo packages upgraded (all modified packages skipped; pass --force to overwrite).")
+		} else {
+			fmt.Println("\nProject is already up to date ✓")
+		}
+	} else {
+		fmt.Printf("\nConstructed %s ✓\n", strings.Join(parts, ", "))
 	}
 	return nil
 }

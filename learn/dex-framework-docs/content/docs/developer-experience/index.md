@@ -34,7 +34,7 @@ If you are building custom tooling around Dex, `@dex/dev` exports the underlying
 |---|---|
 | `dexDev(opts)` | Runs route/layout generation (`watchFsRoutes`) and client building/watching (`dexBuildClient` + `startDevClientWatcher` on `.dex/generated/client-entry.tsx`) in-process, and spawns `styles:watch` and `server:dev` (`@dex/core/server-dev`) via `spawnGroup`. |
 | `dexBuild(opts)` | Runs the 6-stage production build pipeline: in-process route/layout generation to `.dex/generated/*`, directory prep, `ssg` (`build/__ssg/`) and `ppr` (`build/__ppr/`) prerendering, CSS, in-process client bundling on `.dex/generated/client-entry.tsx` with hash busting, and standalone server compilation on `.dex/generated/prod-server-entry.ts`. |
-| `dexPrepareBuild(opts)` | Cleans and creates `build/`, `build/assets/`, and copies `web/public/index.html` to `build/index.html`. |
+| `dexPrepareBuild(opts)` | Cleans and creates `build/`, `build/assets/`, copies static assets from `web/public/`, and writes the auto-generated `build/index.html` shell. |
 | `dexPrerender(opts)` | Prerenders static `ssg` routes into `build/__ssg/` and `ppr` shells into `build/__ppr/` with `<RouterContext.Provider>`, `<head>` metadata, and Google Fonts. |
 | `dexBuildClient(opts)` | Bundles `.dex/generated/client-entry.tsx` in-process via `Bun.build` (`splitting: true`, `format: 'esm'`, `minify: true`) into `build/assets/`. |
 | `dexBuildServer(opts)` | Compiles `.dex/generated/prod-server-entry.ts` in-process via `Bun.build({ compile })` into the standalone `build/server` binary. |

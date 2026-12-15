@@ -1,14 +1,18 @@
 import { Elysia } from 'elysia';
 import { type DexFontsConfig } from './fonts';
 import { type DexHeadMeta } from './render';
-/**
- * Serve static assets from a directory at `/assets/*`.
- */
-export declare function dexAssetsRoute(opts: {
+export interface DexAssetsRouteOptions {
     assetsDir: string;
+    publicDir?: string;
+    apiPrefix?: string;
     cacheControlProd?: string;
     cacheControlDev?: string;
-}): Elysia<"", {
+    cacheControlPublicProd?: string;
+}
+/**
+ * Serve static assets from `assetsDir` at `/assets/*` and optionally safe root-level static files from `publicDir`.
+ */
+export declare function dexAssetsRoute(opts: DexAssetsRouteOptions): Elysia<"", {
     decorator: {};
     store: {};
     derive: {};
@@ -60,12 +64,67 @@ export declare function dexAssetsRoute(opts: {
     schema: {};
     standaloneSchema: {};
     response: {};
+}> | Elysia<"", {
+    decorator: {};
+    store: {};
+    derive: {};
+    resolve: {};
+}, {
+    typebox: {};
+    error: {};
+}, {
+    schema: {};
+    standaloneSchema: {};
+    macro: {};
+    macroFn: {};
+    parser: {};
+    response: {};
+}, {
+    assets: {
+        "*": {
+            get: {
+                body: unknown;
+                params: {
+                    "*": string;
+                } & {};
+                query: unknown;
+                headers: unknown;
+                response: {
+                    200: "Forbidden" | Bun.BunFile | "Bad asset path" | "Not Found";
+                    422: {
+                        type: "validation";
+                        on: string;
+                        summary?: string;
+                        message?: string;
+                        found?: unknown;
+                        property?: string;
+                        expected?: string;
+                    };
+                };
+            };
+        };
+    };
+}, {
+    derive: {};
+    resolve: {};
+    schema: {};
+    standaloneSchema: {};
+    response: {};
+}, {
+    derive: {};
+    resolve: {};
+    schema: {};
+    standaloneSchema: {};
+    response: {
+        200: Response | "Forbidden" | Bun.BunFile | "Bad asset path" | "Not Found";
+    };
 }>;
+export declare const dexStaticAssets: typeof dexAssetsRoute;
 /**
  * Dev-only SSE endpoint for triggering a client reload.
  *
  * Callers may pass `watchFiles` and `watchDirs` explicitly; omitted values
- * default to `web/public/assets/*` relative to `process.cwd()`.
+ * default to `.dex/generated/assets/*` relative to `process.cwd()`.
  */
 export declare function dexDevReloadRouter(opts?: {
     watchFiles?: string[];

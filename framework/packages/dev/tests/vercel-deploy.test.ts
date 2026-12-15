@@ -624,4 +624,103 @@ export default function Boom() { return <main>Boom</main> }
 			await rm(dir, { recursive: true, force: true })
 		}
 	})
+
+	test('dexBuildVercel builds cleanly without web/public/index.html and copies public static files', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-no-html-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+			await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+			await mkdir(path.join(dir, 'web', 'public', 'images'), { recursive: true })
+
+			await writeFile(path.join(dir, 'web', 'public', 'favicon.ico'), 'FAVICON_DATA', 'utf8')
+			await writeFile(path.join(dir, 'web', 'public', 'images', 'logo.png'), 'LOGO_DATA', 'utf8')
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'index.tsx'),
+				`export default function Home() { return <main>Vercel Without IndexHtml</main> }\n`,
+				'utf8'
+			)
+
+			const { outputDir } = await dexBuildVercel({ rootDir: dir })
+			const staticIndexHtml = path.join(outputDir, 'static', 'index.html')
+			expect(existsSync(staticIndexHtml)).toBe(true)
+			const html = await readFile(staticIndexHtml, 'utf8')
+			expect(html).not.toContain('/__dev/reload')
+			expect(html).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+			expect(await readFile(path.join(outputDir, 'static', 'favicon.ico'), 'utf8')).toBe('FAVICON_DATA')
+			expect(await readFile(path.join(outputDir, 'static', 'images', 'logo.png'), 'utf8')).toBe('LOGO_DATA')
+			expect(existsSync(path.join(outputDir, 'static', 'assets', 'client.js'))).toBe(true)
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	})
+
+	test('hasServerRoutes + hasSubdomains excludes only SSG HTML paths and preserves custom web/public/*.html', async () => {
+		const dir = await mkdtemp(path.join(os.tmpdir(), 'dex-vercel-custom-html-subdomains-'))
+		try {
+			await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+			await mkdir(path.join(dir, 'config', 'core'), { recursive: true })
+			await mkdir(path.join(dir, 'web', 'public', 'legal'), { recursive: true })
+			await mkdir(path.join(dir, 'web', 'pages', 'blog'), { recursive: true })
+			await mkdir(path.join(dir, 'web', 'pages', 'admin'), { recursive: true })
+
+			await writeFile(
+				path.join(dir, 'config', 'core', 'index.ts'),
+				`export default {
+	server: {
+		subdomains: { blog: '/blog' },
+		allowedHosts: ['example.com', 'blog.example.com'],
+	},
+}\n`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'public', 'google-verify.html'),
+				'google-site-verification: abc123',
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'public', 'legal', 'terms.html'),
+				'<!doctype html><html><body>Custom Terms HTML</body></html>',
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'ssg' }
+export default function Home() { return <main>SSG Root</main> }
+`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'blog', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'ssg' }
+export default function Blog() { return <main>SSG Blog</main> }
+`,
+				'utf8'
+			)
+			await writeFile(
+				path.join(dir, 'web', 'pages', 'admin', 'index.tsx'),
+				`export const metadata = { renderStrategy: 'ssr' }
+export default function Admin() { return <main>SSR Admin</main> }
+`,
+				'utf8'
+			)
+
+			const { outputDir } = await dexBuildVercel({ rootDir: dir })
+
+			// SSG HTML paths (index.html and blog/index.html) and internal __dex-shell.html must be excluded
+			expect(existsSync(path.join(outputDir, 'static', 'index.html'))).toBe(false)
+			expect(existsSync(path.join(outputDir, 'static', 'blog', 'index.html'))).toBe(false)
+			expect(existsSync(path.join(outputDir, 'static', '__dex-shell.html'))).toBe(false)
+
+			// Custom static HTML files from web/public/ must remain served in static/
+			expect(await readFile(path.join(outputDir, 'static', 'google-verify.html'), 'utf8')).toBe(
+				'google-site-verification: abc123'
+			)
+			expect(await readFile(path.join(outputDir, 'static', 'legal', 'terms.html'), 'utf8')).toBe(
+				'<!doctype html><html><body>Custom Terms HTML</body></html>'
+			)
+		} finally {
+			await rm(dir, { recursive: true, force: true })
+		}
+	})
 })

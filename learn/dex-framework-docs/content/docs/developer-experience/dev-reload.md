@@ -37,7 +37,7 @@ When running `dex start`, `createDevServer` (`@dex/core/server-dev`) reads your 
 
 ## Browser listener
 
-`web/public/index.html` opens an `EventSource` connection to `/__dev/reload` and reloads the page once when a `reload` event arrives:
+Dex generates the HTML shell automatically (no `web/public/index.html` boilerplate required). In development mode, the generated shell opens an `EventSource` connection to `/__dev/reload` and reloads the page once when a `reload` event arrives:
 
 ```html
 <script>

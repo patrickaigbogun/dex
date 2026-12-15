@@ -45,9 +45,9 @@ func TestDeployCommandHint(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got := deployCommandHint(tc.provider, tc.prod)
+		got := deployCommandHintForOutDir(tc.provider, tc.prod, "build")
 		if got != tc.want {
-			t.Errorf("deployCommandHint(%q, %v) = %q, want %q", tc.provider, tc.prod, got, tc.want)
+			t.Errorf("deployCommandHintForOutDir(%q, %v, %q) = %q, want %q", tc.provider, tc.prod, "build", got, tc.want)
 		}
 	}
 }

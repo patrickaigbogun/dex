@@ -52,26 +52,60 @@ func TestRunHelpAndVersion(t *testing.T) {
 		t.Fatalf("expected --version stdout %q, got %q", "dex "+Version, strings.TrimSpace(out))
 	}
 
-	for _, args := range [][]string{{"--help"}, {"pie", "--help"}, {"api", "-h"}} {
+	for _, args := range [][]string{
+		{"--help"},
+		{"pie", "--help"},
+		{"scaffold", "--help"},
+		{"template", "-h"},
+		{"self", "--help"},
+	} {
 		helpOut, _, helpErr := captureOutput(t, func() error {
 			return run(args)
 		})
 		if helpErr != nil {
 			t.Fatalf("expected %v to succeed, got %v", args, helpErr)
 		}
-		if !strings.Contains(helpOut, "Usage:") || !strings.Contains(helpOut, "dex pie") {
+		if !strings.Contains(helpOut, "Usage:") {
 			t.Fatalf("expected usage text in stdout for %v, got:\n%s", args, helpOut)
 		}
 	}
 
-	_, errOut, unknownErr := captureOutput(t, func() error {
-		return run([]string{"unknown-cmd"})
+	// Verify grouped top-level help structure
+	topHelp, _, _ := captureOutput(t, func() error {
+		return run([]string{"--help"})
 	})
-	if unknownErr == nil || !strings.Contains(unknownErr.Error(), "Unknown command: unknown-cmd") {
-		t.Fatalf("expected 'Unknown command: unknown-cmd' error, got %v", unknownErr)
+	for _, want := range []string{
+		"Project:",
+		"Development & Shipping:",
+		"Data & Codegen:",
+		"Version Control:",
+		"CLI & Docs:",
+		"dex self <update|list|use|prune>",
+	} {
+		if !strings.Contains(topHelp, want) {
+			t.Fatalf("expected top-level --help to contain %q, got:\n%s", want, topHelp)
+		}
 	}
-	if !strings.Contains(errOut, "Usage:") {
-		t.Fatalf("expected usage text on stderr for unknown command, got:\n%s", errOut)
+
+	// Verify removed commands and aliases fail with Unknown command
+	for _, removed := range []string{"install", "update", "upgrade", "use", "versions", "list", "ls", "prune", "dev", "api", "unknown-cmd"} {
+		_, errOut, unknownErr := captureOutput(t, func() error {
+			return run([]string{removed})
+		})
+		if unknownErr == nil || !strings.Contains(unknownErr.Error(), "Unknown command: "+removed) {
+			t.Fatalf("expected 'Unknown command: %s' error, got %v", removed, unknownErr)
+		}
+		if !strings.Contains(errOut, "Usage:") {
+			t.Fatalf("expected usage text on stderr for %q, got:\n%s", removed, errOut)
+		}
+	}
+
+	// Verify `dex saviour --version` is NOT hijacked by top-level --version
+	savOut, _, savErr := captureOutput(t, func() error {
+		return run([]string{"saviour", "--version"})
+	})
+	if savErr == nil || strings.Contains(savOut, "dex "+Version) {
+		t.Fatalf("expected `dex saviour --version` not to be hijacked by CLI version, out=%q err=%v", savOut, savErr)
 	}
 }
 
@@ -182,6 +216,26 @@ func TestCmdDB_PassthroughAndValidation(t *testing.T) {
 	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
 	if !reflect.DeepEqual(lines[1:], []string{"x", "drizzle-kit", "push", "--force"}) {
 		t.Fatalf("expected x drizzle-kit push --force passthrough, got %v", lines[1:])
+	}
+
+	// `dex db generate --version` must NOT be hijacked by CLI --version
+	_ = os.Remove(logFile)
+	dbVerOut, _, err := captureOutput(t, func() error {
+		return run([]string{"db", "generate", "--version"})
+	})
+	if err != nil {
+		t.Fatalf("expected `dex db generate --version` to pass through to drizzle-kit, got %v", err)
+	}
+	if strings.Contains(dbVerOut, "dex "+Version) {
+		t.Fatalf("expected `dex db generate --version` NOT to print CLI version, got %q", dbVerOut)
+	}
+	raw, err = os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("expected drizzle-kit to be invoked for `dex db generate --version`: %v", err)
+	}
+	lines = strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if !reflect.DeepEqual(lines[1:], []string{"x", "drizzle-kit", "generate", "--version"}) {
+		t.Fatalf("expected x drizzle-kit generate --version passthrough, got %v", lines[1:])
 	}
 }
 

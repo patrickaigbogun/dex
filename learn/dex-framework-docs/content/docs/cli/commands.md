@@ -1,44 +1,25 @@
 ---
 title: "Commands"
-description: "Reference for all dex CLI commands including start, build, construct, db, install, sync, deploy, pie, and saviour."
+description: "Reference for all dex CLI commands grouped by project, development and shipping, data and codegen, version control, and CLI and docs."
 ---
 
 # CLI Commands
 
-Every stage of working with Dex is designed to run cleanly from the terminal. Whether you are building by hand or working alongside an agent, these commands cover local development, adding capabilities, database changes, reading documentation, and production builds.
+Every stage of working with Dex is designed to run cleanly from the terminal. Whether you are building by hand or working alongside an agent, commands are grouped by responsibility across project setup, development and shipping, data and codegen, version control, and CLI and docs.
 
-## Development and Production
+## Project
 
-### `dex start`
+### `dex scaffold <dir>`
 
-Start the local development server and file watchers (`dex dev` works as an alias):
-
-```bash
-dex start
-dex start --no-watch   # Disable file watchers
-```
-
-### `dex build`
-
-Compile production client bundles, stylesheets, pre-rendered HTML and PPR shells, and the `build/server` executable:
+Create a new Dex workspace from an official release template, local cache, or archive path. See [Scaffold](./scaffold) for full options:
 
 ```bash
-dex build
+dex scaffold my-app
 ```
-
-### `dex start -p`
-
-Run the compiled production build (`NODE_ENV=production`):
-
-```bash
-dex start -p
-```
-
-## Capabilities, Packages, and Database
 
 ### `dex construct`
 
-Read `config/adapters/index.ts` and `config/deploy/index.ts`, install the required packages, scaffold typed config override files without overwriting your existing edits, and add missing keys to `.env.example`:
+Reconcile all of `config/`: reads `config/core/`, `config/adapters/index.ts`, and `config/deploy/index.ts`, installs enabled core and adapter packages, scaffolds missing adapter, deploy, and userland stubs without overwriting your existing edits, and adds missing keys to `.env.example` (replaces `dex install`):
 
 ```bash
 dex construct
@@ -46,55 +27,14 @@ dex construct --dry-run      # Preview files, env vars, and packages without wri
 dex construct --no-install   # Scaffold config stubs without installing packages
 ```
 
-### `dex db <subcommand>`
-
-Run your database schema and migration workflow directly through the Dex CLI. Any extra flags are forwarded to the underlying schema tool:
-
-```bash
-dex db generate   # Generate SQL migrations from your schema
-dex db migrate    # Apply pending migrations
-dex db push       # Push schema changes directly to the database
-dex db studio     # Launch the visual database studio
-```
-
-### `dex install`
-
-Reconcile enabled `@dex/*` packages based on `config/core/` and scaffold any missing starter files without overwriting your existing code:
-
-```bash
-dex install
-dex install --packages router,server --no-install
-```
-
 ### `dex sync`
 
-Upgrade framework packages cleanly across versions, with optional template diff inspection:
+Upgrade framework packages in `packages/` across versions. `dex sync` performs strictly package-only upgrades with SHA-256 local-customization protection so modified package files are not overwritten silently:
 
 ```bash
 dex sync --dry-run
-dex sync --include-template --interactive
+dex sync --tag v0.6.14
 ```
-
-## API Client and Deployment
-
-### `dex pie generate`
-
-Generate a typed `@dex/pie` route-tree client from a JSON or YAML OpenAPI specification (`dex api` works as an alias):
-
-```bash
-dex pie generate https://api.example.com/openapi.json --out lib/api.ts --prefix /api
-```
-
-### `dex deploy <target>`
-
-Prepare deployment artifacts for `vercel`, `docker`, `cloudflare`, `netlify`, `railway`, or `render`:
-
-```bash
-dex deploy vercel --prod
-dex deploy docker --dry-run
-```
-
-## Templates, Versions, and Docs
 
 ### `dex template`
 
@@ -107,17 +47,57 @@ dex template cache clean --all
 dex template diff v0.6.8
 ```
 
-### `dex update`, `versions`, `use`, and `prune`
+## Development and Shipping
 
-Manage multiple installed `dex` CLI versions under `~/.dex`:
+### `dex start`
+
+Start the local development server and file watchers (`dex dev` works as an alias), or pass `-p` to run the compiled production server (`NODE_ENV=production`):
 
 ```bash
-dex update                 # Update to latest stable release
-dex update --prerelease    # Update to latest prerelease
-dex versions               # List installed versions (alias: dex list)
-dex use v0.6.8             # Switch active CLI version
-dex prune                  # Remove inactive cached versions
+dex start
+dex start --no-watch   # Disable file watchers
+dex start -p           # Run the compiled production build
 ```
+
+### `dex build`
+
+Compile production client bundles, stylesheets, pre-rendered HTML and PPR shells, the generated `build/index.html` shell, and the `build/server` executable:
+
+```bash
+dex build
+```
+
+### `dex deploy <target>`
+
+Prepare deployment artifacts for `vercel`, `docker`, `cloudflare`, `netlify`, `railway`, or `render`:
+
+```bash
+dex deploy vercel --prod
+dex deploy docker --dry-run
+```
+
+## Data and Codegen
+
+### `dex db <subcommand>`
+
+Run your database schema and migration workflow directly through the Dex CLI. Any extra flags are forwarded to the underlying schema tool:
+
+```bash
+dex db generate   # Generate SQL migrations from your schema
+dex db migrate    # Apply pending migrations
+dex db push       # Push schema changes directly to the database
+dex db studio     # Launch the visual database studio
+```
+
+### `dex pie generate`
+
+Generate a typed `@dex/pie` route-tree client from a JSON or YAML OpenAPI specification (`dex api` works as an alias):
+
+```bash
+dex pie generate https://api.example.com/openapi.json --out lib/api.ts --prefix /api
+```
+
+## Version Control
 
 ### `dex tag <patch|minor|major>`
 
@@ -125,6 +105,21 @@ Bump your project's semantic version and create a matching git tag:
 
 ```bash
 dex tag patch
+dex tag minor --no-push
+```
+
+## CLI and Docs
+
+### `dex self <update|list|use|prune>`
+
+Manage installed `dex` CLI versions under `~/.dex` (replaces top-level `update`, `list`/`versions`, `use`, and `prune`):
+
+```bash
+dex self update                 # Update to latest stable release
+dex self update --prerelease    # Update to latest prerelease
+dex self list                   # List installed versions
+dex self use v0.6.8             # Switch active CLI version
+dex self prune                  # Remove inactive cached versions
 ```
 
 ### `dex saviour`

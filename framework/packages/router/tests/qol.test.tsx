@@ -1295,6 +1295,10 @@ describe('ensureGeneratedClientEntry UI conventions', () => {
 		await ensureGeneratedClientEntry(dir)
 		const generated = await readFile(path.join(dir, '.dex', 'generated', 'client-entry.tsx'), 'utf8')
 
+		expect(generated).toContain(`const routes: any[] = []`)
+		expect(generated).toContain(`const layouts: Record<string, any> = {}`)
+		expect(generated).not.toContain(`from "./routes"`)
+		expect(generated).not.toContain(`from "./layouts"`)
 		expect(generated).toContain(`const GlobalLayout = undefined`)
 		expect(generated).toContain(`import Loading from "../../web/loading"`)
 		expect(generated).toContain(`const ErrorComponent = undefined`)

@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
+import { generateIndexHtml, injectDevReloadScript } from '@dex/shared'
 import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
@@ -230,20 +231,47 @@ export async function createDevServer(
 		}
 
 		const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'
-		const indexHtmlPath = path.join(resolvedRoot, 'web', 'public', 'index.html')
-		const assetsDir = path.join(resolvedRoot, 'web', 'public', 'assets')
+		const generatedIndexHtmlPath = path.join(resolvedRoot, '.dex', 'generated', 'index.html')
+		const publicIndexHtmlPath = path.join(resolvedRoot, 'web', 'public', 'index.html')
+		const assetsDir = path.join(resolvedRoot, '.dex', 'generated', 'assets')
+		const publicDir = path.join(resolvedRoot, 'web', 'public')
+		const pagesDirRel = config.router?.pagesDir ?? 'web/pages'
+		const routesPath = path.join(resolvedRoot, config.router?.outRoutesTs ?? '.dex/generated/routes.ts')
+		const hasWebApp =
+			existsSync(generatedIndexHtmlPath) ||
+			existsSync(publicIndexHtmlPath) ||
+			existsSync(path.join(resolvedRoot, pagesDirRel)) ||
+			existsSync(routesPath)
 
-		if (!apiOnly && existsSync(indexHtmlPath)) {
+		if (!apiOnly && hasWebApp) {
+			mkdirSync(path.dirname(generatedIndexHtmlPath), { recursive: true })
+			const hasStyles = existsSync(path.join(resolvedRoot, 'web', 'styles', 'index.css'))
+			const devHtml = existsSync(publicIndexHtmlPath)
+				? injectDevReloadScript(readFileSync(publicIndexHtmlPath, 'utf8'))
+				: generateIndexHtml({ dev: true, hasStyles })
+			let existingHtml: string | undefined
+			try {
+				if (existsSync(generatedIndexHtmlPath)) {
+					existingHtml = readFileSync(generatedIndexHtmlPath, 'utf8')
+				}
+			} catch {
+				// fall through and rewrite
+			}
+			if (existingHtml !== devHtml) {
+				writeFileSync(generatedIndexHtmlPath, devHtml, 'utf8')
+			}
+			const indexHtmlPath = generatedIndexHtmlPath
+
 			const watchFiles = (
 				config.server?.watchFiles && config.server.watchFiles.length > 0
 					? config.server.watchFiles
-					: ['web/public/assets/client.js', 'web/public/assets/styles.css']
+					: ['.dex/generated/assets/client.js', '.dex/generated/assets/styles.css']
 			).map((p) => path.resolve(resolvedRoot, p))
 
 			const watchDirs = (
 				config.server?.watchDirs && config.server.watchDirs.length > 0
 					? config.server.watchDirs
-					: ['web/public/assets']
+					: ['.dex/generated/assets']
 			).map((p) => path.resolve(resolvedRoot, p))
 
 			const effectiveRenderStrategy = config.build?.renderStrategy ?? config.renderStrategy
@@ -252,7 +280,6 @@ export async function createDevServer(
 
 			let renderRoute: any = undefined
 			let loadRouteData: any = undefined
-			const routesPath = path.join(resolvedRoot, config.router?.outRoutesTs ?? '.dex/generated/routes.ts')
 			if (existsSync(routesPath)) {
 				const routesMod: any = await import(`${pathToFileURL(routesPath).href}?t=${Date.now()}`)
 				const routes = routesMod?.routes
@@ -286,7 +313,13 @@ export async function createDevServer(
 			}
 
 			app = app
-				.use(dexAssetsRoute({ assetsDir }))
+				.use(
+					dexAssetsRoute({
+						assetsDir,
+						publicDir,
+						apiPrefix: config.api?.prefix ?? config.api?.apiPrefix,
+					})
+				)
 				.use(dexDevReloadRouter({ watchFiles, watchDirs }))
 				.use(
 					dexSpaFallback({

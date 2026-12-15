@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { dexBuildClient, dexBuildServer, dexPrepareBuild, dexPrerender } from '../src/tasks'
+import { dexBuild, dexBuildClient, dexBuildServer, dexPrepareBuild, dexPrerender, generateIndexHtml } from '../src/tasks'
 
 const tempDirs: string[] = []
 
@@ -485,5 +485,154 @@ export const apiRoutes = missingApiDep
 		await writeFile(path.join(dir, '.dex', 'generated', 'layouts.ts'), `export const layouts = {}\n`, 'utf8')
 
 		await expect(dexBuildServer({ rootDir: dir })).rejects.toThrow(/Server build failed:[\s\S]*missing-server-dep/)
+	})
+
+	it('generateIndexHtml emits dev reload script only when dev: true and styles link when hasStyles !== false', () => {
+		const devHtml = generateIndexHtml({ dev: true, hasStyles: true })
+		expect(devHtml).toContain('<!doctype html>')
+		expect(devHtml).toContain('<div id="root"></div>')
+		expect(devHtml).toContain('/__dev/reload')
+		expect(devHtml).toContain('/assets/styles.css')
+		expect(devHtml).toContain('/assets/client.js')
+
+		const prodHtml = generateIndexHtml({ dev: false, hasStyles: false })
+		expect(prodHtml).toContain('<!doctype html>')
+		expect(prodHtml).toContain('<div id="root"></div>')
+		expect(prodHtml).not.toContain('/__dev/reload')
+		expect(prodHtml).not.toContain('/assets/styles.css')
+		expect(prodHtml).toContain('/assets/client.js')
+	})
+
+	it('dexBuild builds without web/public/index.html, copies safe web/public static files, and omits /__dev/reload', async () => {
+		const outerDir = await makeTempProject()
+		const dir = path.join(outerDir, 'app')
+		await mkdir(dir, { recursive: true })
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'public', 'images'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'public', 'assets'), { recursive: true })
+		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+
+		// Deliberately NO web/public/index.html
+		await writeFile(path.join(dir, 'web', 'public', 'favicon.ico'), 'ICO_BYTES', 'utf8')
+		await writeFile(path.join(dir, 'web', 'public', 'robots.txt'), 'User-agent: *\nAllow: /\n', 'utf8')
+		await writeFile(path.join(dir, 'web', 'public', 'images', 'logo.png'), 'PNG_BYTES', 'utf8')
+		await writeFile(path.join(dir, 'web', 'public', '.gitkeep'), '', 'utf8')
+		await writeFile(path.join(dir, 'web', 'public', '.env'), 'SECRET=1', 'utf8')
+		await writeFile(path.join(dir, 'web', 'public', 'assets', 'stale.js'), 'stale', 'utf8')
+
+		const outsideSecret = path.join(outerDir, 'outside-secret.txt')
+		await writeFile(outsideSecret, 'OUTSIDE_SECRET', 'utf8')
+		await symlink(outsideSecret, path.join(dir, 'web', 'public', 'escaped.txt'))
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`export const metadata = { renderStrategy: 'ssg', title: 'No Index Shell' }
+export default function Home() {
+	return <main>Built Without index.html</main>
+}
+`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'routes', 'api', 'index.ts'),
+			`import { Elysia } from 'elysia'
+export const apiRoutes = new Elysia().get('/health', () => ({ ok: true }))
+`,
+			'utf8'
+		)
+
+		await dexBuild({ rootDir: dir })
+
+		const buildIndexPath = path.join(dir, 'build', 'index.html')
+		expect(existsSync(buildIndexPath)).toBe(true)
+		const buildIndexHtml = await readFile(buildIndexPath, 'utf8')
+		expect(buildIndexHtml).not.toContain('/__dev/reload')
+		expect(buildIndexHtml).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+		expect(buildIndexHtml).not.toContain('/assets/styles.css')
+		expect(buildIndexHtml).toContain('Built Without index.html')
+
+		// Static user files copied; dotfiles, old public/assets/, and escaping symlinks skipped
+		expect(await readFile(path.join(dir, 'build', 'favicon.ico'), 'utf8')).toBe('ICO_BYTES')
+		expect(await readFile(path.join(dir, 'build', 'robots.txt'), 'utf8')).toBe('User-agent: *\nAllow: /\n')
+		expect(await readFile(path.join(dir, 'build', 'images', 'logo.png'), 'utf8')).toBe('PNG_BYTES')
+		expect(existsSync(path.join(dir, 'build', '.gitkeep'))).toBe(false)
+		expect(existsSync(path.join(dir, 'build', '.env'))).toBe(false)
+		expect(existsSync(path.join(dir, 'build', 'escaped.txt'))).toBe(false)
+		expect(existsSync(path.join(dir, 'build', 'assets', 'stale.js'))).toBe(false)
+		expect(existsSync(path.join(dir, 'build', 'assets', 'client.js'))).toBe(true)
+		expect(existsSync(path.join(dir, 'build', 'server'))).toBe(true)
+	})
+
+	it('dexPrepareBuild strips only the dev reload <script> without crossing </script> boundaries', async () => {
+		const dir = await makeTempProject()
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html>
+<html>
+	<head><script>window.HEAD_SCRIPT = true</script></head>
+	<body>
+		<div id="root"></div>
+		<script>window.KEEP_BEFORE = 1</script>
+		<script>
+			const es = new EventSource('/__dev/reload')
+			es.addEventListener('reload', () => location.reload())
+		</script>
+		<script type="module" src="/assets/client.js"></script>
+	</body>
+</html>
+`,
+			'utf8'
+		)
+
+		await dexPrepareBuild({ rootDir: dir })
+
+		const outHtml = await readFile(path.join(dir, 'build', 'index.html'), 'utf8')
+		expect(outHtml).not.toContain('/__dev/reload')
+		expect(outHtml).toContain('<script>window.HEAD_SCRIPT = true</script>')
+		expect(outHtml).toContain('<script>window.KEEP_BEFORE = 1</script>')
+		expect(outHtml).toContain('<script type="module" src="/assets/client.js"></script>')
+	})
+
+	it('dexBuild cache-busts __ppr/*/prelude.html and writes clean cache-busted __dex-shell.html', async () => {
+		const dir = await makeTempProject()
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`export const metadata = { renderStrategy: 'ssg' }
+export default function Home() { return <main>HOME_SSG_MARKER</main> }
+`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'dash.tsx'),
+			`import { Suspense, use } from 'react'
+const pending = new Promise<string>(() => {})
+export const metadata = { renderStrategy: 'ppr' }
+function Hole() { return <span>{use(pending)}</span> }
+export default function Dash() {
+	return <main><h1>PPR_HEADER</h1><Suspense fallback={<p>Loading...</p>}><Hole /></Suspense></main>
+}
+`,
+			'utf8'
+		)
+
+		await dexBuild({ rootDir: dir })
+
+		const preludePath = path.join(dir, 'build', '__ppr', 'dash', 'prelude.html')
+		expect(existsSync(preludePath)).toBe(true)
+		const preludeHtml = await readFile(preludePath, 'utf8')
+		expect(preludeHtml).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+		expect(preludeHtml).toContain('PPR_HEADER')
+
+		const shellPath = path.join(dir, 'build', '__dex-shell.html')
+		expect(existsSync(shellPath)).toBe(true)
+		const shellHtml = await readFile(shellPath, 'utf8')
+		expect(shellHtml).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+		expect(shellHtml).not.toContain('/__dev/reload')
+		expect(shellHtml).not.toContain('HOME_SSG_MARKER')
 	})
 })

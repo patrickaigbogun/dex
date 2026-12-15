@@ -15,34 +15,32 @@ The `dex` CLI is a compiled Go binary distributed through GitHub Releases. It ma
 ## Core Commands
 
 ```bash
-# Project creation and package management
+# Project
 dex scaffold <dir> [--repo <owner/repo>] [--tag <tag|latest>] [--packages-repo <owner/repo>] [--packages-tag <tag|latest>] [--template <path>] [--template-url <url>] [--no-install] [--no-cache] [--fresh]
-dex install [--packages <list>] [--tag <tag>] [--no-install]
 dex construct [--dry-run] [--no-install]
-dex sync [--dry-run] [--include-template] [--interactive] [--repo <owner/repo>] [--tag <tag>] [--force] [--no-cache] [--fresh]
+dex sync [--dry-run] [--repo <owner/repo>] [--tag <tag>] [--prerelease] [--force] [--no-install] [--no-cache] [--fresh]
+dex template <list|cache|diff>
 
-# Database workflows (forwarded to Drizzle Kit)
-dex db generate
-dex db migrate
-dex db push
-dex db studio
-
-# Development, build, and deployment
+# Development and shipping
 dex start [-p] [--no-watch]
 dex build
 dex deploy <vercel|netlify|cloudflare|railway|render|docker> [--dry-run] [--prod]
 
-# Typed API client generation
+# Data and codegen
+dex db generate
+dex db migrate
+dex db push
+dex db studio
 dex pie generate [spec-url-or-file] [--out <path>] [--prefix <prefix>] [--url <baseUrl>]
 
-# Templates, versions, and terminal docs
-dex template <list|cache|diff>
-dex update [version] [--prerelease] [--force]
-dex versions
-dex list
-dex use <version>
-dex prune
-dex tag <patch|minor|major>
+# Version control
+dex tag <patch|minor|major> [--no-push]
+
+# CLI and docs
+dex self update [version] [--prerelease] [--force]
+dex self list
+dex self use <version>
+dex self prune
 dex saviour [topic]
 dex -v
 dex --version -f
@@ -50,8 +48,8 @@ dex --version -f
 
 ## Notes for Agents
 
-- Use `dex construct --dry-run` before enabling new adapters or deploy targets when you want to preview file changes first.
-- Use `dex sync --dry-run` to check package updates before writing changes to disk.
+- Use `dex construct --dry-run` before reconciling changes in `config/` when you want to preview file and package changes first.
+- Use `dex sync --dry-run` to check package-only upgrades before writing changes to disk; `dex sync` checks SHA-256 hashes to protect locally customized package files.
 - Use `dex saviour <topic>` to verify commands and flags against the version of Dex installed in the environment.
 
 ## See Also

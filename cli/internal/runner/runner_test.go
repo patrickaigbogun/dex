@@ -273,7 +273,7 @@ func TestCmdStartWithOptions_NoWatchAndCustomOutDir(t *testing.T) {
 
 func TestCmdStartWithOptions_RejectsEscapingOutDir(t *testing.T) {
 	projectDir := t.TempDir()
-	for _, bad := range []string{"../evil", "../../usr/bin", "a/../../escape"} {
+	for _, bad := range []string{"../evil", "../../usr/bin", "a/../../escape", "/etc", `a\b`, ".", "./", "C:dist"} {
 		err := CmdStartWithOptions(projectDir, StartOptions{
 			Prod:        true,
 			BuildOutDir: bad,
@@ -281,6 +281,108 @@ func TestCmdStartWithOptions_RejectsEscapingOutDir(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "unsafe path") {
 			t.Fatalf("expected unsafe path error for BuildOutDir=%q, got %v", bad, err)
 		}
+	}
+}
+
+func TestCmdStartWithOptions_NormalizesDotSlashOutDir(t *testing.T) {
+	tmpBin := t.TempDir()
+	prodLog := filepath.Join(tmpBin, "prod.log")
+	projectDir := t.TempDir()
+	distDir := filepath.Join(projectDir, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeSrv := filepath.Join(distDir, "server")
+	if err := os.WriteFile(fakeSrv, []byte("#!/bin/sh\nprintf 'NODE_ENV=%s\\n' \"$NODE_ENV\" > \""+prodLog+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEX_HOME", t.TempDir())
+	t.Setenv("PATH", tmpBin)
+
+	if err := CmdStartWithOptions(projectDir, StartOptions{
+		Prod:        true,
+		BuildOutDir: "./dist",
+	}); err != nil {
+		t.Fatalf("CmdStartWithOptions with ./dist failed: %v", err)
+	}
+	prodOut, err := os.ReadFile(prodLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prodOut), "NODE_ENV=production") {
+		t.Fatalf("expected NODE_ENV=production from ./dist/server, got %q", string(prodOut))
+	}
+}
+
+func TestMergeEnv_CaseInsensitiveOnWindows(t *testing.T) {
+	base := []string{"PATH=C:\\bin", "node_env=development", "KEEP=1"}
+	extra := map[string]string{"NODE_ENV": "production", "PORT": "3000"}
+
+	winEnv := mergeEnvWithFold(base, extra, true)
+	nodeEnvCount := 0
+	var nodeEnvVal string
+	for _, entry := range winEnv {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(k, "NODE_ENV") {
+			nodeEnvCount++
+			nodeEnvVal = v
+		}
+	}
+	if nodeEnvCount != 1 || nodeEnvVal != "production" {
+		t.Fatalf("expected single NODE_ENV=production on windows, got count=%d val=%q env=%v", nodeEnvCount, nodeEnvVal, winEnv)
+	}
+	if port, ok := envLookup(winEnv, "PORT"); !ok || port != "3000" {
+		t.Fatalf("expected PORT=3000 in merged env, got %v", winEnv)
+	}
+	if keep, ok := envLookup(winEnv, "KEEP"); !ok || keep != "1" {
+		t.Fatalf("expected KEEP=1 preserved in merged env, got %v", winEnv)
+	}
+
+	unixEnv := mergeEnvWithFold(base, extra, false)
+	if v, ok := envLookup(unixEnv, "node_env"); !ok || v != "development" {
+		t.Fatalf("expected case-sensitive unix merge to preserve node_env=development, got %v", unixEnv)
+	}
+	if v, ok := envLookup(unixEnv, "NODE_ENV"); !ok || v != "production" {
+		t.Fatalf("expected case-sensitive unix merge to add NODE_ENV=production, got %v", unixEnv)
+	}
+}
+
+func TestCmdStartWithOptions_RejectsSymlinkOutDirAndProdSkipsNoWatch(t *testing.T) {
+	tmpBin := t.TempDir()
+	envLog := filepath.Join(tmpBin, "prod-env.log")
+	fakeBun := filepath.Join(tmpBin, "bun")
+	script := "#!/bin/sh\nprintf 'DEX_NO_WATCH=%s\\nNODE_ENV=%s\\n' \"$DEX_NO_WATCH\" \"$NODE_ENV\" > \"" + envLog + "\"\n"
+	if err := os.WriteFile(fakeBun, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEX_HOME", t.TempDir())
+	t.Setenv("PATH", tmpBin)
+	t.Setenv("DEX_NO_WATCH", "")
+
+	projectDir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(projectDir, "symbuild")); err == nil {
+		err := CmdStartWithOptions(projectDir, StartOptions{
+			Prod:        true,
+			BuildOutDir: "symbuild",
+		})
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error for BuildOutDir=symbuild, got %v", err)
+		}
+	}
+
+	if err := CmdStartWithOptions(projectDir, StartOptions{
+		Prod:    true,
+		NoWatch: true,
+	}); err != nil {
+		t.Fatalf("CmdStartWithOptions prod failed: %v", err)
+	}
+	out, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "DEX_NO_WATCH=1") || !strings.Contains(string(out), "NODE_ENV=production") {
+		t.Fatalf("expected prod mode NOT to inject DEX_NO_WATCH=1, got %q", string(out))
 	}
 }
 

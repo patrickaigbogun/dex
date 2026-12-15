@@ -9,11 +9,11 @@ import (
 type SemverParts [3]int
 
 // ParseSemverLikeTag strips leading v, splits on ., requires at least 2 numeric segments,
-// normalizes to 3 ints, strict = len(segments) == 3 (matching parseSemverLikeTag in framework/packages/cli/src/cli.ts).
-func ParseSemverLikeTag(tag string) (parts SemverParts, strict bool, ok bool) {
+// and normalizes to 3 ints.
+func ParseSemverLikeTag(tag string) (parts SemverParts, ok bool) {
 	raw := strings.TrimSpace(tag)
 	if raw == "" {
-		return SemverParts{}, false, false
+		return SemverParts{}, false
 	}
 	t := raw
 	if strings.HasPrefix(t, "v") {
@@ -27,17 +27,17 @@ func ParseSemverLikeTag(tag string) (parts SemverParts, strict bool, ok bool) {
 		}
 	}
 	if len(segments) < 2 {
-		return SemverParts{}, false, false
+		return SemverParts{}, false
 	}
 
 	var nums []int
 	for _, seg := range segments {
 		if !isNumeric(seg) {
-			return SemverParts{}, false, false
+			return SemverParts{}, false
 		}
 		val, err := strconv.Atoi(seg)
 		if err != nil {
-			return SemverParts{}, false, false
+			return SemverParts{}, false
 		}
 		nums = append(nums, val)
 	}
@@ -47,8 +47,79 @@ func ParseSemverLikeTag(tag string) (parts SemverParts, strict bool, ok bool) {
 	}
 
 	parts = SemverParts{nums[0], nums[1], nums[2]}
-	strict = len(segments) == 3
-	return parts, strict, true
+	return parts, true
+}
+
+// SemverFull represents a SemVer version with optional prerelease identifiers.
+type SemverFull struct {
+	Parts      SemverParts
+	Prerelease string
+}
+
+// ParseSemverFull parses a SemVer tag (with optional leading 'v', prerelease '-...', and build '+...').
+func ParseSemverFull(tag string) (SemverFull, bool) {
+	raw := strings.TrimSpace(tag)
+	if raw == "" {
+		return SemverFull{}, false
+	}
+	t := strings.TrimPrefix(raw, "v")
+	if coreAndPre, _, hasBuild := strings.Cut(t, "+"); hasBuild {
+		t = coreAndPre
+	}
+	corePart, prePart, hasPre := strings.Cut(t, "-")
+	if hasPre && prePart == "" {
+		return SemverFull{}, false
+	}
+	parts, ok := ParseSemverLikeTag(corePart)
+	if !ok {
+		return SemverFull{}, false
+	}
+	return SemverFull{Parts: parts, Prerelease: prePart}, true
+}
+
+// CompareSemverFull compares two SemverFull values according to SemVer 2.0.0 precedence.
+func CompareSemverFull(a, b SemverFull) int {
+	if cmp := CompareSemver(a.Parts, b.Parts); cmp != 0 {
+		return cmp
+	}
+	if a.Prerelease == "" && b.Prerelease == "" {
+		return 0
+	}
+	if a.Prerelease == "" {
+		return 1
+	}
+	if b.Prerelease == "" {
+		return -1
+	}
+	ap := strings.Split(a.Prerelease, ".")
+	bp := strings.Split(b.Prerelease, ".")
+	limit := len(ap)
+	if len(bp) < limit {
+		limit = len(bp)
+	}
+	for i := 0; i < limit; i++ {
+		if ap[i] == bp[i] {
+			continue
+		}
+		aNum := isNumeric(ap[i])
+		bNum := isNumeric(bp[i])
+		if aNum && bNum {
+			av, _ := strconv.Atoi(ap[i])
+			bv, _ := strconv.Atoi(bp[i])
+			if av != bv {
+				return av - bv
+			}
+			continue
+		}
+		if aNum != bNum {
+			if aNum {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(ap[i], bp[i])
+	}
+	return len(ap) - len(bp)
 }
 
 func isNumeric(s string) bool {

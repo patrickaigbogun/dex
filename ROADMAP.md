@@ -154,7 +154,7 @@
 > **Goal:** Classify and streamline the CLI command surface, launch the official Dex package and template registry, expand observability for serverless deployments, and deepen official framework integrations across open-source tools.
 
 ### Upcoming Milestones
-- [ ] **CLI Command Classification:** Reorganize and group CLI commands cleanly by responsibility to remove overlapping setup and version-management commands before introducing new workflows.
+- [x] **CLI Command Classification:** Reorganize and group CLI commands cleanly by responsibility to remove overlapping setup and version-management commands before introducing new workflows.
 - [ ] **Official Dex Registry:** Fast edge-hosted registry delivering verified CLI binaries, core packages, adapters, and starter templates with structured error reporting and automated release publishing.
 - [ ] **Managed Serverless Observability:** Optional managed observability and external log ingestion for serverless deployments with ephemeral filesystems.
 - [ ] **Ecosystem Integrations:** First-class ecosystem integrations and official framework support across key open-source tools.

@@ -8,12 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
-	"sort"
 	"strings"
 	"testing"
 
@@ -120,72 +119,6 @@ func TestCmdVersion(t *testing.T) {
 	}
 	if !strings.Contains(out, "template: v0.1.0") {
 		t.Fatalf("expected template version from nested subdir, got %q", out)
-	}
-}
-
-func TestCmdTag_LocalRepoWithoutOrigin(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	repoDir := t.TempDir()
-	runGit := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repoDir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-		}
-		return string(out)
-	}
-
-	runGit("init")
-	runGit("config", "user.email", "test@dex.local")
-	runGit("config", "user.name", "Dex Test")
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit("add", "README.md")
-	runGit("commit", "-m", "initial")
-
-	out, err := captureStdout(t, func() error {
-		return CmdTag("patch", repoDir)
-	})
-	if err != nil {
-		t.Fatalf("CmdTag(patch) failed: %v", err)
-	}
-	if !strings.Contains(out, "not pushed") || strings.Contains(out, "and pushed") {
-		t.Fatalf("expected honest non-pushed message, got %q", out)
-	}
-
-	tags := strings.TrimSpace(runGit("tag", "--list"))
-	if tags != "v0.0.1" {
-		t.Fatalf("expected git tag v0.0.1, got %q", tags)
-	}
-
-	if _, err := captureStdout(t, func() error {
-		return CmdTag("minor", repoDir)
-	}); err != nil {
-		t.Fatalf("CmdTag(minor) failed: %v", err)
-	}
-	tags = runGit("tag", "--list")
-	assertExactTagLines(t, tags, []string{"v0.0.1", "v0.1.0"})
-}
-
-func assertExactTagLines(t *testing.T, raw string, want []string) {
-	t.Helper()
-	var got []string
-	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			got = append(got, line)
-		}
-	}
-	sort.Strings(got)
-	wantSorted := append([]string(nil), want...)
-	sort.Strings(wantSorted)
-	if !reflect.DeepEqual(got, wantSorted) {
-		t.Fatalf("git tag --list = %v, want %v", got, wantSorted)
 	}
 }
 
@@ -591,20 +524,23 @@ func TestCmdPrune_SafetyGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("empty versions directory", func(t *testing.T) {
+	t.Run("empty versions directory prints 0 removed", func(t *testing.T) {
 		dexHome := t.TempDir()
 		t.Setenv("DEX_HOME", dexHome)
 		versionsDir := filepath.Join(dexHome, "versions")
 		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		// Even if current points to an existing sibling path or is missing, empty versions/ must refuse to prune.
-		if err := os.Symlink(filepath.Join(versionsDir, "v0.1.0"), filepath.Join(dexHome, "current")); err != nil {
+		if err := os.WriteFile(filepath.Join(versionsDir, ".DS_Store"), []byte("junk"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
-		if err := CmdPrune(); err == nil {
-			t.Fatalf("expected CmdPrune to fail when versions directory is empty")
+		out, err := captureStdout(t, CmdPrune)
+		if err != nil {
+			t.Fatalf("expected CmdPrune on empty versions/ to succeed, got %v", err)
+		}
+		if !strings.Contains(out, "Removed 0 inactive versions") {
+			t.Fatalf("expected 'Removed 0 inactive versions' output, got %q", out)
 		}
 	})
 }
@@ -683,51 +619,171 @@ func TestVersionManager_SymlinkValidation(t *testing.T) {
 	}
 }
 
-func TestCmdTag_CleanTreeCheckAndNoPush(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available")
-	}
-	repoDir := t.TempDir()
-	runGit := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repoDir
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+func TestCmdSelf_SubcommandsAndFixes(t *testing.T) {
+	t.Run("help and unknown subcommand", func(t *testing.T) {
+		for _, argv := range [][]string{{"self"}, {"self", "--help"}, {"self", "-h"}} {
+			out, err := captureStdout(t, func() error {
+				return CmdSelf(core.ParseArgs(argv), "0.7.0")
+			})
+			if err != nil {
+				t.Fatalf("CmdSelf(%v) failed: %v", argv, err)
+			}
+			if !strings.Contains(out, "Usage: dex self") {
+				t.Fatalf("expected self usage for %v, got:\n%s", argv, out)
+			}
 		}
-		return string(out)
-	}
 
-	runGit("init")
-	runGit("config", "user.email", "test@dex.local")
-	runGit("config", "user.name", "Dex Test")
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit("add", "README.md")
-	runGit("commit", "-m", "initial")
-	// Add unreachable origin remote to prove --no-push does not try to push
-	runGit("remote", "add", "origin", "/nonexistent-remote-repo")
-
-	// Dirty tree must fail
-	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := CmdTagWithOptions("patch", repoDir, true); err == nil || !strings.Contains(err.Error(), "uncommitted") {
-		t.Fatalf("expected dirty tree error, got %v", err)
-	}
-	_ = os.Remove(filepath.Join(repoDir, "dirty.txt"))
-
-	// Clean tree with --no-push succeeds without touching origin
-	out, err := captureStdout(t, func() error {
-		return CmdTagWithOptions("patch", repoDir, true)
+		if err := CmdSelf(core.ParseArgs([]string{"self", "bogus"}), "0.7.0"); err == nil {
+			t.Fatalf("expected unknown self subcommand to error")
+		}
 	})
-	if err != nil {
-		t.Fatalf("CmdTagWithOptions(--no-push) failed: %v", err)
-	}
-	if !strings.Contains(out, "--no-push") || !strings.Contains(out, "v0.0.1") {
-		t.Fatalf("unexpected --no-push output: %q", out)
-	}
-	assertExactTagLines(t, runGit("tag", "--list"), []string{"v0.0.1"})
+
+	t.Run("list sorts SemVer newest first and ignores non-dirs", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		versionsDir := filepath.Join(dexHome, "versions")
+		if err := os.MkdirAll(versionsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Only a regular file -> should report no versions installed
+		if err := os.WriteFile(filepath.Join(versionsDir, ".DS_Store"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		outEmpty, err := captureStdout(t, func() error {
+			return CmdSelf(core.ParseArgs([]string{"self", "list"}), "0.7.0")
+		})
+		if err != nil {
+			t.Fatalf("CmdSelf(list) failed: %v", err)
+		}
+		if !strings.Contains(outEmpty, "No versions installed") {
+			t.Fatalf("expected 'No versions installed', got %q", outEmpty)
+		}
+
+		for _, ver := range []string{"v0.6.14", "v0.10.0", "v0.7.0-alpha.1", "v0.7.0", "v0.7.0-rc.1"} {
+			vDir := filepath.Join(versionsDir, ver)
+			if err := os.MkdirAll(vDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(vDir, "dex"), []byte("bin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := SetActiveDexVersion(dexHome, "v0.7.0", ""); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := captureStdout(t, func() error {
+			return CmdSelf(core.ParseArgs([]string{"self", "list"}), "0.7.0")
+		})
+		if err != nil {
+			t.Fatalf("CmdSelf(list) failed: %v", err)
+		}
+		wantOrder := []string{"v0.10.0", "* v0.7.0 (active)", "v0.7.0-rc.1", "v0.7.0-alpha.1", "v0.6.14"}
+		lastIdx := -1
+		for _, item := range wantOrder {
+			idx := strings.Index(out, item)
+			if idx < 0 {
+				t.Fatalf("missing %q in self list output:\n%s", item, out)
+			}
+			if idx <= lastIdx {
+				t.Fatalf("expected %q after previous item in self list output:\n%s", item, out)
+			}
+			lastIdx = idx
+		}
+		if strings.Contains(out, ".DS_Store") {
+			t.Fatalf("expected non-directory .DS_Store to be ignored in output:\n%s", out)
+		}
+	})
+
+	t.Run("use normalizes v prefix for prereleases", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		_, _, ext, _, err := GetHostPlatformAsset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		vDir := filepath.Join(dexHome, "versions", "v0.7.0-rc.1")
+		if err := os.MkdirAll(vDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vDir, "dex"+ext), []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := captureStdout(t, func() error {
+			return CmdSelf(core.ParseArgs([]string{"self", "use", "0.7.0-rc.1"}), "0.7.0")
+		}); err != nil {
+			t.Fatalf("CmdSelf(use 0.7.0-rc.1) failed: %v", err)
+		}
+		target, err := os.Readlink(filepath.Join(dexHome, "current"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(target) != "v0.7.0-rc.1" {
+			t.Fatalf("expected active version v0.7.0-rc.1, got %s", target)
+		}
+	})
+
+	t.Run("self update ignores DEX_TEMPLATE_REPO and uses DEX_CLI_REPO", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+		t.Setenv("DEX_TEMPLATE_REPO", "wrong/template-repo")
+		t.Setenv("DEX_CLI_REPO", "cliorg/cli-dex")
+
+		_, _, ext, asset, err := GetHostPlatformAsset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := []byte("#!/bin/sh\necho cli\n")
+		sum := sha256.Sum256(payload)
+		validHash := hex.EncodeToString(sum[:])
+
+		var requestedRepo string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/cliorg/cli-dex/releases/latest":
+				requestedRepo = "cliorg/cli-dex"
+				_ = json.NewEncoder(w).Encode(core.ReleaseInfo{TagName: "v0.8.0"})
+			case "/cliorg/cli-dex/releases/download/v0.8.0/SHA256SUMS":
+				_, _ = w.Write([]byte(validHash + "  " + asset + "\n"))
+			case "/cliorg/cli-dex/releases/download/v0.8.0/" + asset:
+				_, _ = w.Write(payload)
+			default:
+				http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		origAPI := core.GitHubAPIBaseURL
+		origWeb := core.GitHubWebBaseURL
+		core.GitHubAPIBaseURL = srv.URL
+		core.GitHubWebBaseURL = srv.URL
+		t.Cleanup(func() {
+			core.GitHubAPIBaseURL = origAPI
+			core.GitHubWebBaseURL = origWeb
+		})
+
+		if err := CmdSelf(core.ParseArgs([]string{"self", "update"}), "0.7.0"); err != nil {
+			t.Fatalf("CmdSelf(update) failed: %v", err)
+		}
+		if requestedRepo != "cliorg/cli-dex" {
+			t.Fatalf("expected DEX_CLI_REPO cliorg/cli-dex to be used, got %q", requestedRepo)
+		}
+		assertInstalledVersion(t, dexHome, "v0.8.0", ext, payload)
+	})
+
+	t.Run("self prune succeeds on empty versions and prunes inactive", func(t *testing.T) {
+		dexHome := t.TempDir()
+		t.Setenv("DEX_HOME", dexHome)
+
+		out, err := captureStdout(t, func() error {
+			return CmdSelf(core.ParseArgs([]string{"self", "prune"}), "0.7.0")
+		})
+		if err != nil {
+			t.Fatalf("CmdSelf(prune) on missing versions/ failed: %v", err)
+		}
+		if !strings.Contains(out, "Removed 0 inactive versions") {
+			t.Fatalf("unexpected prune output: %q", out)
+		}
+	})
 }

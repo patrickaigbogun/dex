@@ -108,6 +108,25 @@ func RepoFromEnvOrFlag(args ParsedArgs) (string, error) {
 	return repo, nil
 }
 
+// CLIRepoFromEnvOrFlag resolves the CLI GitHub repository from --repo, DEX_CLI_REPO, or the default.
+// It intentionally does not read DEX_TEMPLATE_REPO.
+func CLIRepoFromEnvOrFlag(args ParsedArgs) (string, error) {
+	if args.BoolFlags["repo"] && args.Flags["repo"] == "" {
+		return "", errors.New("missing CLI repo: provide --repo <owner/repo> or set DEX_CLI_REPO")
+	}
+	repo := args.GetFlag("repo")
+	if repo == "" {
+		repo = os.Getenv("DEX_CLI_REPO")
+	}
+	if repo == "" {
+		return defaultTemplateRepo, nil
+	}
+	if !isValidRepo(repo) {
+		return "", fmt.Errorf("invalid --repo format: %s", repo)
+	}
+	return repo, nil
+}
+
 // PackageRepoFromEnvOrFlag resolves the package repository from --packages-repo or DEX_PACKAGE_REPO.
 func PackageRepoFromEnvOrFlag(args ParsedArgs) (string, error) {
 	if args.BoolFlags["packages-repo"] && args.Flags["packages-repo"] == "" {
@@ -676,11 +695,6 @@ func GetTemplateTgzPath(repo, tag, assetName string, noCache bool) (string, stri
 		return "", "", err
 	}
 	return p, "miss", nil
-}
-
-// GetTemplateTgzPathFromURL returns the local cached path for a template URL, downloading it if needed.
-func GetTemplateTgzPathFromURL(rawURL string, noCache bool) (string, string, error) {
-	return GetTemplateTgzPathFromURLWithSHA256(rawURL, "", noCache)
 }
 
 // GetTemplateTgzPathFromURLWithSHA256 returns the local cached path for a template URL,

@@ -6,12 +6,12 @@ import { injectGoogleFonts, type DexFontsConfig } from './fonts'
 import { injectHeadMeta, type DexHeadMeta } from './render'
 
 const DEFAULT_DEV_WATCH_FILES = [
-	'web/public/assets/client.js',
-	'web/public/assets/styles.css',
+	'.dex/generated/assets/client.js',
+	'.dex/generated/assets/styles.css',
 ]
 
 const DEFAULT_DEV_WATCH_DIRS = [
-	'web/public/assets',
+	'.dex/generated/assets',
 ]
 
 type PrettyLogLevel = 'info' | 'error'
@@ -77,19 +77,38 @@ function resolveSafeFile(baseDir: string, relParts: string[]): SafeFileResult {
 	return { status: 'ok', path: realTarget }
 }
 
-/**
- * Serve static assets from a directory at `/assets/*`.
- */
-export function dexAssetsRoute(opts: {
+export interface DexAssetsRouteOptions {
 	assetsDir: string
+	publicDir?: string
+	apiPrefix?: string
 	cacheControlProd?: string
 	cacheControlDev?: string
-}) {
+	cacheControlPublicProd?: string
+}
+
+function normalizeStaticApiPrefix(rawPrefix?: string): string {
+	if (rawPrefix === undefined) return '/api'
+	const trimmed = rawPrefix.trim()
+	if (!trimmed) return '/api'
+	let normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+	if (normalized.length > 1) {
+		normalized = normalized.replace(/\/+$/, '') || '/'
+	}
+	return normalized
+}
+
+/**
+ * Serve static assets from `assetsDir` at `/assets/*` and optionally safe root-level static files from `publicDir`.
+ */
+export function dexAssetsRoute(opts: DexAssetsRouteOptions) {
 	const isProd = process.env.NODE_ENV === 'production'
 	const cacheControlProd = opts.cacheControlProd ?? 'public, max-age=31536000, immutable'
 	const cacheControlDev = opts.cacheControlDev ?? 'no-store'
+	const publicCacheProd = opts.cacheControlPublicProd ?? 'public, max-age=3600'
+	const normApiPrefix = normalizeStaticApiPrefix(opts.apiPrefix)
+	const publicDir = opts.publicDir
 
-	return new Elysia().get('/assets/*', ({ request, set }) => {
+	const app = new Elysia().get('/assets/*', ({ request, set }) => {
 		const url = new URL(request.url)
 		const rawRel = url.pathname.replace(/^\/assets\//, '')
 		let decoded = rawRel
@@ -132,7 +151,121 @@ export function dexAssetsRoute(opts: {
 		set.headers['cache-control'] = isProd ? cacheControlProd : cacheControlDev
 		return Bun.file(resolved.path)
 	})
+
+	if (!publicDir) {
+		return app
+	}
+
+	return app.onRequest(({ request, set }) => {
+		if (request.method !== 'GET' && request.method !== 'HEAD') {
+			return
+		}
+
+		const url = new URL(request.url)
+		const rawPathname = url.pathname
+		if (
+			rawPathname === '/' ||
+			rawPathname === '/assets' ||
+			rawPathname.startsWith('/assets/')
+		) {
+			return
+		}
+
+		if (rawPathname.includes('\0') || rawPathname.includes('\\')) {
+			set.status = 400
+			return 'Bad asset path'
+		}
+
+		let decodedPathname: string
+		try {
+			decodedPathname = decodeURIComponent(rawPathname)
+		} catch {
+			set.status = 400
+			return 'Bad asset path'
+		}
+
+		if (decodedPathname.includes('\0') || decodedPathname.includes('\\')) {
+			set.status = 400
+			return 'Bad asset path'
+		}
+
+		const rawSegments = decodedPathname.split('/').filter(Boolean)
+		if (rawSegments.length === 0) {
+			return
+		}
+		if (rawSegments.some((seg) => seg === '.' || seg === '..')) {
+			set.status = 400
+			return 'Bad asset path'
+		}
+
+		const normalizedPosix = '/' + rawSegments.join('/')
+		if (
+			normalizedPosix === '/assets' ||
+			normalizedPosix.startsWith('/assets/') ||
+			normalizedPosix === '/__dev' ||
+			normalizedPosix.startsWith('/__dev/') ||
+			normalizedPosix === '/__dex' ||
+			normalizedPosix.startsWith('/__dex/')
+		) {
+			return
+		}
+		if (
+			normApiPrefix !== '/' &&
+			(normalizedPosix === normApiPrefix || normalizedPosix.startsWith(`${normApiPrefix}/`))
+		) {
+			return
+		}
+
+		if (rawSegments.some((seg) => seg.startsWith('.'))) {
+			set.status = 404
+			return 'Not Found'
+		}
+
+		const firstLower = rawSegments[0]!.toLowerCase()
+		const lastSegmentLower = rawSegments[rawSegments.length - 1]!.toLowerCase()
+		if (
+			firstLower === '__ssg' ||
+			firstLower === '__ppr' ||
+			firstLower === 'server' ||
+			firstLower === 'server.exe' ||
+			lastSegmentLower === 'index.html' ||
+			lastSegmentLower === '__dex-shell.html' ||
+			lastSegmentLower.endsWith('.map')
+		) {
+			return
+		}
+
+		const resolved = resolveSafeFile(publicDir, rawSegments)
+		if (resolved.status === 'invalid') {
+			set.status = 400
+			return 'Bad asset path'
+		}
+		if (resolved.status === 'symlink' || resolved.status === 'escape') {
+			set.status = 403
+			return 'Forbidden'
+		}
+		if (resolved.status === 'missing') {
+			return
+		}
+
+		const file = Bun.file(resolved.path)
+		const cacheControl = isProd ? publicCacheProd : cacheControlDev
+		if (request.method === 'HEAD') {
+			const headers = new Headers()
+			if (file.type) {
+				headers.set('content-type', file.type)
+			}
+			headers.set('content-length', String(file.size))
+			headers.set('cache-control', cacheControl)
+			return new Response(null, { status: 200, headers })
+		}
+
+		set.headers['cache-control'] = cacheControl
+		return file
+	})
 }
+
+export const dexStaticAssets = dexAssetsRoute
 
 type ReloadClient = {
 	pendingReload: boolean
@@ -153,7 +286,7 @@ function isDevEnabled(explicit?: boolean): boolean {
  * Dev-only SSE endpoint for triggering a client reload.
  *
  * Callers may pass `watchFiles` and `watchDirs` explicitly; omitted values
- * default to `web/public/assets/*` relative to `process.cwd()`.
+ * default to `.dex/generated/assets/*` relative to `process.cwd()`.
  */
 export function dexDevReloadRouter(opts?: {
 	watchFiles?: string[]

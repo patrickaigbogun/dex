@@ -674,4 +674,181 @@ export default {
 		expect(existsSync(path.join(dir, 'dist', 'index.html'))).toBe(true)
 		expect(existsSync(path.join(dir, 'dist', 'assets', 'client.js'))).toBe(true)
 	})
+
+	it('createDevServer and createProdServer serve without web/public/index.html and serve web/public static files cleanly', async () => {
+		const dir = await makeTempDir('dex-core-no-index-')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'public', 'images'), { recursive: true })
+		await mkdir(path.join(dir, 'routes', 'api'), { recursive: true })
+
+		// Deliberately NO web/public/index.html
+		await writeFile(path.join(dir, 'web', 'public', 'favicon.ico'), 'DEV_PROD_ICO', 'utf8')
+		await writeFile(path.join(dir, 'web', 'public', 'images', 'logo.png'), 'DEV_PROD_PNG', 'utf8')
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`export default function Home() { return <main>No Index Shell App</main> }\n`,
+			'utf8'
+		)
+		const elysiaPath = require.resolve('elysia')
+		await writeFile(
+			path.join(dir, 'routes', 'api', 'index.ts'),
+			`import { Elysia } from ${JSON.stringify(elysiaPath)}\nexport const api = new Elysia().get('/ping', () => ({ ok: true }))\n`,
+			'utf8'
+		)
+
+		// 1. Dev server auto-generates .dex/generated/index.html (with /__dev/reload), serves .dex/generated/assets & web/public/*
+		await mkdir(path.join(dir, '.dex', 'generated', 'assets'), { recursive: true })
+		await writeFile(path.join(dir, '.dex', 'generated', 'assets', 'client.js'), 'console.log("dev-client")', 'utf8')
+
+		const devApp = await createDevServer(dir)
+		const devHtmlRes = await devApp.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(devHtmlRes.status).toBe(200)
+		const devHtml = await devHtmlRes.text()
+		expect(devHtml).toContain('/__dev/reload')
+		expect(devHtml).toContain('/assets/client.js')
+		expect(existsSync(path.join(dir, '.dex', 'generated', 'index.html'))).toBe(true)
+		expect(existsSync(path.join(dir, 'web', 'public', 'assets'))).toBe(false)
+
+		const devClientRes = await devApp.handle(new Request('http://localhost/assets/client.js'))
+		expect(devClientRes.status).toBe(200)
+		expect(await devClientRes.text()).toBe('console.log("dev-client")')
+
+		const devFavRes = await devApp.handle(new Request('http://localhost/favicon.ico'))
+		expect(devFavRes.status).toBe(200)
+		expect(await devFavRes.text()).toBe('DEV_PROD_ICO')
+
+		const devLogoRes = await devApp.handle(new Request('http://localhost/images/logo.png'))
+		expect(devLogoRes.status).toBe(200)
+		expect(await devLogoRes.text()).toBe('DEV_PROD_PNG')
+
+		const devApiRes = await devApp.handle(new Request('http://localhost/api/ping'))
+		expect(devApiRes.status).toBe(200)
+		expect(await devApiRes.json()).toEqual({ ok: true })
+
+		// 2. Prod build + prod server: build/index.html NEVER includes /__dev/reload, serves copied static files, hides internals
+		await runBuild(dir)
+		const prodHtmlDisk = await readFile(path.join(dir, 'build', 'index.html'), 'utf8')
+		expect(prodHtmlDisk).not.toContain('/__dev/reload')
+
+		const prodApp = await createProdServer(dir)
+		const prodRootRes = await prodApp.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(prodRootRes.status).toBe(200)
+		expect(await prodRootRes.text()).not.toContain('/__dev/reload')
+
+		const prodFavRes = await prodApp.handle(new Request('http://localhost/favicon.ico'))
+		expect(prodFavRes.status).toBe(200)
+		expect(await prodFavRes.text()).toBe('DEV_PROD_ICO')
+
+		const prodLogoRes = await prodApp.handle(new Request('http://localhost/images/logo.png'))
+		expect(prodLogoRes.status).toBe(200)
+		expect(await prodLogoRes.text()).toBe('DEV_PROD_PNG')
+
+		const prodIndexRes = await prodApp.handle(new Request('http://localhost/index.html'))
+		expect(prodIndexRes.status).toBe(404)
+
+		const prodServerRes = await prodApp.handle(new Request('http://localhost/server', { headers: { accept: 'text/html' } }))
+		expect(await prodServerRes.text()).not.toContain('ELF')
+
+		const prodSsgRes = await prodApp.handle(new Request('http://localhost/__ssg/index.html'))
+		expect(prodSsgRes.status).toBe(404)
+	})
+
+	it('createProdServer uses build/__dex-shell.html for SSR and SPA fallback when / is SSG, and blocks /__dex-shell.html', async () => {
+		const dir = await makeTempDir('dex-core-ssg-shell-')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'index.tsx'),
+			`export const metadata = { renderStrategy: 'ssg' }
+export default function Home() { return <main>SSG_ROOT_CONTENT_ONLY</main> }
+`,
+			'utf8'
+		)
+		await writeFile(
+			path.join(dir, 'web', 'pages', 'live.tsx'),
+			`export const metadata = { renderStrategy: 'ssr' }
+export default function LivePage() { return <main>SSR_LIVE_CONTENT</main> }
+`,
+			'utf8'
+		)
+
+		await runBuild(dir)
+
+		const shellPath = path.join(dir, 'build', '__dex-shell.html')
+		expect(existsSync(shellPath)).toBe(true)
+		const shellHtml = await readFile(shellPath, 'utf8')
+		expect(shellHtml).toMatch(/\/assets\/client\.js\?v=[a-f0-9]+/)
+		expect(shellHtml).not.toContain('SSG_ROOT_CONTENT_ONLY')
+
+		const prodApp = await createProdServer(dir)
+
+		const rootRes = await prodApp.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(rootRes.status).toBe(200)
+		expect(await rootRes.text()).toContain('SSG_ROOT_CONTENT_ONLY')
+
+		const ssrRes = await prodApp.handle(new Request('http://localhost/live', { headers: { accept: 'text/html' } }))
+		expect(ssrRes.status).toBe(200)
+		const ssrHtml = await ssrRes.text()
+		expect(ssrHtml).toContain('SSR_LIVE_CONTENT')
+		expect(ssrHtml).not.toContain('SSG_ROOT_CONTENT_ONLY')
+
+		const spaRes = await prodApp.handle(new Request('http://localhost/unmatched', { headers: { accept: 'text/html' } }))
+		expect(spaRes.status).toBe(200)
+		const spaHtml = await spaRes.text()
+		expect(spaHtml).toContain('<div id="root"></div>')
+		expect(spaHtml).not.toContain('SSG_ROOT_CONTENT_ONLY')
+
+		const hiddenShellRes = await prodApp.handle(new Request('http://localhost/__dex-shell.html'))
+		expect(hiddenShellRes.status).toBe(404)
+	})
+
+	it('createDevServer always refreshes .dex/generated/index.html and injects reload script into custom web/public/index.html', async () => {
+		const dir = await makeTempDir('dex-core-dev-html-fresh-')
+		await symlink(path.resolve(import.meta.dir, '../../../node_modules'), path.join(dir, 'node_modules'))
+		await mkdir(path.join(dir, 'web', 'public'), { recursive: true })
+		await mkdir(path.join(dir, 'web', 'pages'), { recursive: true })
+		await mkdir(path.join(dir, '.dex', 'generated'), { recursive: true })
+
+		// Pre-existing stale .dex/generated/index.html and custom web/public/index.html without reload script
+		await writeFile(path.join(dir, '.dex', 'generated', 'index.html'), '<html><body>STALE_HTML</body></html>', 'utf8')
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root">CUSTOM_V1</div></body></html>\n`,
+			'utf8'
+		)
+
+		const app1 = await createDevServer(dir)
+		const res1 = await app1.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		expect(res1.status).toBe(200)
+		const html1 = await res1.text()
+		expect(html1).toContain('CUSTOM_V1')
+		expect(html1).not.toContain('STALE_HTML')
+		expect(html1).toContain('/__dev/reload')
+		expect(html1.indexOf('/__dev/reload')).toBeLessThan(html1.indexOf('</body>'))
+
+		// Update web/public/index.html (already containing /__dev/reload) and verify refresh without duplication
+		await writeFile(
+			path.join(dir, 'web', 'public', 'index.html'),
+			`<!doctype html><html><body><div id="root">CUSTOM_V2</div><script>new EventSource('/__dev/reload')</script></body></html>\n`,
+			'utf8'
+		)
+		const app2 = await createDevServer(dir)
+		const res2 = await app2.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		const html2 = await res2.text()
+		expect(html2).toContain('CUSTOM_V2')
+		expect(html2.match(/\/__dev\/reload/g)?.length).toBe(1)
+
+		// Remove web/public/index.html, add web/styles/index.css, and verify default dev shell is refreshed
+		await rm(path.join(dir, 'web', 'public', 'index.html'))
+		await mkdir(path.join(dir, 'web', 'styles'), { recursive: true })
+		await writeFile(path.join(dir, 'web', 'styles', 'index.css'), 'body {}', 'utf8')
+		const app3 = await createDevServer(dir)
+		const res3 = await app3.handle(new Request('http://localhost/', { headers: { accept: 'text/html' } }))
+		const html3 = await res3.text()
+		expect(html3).not.toContain('CUSTOM_V2')
+		expect(html3).toContain('/assets/styles.css')
+		expect(html3).toContain('/__dev/reload')
+	})
 })

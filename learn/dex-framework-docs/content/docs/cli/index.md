@@ -33,7 +33,7 @@ From creating a project to shipping it, the entire lifecycle runs through the te
 dex scaffold my-app        # Create a new project
 cd my-app
 dex start                  # Start the dev server and file watchers
-dex construct              # Install and wire enabled adapters and deploy targets
+dex construct              # Reconcile config/, packages, adapters, and deploy targets
 dex db push                # Push schema changes to your database
 dex saviour                # Browse version-matched docs in your terminal
 dex build                  # Compile client assets and build/server
@@ -41,7 +41,18 @@ dex start -p               # Run the compiled production server
 dex deploy docker          # Prepare deployment files for your target
 ```
 
+## Command Groups
+
+The CLI is organized into five groups by responsibility:
+
+- **Project**: `dex scaffold`, `dex construct`, `dex sync`, `dex template`
+- **Development and Shipping**: `dex start`, `dex build`, `dex deploy`
+- **Data and Codegen**: `dex db`, `dex pie`
+- **Version Control**: `dex tag`
+- **CLI and Docs**: `dex self <update|list|use|prune>`, `dex saviour`
+
 ## Guides in This Section
 
 1. [Scaffold](./scaffold): Create new projects from official, cached, or local templates.
-2. [Commands](./commands): Complete reference for `start`, `build`, `construct`, `db`, `sync`, `pie`, `deploy`, `saviour`, and version management.
+2. [Commands](./commands): Complete reference for project, development, data, version control, and CLI commands.
+3. [Flags](./flags): Command-line options, environment variables, and precedence rules.

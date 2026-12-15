@@ -20,7 +20,7 @@ my-app/
 ├── web/
 │   ├── pages/           # File-based React routes
 │   ├── layouts/         # Global and named layout shells
-│   ├── public/          # HTML shell and static assets
+│   ├── public/          # User static assets (favicon.ico, robots.txt, images)
 │   ├── styles/          # Global stylesheets
 │   ├── loading.tsx      # Optional loading fallback UI
 │   ├── error.tsx        # Optional error boundary fallback UI
@@ -34,6 +34,7 @@ my-app/
 - **`config/`**: Holds typed configuration modules. `config/core/index.ts` composes `build`, `router`, `server`, and `api` settings. When you enable adapters or deployment targets, `config/adapters/index.ts` and `config/deploy/index.ts` sit alongside `config/core/`.
 - **`web/pages/`**: Every `.tsx` or `.ts` file becomes a route based on its path. Files or folders prefixed with `_` (such as `web/pages/_components/`) are ignored by the router so you can co-locate route helpers and components.
 - **`web/layouts/`**: Holds `global.tsx` and any named layout shells shared across groups of pages.
+- **`web/public/`**: Holds static files served directly from the site root (such as `/favicon.ico`, `/robots.txt`, and `/images/logo.png`). Dex generates the HTML shell automatically, so no `web/public/index.html` boilerplate is required; `<title>`, `<meta>`, `<link>`, and `<script>` tags belong in `web/layouts/global.tsx` and page `metadata`.
 - **`routes/api/`**: Backend endpoints defined in `routes/api/index.ts` (and modular files imported from it). Dex mounts this router under `/api` by default.
 - **`logs/`**: Stores structured rotating logs such as `logs/dex.log` when `server.logging` is enabled in `config/core/server.ts`.
 

@@ -82,6 +82,56 @@ func TestSafeJoin(t *testing.T) {
 	}
 }
 
+func TestSafeJoinRel(t *testing.T) {
+	root := filepath.Join(string(filepath.Separator), "tmp", "dex-root")
+
+	goodCases := []struct {
+		raw  string
+		want string
+	}{
+		{"openapi.json", filepath.Join(root, "openapi.json")},
+		{"./openapi.json", filepath.Join(root, "openapi.json")},
+		{"././build", filepath.Join(root, "build")},
+		{"./.dex/generated/api.ts", filepath.Join(root, ".dex", "generated", "api.ts")},
+		{"dist/", filepath.Join(root, "dist")},
+	}
+	for _, tc := range goodCases {
+		got, err := SafeJoinRel(root, tc.raw)
+		if err != nil {
+			t.Errorf("SafeJoinRel(%q) unexpected error: %v", tc.raw, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("SafeJoinRel(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	badPaths := []string{
+		"",
+		".",
+		"./",
+		"./.",
+		"../secret",
+		"./../secret",
+		"a/../b",
+		"a/./b",
+		"/etc/passwd",
+		"/./etc/passwd",
+		"a\x00b",
+		"\x00",
+		`a\b`,
+		`.\openapi.json`,
+		"C:foo",
+		`C:\foo`,
+		"foo:bar",
+	}
+	for _, p := range badPaths {
+		if _, err := SafeJoinRel(root, p); err == nil {
+			t.Errorf("SafeJoinRel(%q) expected error, got nil", p)
+		}
+	}
+}
+
 func TestExtractTemplate(t *testing.T) {
 	tmpDir := t.TempDir()
 	tgzPath := filepath.Join(tmpDir, "template.tgz")
@@ -203,7 +253,7 @@ func TestLoadDexConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadDexConfig ts failed: %v", err)
 	}
-	if cfg.Mode != "spa" || cfg.RenderStrategy != "ssr" || cfg.Port != 7990 ||
+	if cfg.Port != 7990 ||
 		cfg.APISpec != "https://api.example.com/openapi.json" || cfg.APIURL != "http://localhost:8080" ||
 		cfg.OutAPITs != "core/api/client.ts" || cfg.APIPrefix != "/v1" {
 		t.Fatalf("unexpected ts config: %+v", cfg)
@@ -215,7 +265,7 @@ func TestLoadDexConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonPath := filepath.Join(jsonCoreDir, "index.json")
-	if err := os.WriteFile(jsonPath, []byte(`{"mode":"mpa","port":4000,"apiPrefix":"/api"}`), 0o644); err != nil {
+	if err := os.WriteFile(jsonPath, []byte(`{"port":4000,"apiPrefix":"/api"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	jloc, err := FindProjectRoot(filepath.Join(tmpDir, "jsonproj"))
@@ -226,7 +276,7 @@ func TestLoadDexConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadDexConfig json failed: %v", err)
 	}
-	if jcfg.Mode != "mpa" || jcfg.Port != 4000 || jcfg.APIPrefix != "/api" {
+	if jcfg.Port != 4000 || jcfg.APIPrefix != "/api" {
 		t.Fatalf("unexpected json config: %+v", jcfg)
 	}
 
@@ -455,9 +505,9 @@ badhash  ignored.tgz
 }
 
 func TestParseArgs_NewBoolFlags(t *testing.T) {
-	args := ParseArgs([]string{"sync", "--dry-run", "--include-template", "--no-watch", "--tag=v0.3.0", "--repo=owner/repo"})
-	if !args.HasFlag("dry-run") || !args.HasFlag("include-template") || !args.HasFlag("no-watch") {
-		t.Fatalf("expected dry-run, include-template, and no-watch bool flags")
+	args := ParseArgs([]string{"sync", "--dry-run", "--force", "--no-watch", "--tag=v0.3.0", "--repo=owner/repo"})
+	if !args.HasFlag("dry-run") || !args.HasFlag("force") || !args.HasFlag("no-watch") {
+		t.Fatalf("expected dry-run, force, and no-watch bool flags")
 	}
 	if args.GetFlag("tag") != "v0.3.0" {
 		t.Fatalf("expected tag=v0.3.0, got %q", args.GetFlag("tag"))
@@ -511,7 +561,7 @@ export default { ...server, ...build, ...api }
 	if err != nil {
 		t.Fatalf("LoadDexConfig split config failed: %v", err)
 	}
-	if cfg.Port != 8123 || cfg.Mode != "spa" || cfg.RenderStrategy != "ssg" || cfg.BuildOutDir != "dist" ||
+	if cfg.Port != 8123 || cfg.BuildOutDir != "dist" ||
 		cfg.APISpec != "https://api.example.com/openapi.yaml" || cfg.APIURL != "https://api.example.com" ||
 		cfg.OutAPITs != ".dex/generated/api.ts" || cfg.APIPrefix != "/v1" {
 		t.Fatalf("unexpected split config: %+v", cfg)
@@ -982,10 +1032,10 @@ func TestGetTemplateTgzPathFromURL_SecurityAndCache(t *testing.T) {
 	t.Setenv("DEX_CACHE_DIR", t.TempDir())
 
 	// 1. Reject non-HTTPS non-loopback URLs
-	if _, _, err := GetTemplateTgzPathFromURL("http://example.com/template.tgz", false); err == nil {
+	if _, _, err := GetTemplateTgzPathFromURLWithSHA256("http://example.com/template.tgz", "", false); err == nil {
 		t.Fatalf("expected non-loopback http:// URL to be rejected")
 	}
-	if _, _, err := GetTemplateTgzPathFromURL("file:///tmp/template.tgz", false); err == nil {
+	if _, _, err := GetTemplateTgzPathFromURLWithSHA256("file:///tmp/template.tgz", "", false); err == nil {
 		t.Fatalf("expected file:// URL to be rejected")
 	}
 
@@ -1037,7 +1087,7 @@ func TestGetTemplateTgzPathFromURL_SecurityAndCache(t *testing.T) {
 	// 6. Expired TTL does not serve indefinite cache hit
 	t.Setenv("DEX_TEMPLATE_CACHE_TTL_MS", "1")
 	time.Sleep(10 * time.Millisecond)
-	_, cacheState, err = GetTemplateTgzPathFromURL(srv.URL+"/t.tgz", false)
+	_, cacheState, err = GetTemplateTgzPathFromURLWithSHA256(srv.URL+"/t.tgz", "", false)
 	if err != nil || cacheState != "miss" {
 		t.Fatalf("expected expired TTL to re-download, got state=%q err=%v", cacheState, err)
 	}
@@ -1103,8 +1153,39 @@ func TestLoadDexConfig_NestedBuildOutDirAndCoreVariants(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadDexConfig failed: %v", err)
 		}
-		if cfg.Mode != "spa" || cfg.BuildOutDir != "dist-mjs" {
+		if cfg.BuildOutDir != "dist-mjs" {
 			t.Fatalf("unexpected config: %+v", cfg)
 		}
 	})
+}
+
+func TestComputeDirSHA256(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"@dex/core"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "index.ts"), []byte("export const a = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h1, err := ComputeDirSHA256(dir)
+	if err != nil {
+		t.Fatalf("ComputeDirSHA256 failed: %v", err)
+	}
+	h2, err := ComputeDirSHA256(dir)
+	if err != nil || h1 != h2 || len(h1) != 64 {
+		t.Fatalf("expected deterministic 64-hex hash, got h1=%q h2=%q err=%v", h1, h2, err)
+	}
+
+	// Modifying a file changes the hash
+	if err := os.WriteFile(filepath.Join(dir, "src", "index.ts"), []byte("export const a = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h3, err := ComputeDirSHA256(dir)
+	if err != nil || h3 == h1 {
+		t.Fatalf("expected hash to change after file edit, h1=%q h3=%q err=%v", h1, h3, err)
+	}
 }

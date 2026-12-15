@@ -1,6 +1,6 @@
 # Full-Stack Adapters (`config/adapters/`)
 
-Enable modular, lazy-env adapters in `config/adapters/index.ts` and run `dex construct` to install peer dependencies, scaffold config stubs, and update `.env.example`.
+Enable modular, lazy-env adapters in `config/adapters/index.ts` and run `dex construct` to install peer dependencies, scaffold config stubs (including `drizzle.config.ts` and `db/schema.ts`), and update `.env.example`.
 
 ```ts
 import { defineAdaptersConfig } from '@dex/core'

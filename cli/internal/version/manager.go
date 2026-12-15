@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -73,6 +75,35 @@ func atomicSymlink(target, linkPath string) error {
 	return nil
 }
 
+func linkWindowsCurrent(targetVersionDir, currentLink string) error {
+	tmpLink := fmt.Sprintf("%s.tmp-%d-%d", currentLink, os.Getpid(), time.Now().UnixNano())
+	_ = os.Remove(tmpLink)
+	if err := os.Symlink(targetVersionDir, tmpLink); err != nil {
+		if jErr := exec.Command("cmd", "/c", "mklink", "/J", tmpLink, targetVersionDir).Run(); jErr != nil {
+			return fmt.Errorf("failed to symlink %s -> %s: %w (junction fallback: %v)", currentLink, targetVersionDir, err, jErr)
+		}
+	}
+	var bakLink string
+	if _, lstatErr := os.Lstat(currentLink); lstatErr == nil {
+		bakLink = fmt.Sprintf("%s.bak-%d-%d", currentLink, os.Getpid(), time.Now().UnixNano())
+		if err := os.Rename(currentLink, bakLink); err != nil {
+			_ = os.Remove(tmpLink)
+			return fmt.Errorf("failed to replace %s: %w", currentLink, err)
+		}
+	}
+	if err := os.Rename(tmpLink, currentLink); err != nil {
+		_ = os.Remove(tmpLink)
+		if bakLink != "" {
+			_ = os.Rename(bakLink, currentLink)
+		}
+		return fmt.Errorf("failed to activate %s -> %s: %w", currentLink, targetVersionDir, err)
+	}
+	if bakLink != "" {
+		_ = os.Remove(bakLink)
+	}
+	return nil
+}
+
 func SetActiveDexVersion(dexHome, version, ext string) error {
 	if err := core.ValidateTag(version); err != nil {
 		return err
@@ -102,9 +133,8 @@ func SetActiveDexVersion(dexHome, version, ext string) error {
 	binDex := filepath.Join(binDir, fmt.Sprintf("dex%s", ext))
 
 	if runtime.GOOS == "windows" {
-		_ = os.RemoveAll(currentLink)
-		if err := os.Symlink(targetVersionDir, currentLink); err != nil {
-			return fmt.Errorf("failed to symlink %s -> %s: %w", currentLink, targetVersionDir, err)
+		if err := linkWindowsCurrent(targetVersionDir, currentLink); err != nil {
+			return err
 		}
 		cmdContent := "@echo off\r\n\"%~dp0\\..\\current\\dex.exe\" %*\r\n"
 		if err := os.WriteFile(filepath.Join(binDir, "dex.cmd"), []byte(cmdContent), 0755); err != nil {
@@ -125,6 +155,106 @@ func SetActiveDexVersion(dexHome, version, ext string) error {
 	return nil
 }
 
+func normalizeVersionTag(tag string) string {
+	trimmed := strings.TrimSpace(tag)
+	if !strings.HasPrefix(trimmed, "v") {
+		if _, ok := ParseSemverFull(trimmed); ok {
+			return "v" + trimmed
+		}
+	}
+	return trimmed
+}
+
+func sortVersionsDesc(versions []string) {
+	sort.Slice(versions, func(i, j int) bool {
+		a, aOK := ParseSemverFull(versions[i])
+		b, bOK := ParseSemverFull(versions[j])
+		if aOK && bOK {
+			if cmp := CompareSemverFull(a, b); cmp != 0 {
+				return cmp > 0
+			}
+			return versions[i] > versions[j]
+		}
+		if aOK != bOK {
+			return aOK
+		}
+		return versions[i] < versions[j]
+	})
+}
+
+func printSelfUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage: dex self <command> [options]
+
+Manage the dex CLI installation under ~/.dex.
+
+Commands:
+  update [version] [--force] [--prerelease]  Update dex CLI binary from GitHub Releases
+  list                                       List installed CLI versions
+  use <version>                              Switch active CLI version
+  prune                                      Remove inactive installed CLI versions
+
+Options:
+  --repo <owner/repo>                        GitHub repo containing CLI releases (default: patrickaigbogun/dex)
+  --tag <tag>                                Target release tag for update
+  --prerelease                               Update to latest prerelease release
+  --force                                    Force re-download even if already on target version
+  -h, --help                                 Show help
+`)
+}
+
+// CmdSelf handles `dex self <update|list|use|prune>`.
+func CmdSelf(args core.ParsedArgs, cliVersion string) error {
+	var sub string
+	if len(args.Positional) > 1 {
+		sub = args.Positional[1]
+	}
+
+	if sub == "" || sub == "help" || args.HasFlag("h", "help") {
+		printSelfUsage(os.Stdout)
+		return nil
+	}
+
+	switch sub {
+	case "update":
+		repo, err := core.CLIRepoFromEnvOrFlag(args)
+		if err != nil {
+			return err
+		}
+		targetTag := ""
+		if len(args.Positional) > 2 {
+			targetTag = args.Positional[2]
+		}
+		if targetTag == "" {
+			targetTag = args.GetFlag("tag")
+		}
+		resolveFn := core.GetLatestReleaseTag
+		if args.HasFlag("prerelease") {
+			resolveFn = core.GetLatestPrereleaseTag
+		}
+		return CmdUpdate(
+			targetTag,
+			repo,
+			args.HasFlag("force"),
+			cliVersion,
+			resolveFn,
+			core.DownloadToFile,
+		)
+	case "list":
+		return CmdVersions()
+	case "use":
+		var verArg string
+		if len(args.Positional) > 2 {
+			verArg = args.Positional[2]
+		}
+		return CmdUse(verArg)
+	case "prune":
+		return CmdPrune()
+	default:
+		printSelfUsage(os.Stderr)
+		return fmt.Errorf("unknown self subcommand %q (expected one of: update, list, use, prune)", sub)
+	}
+}
+
 func CmdVersions() error {
 	dexHome := GetDexHome()
 	versionsDir := filepath.Join(dexHome, "versions")
@@ -141,23 +271,26 @@ func CmdVersions() error {
 		return err
 	}
 
+	var versions []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			versions = append(versions, entry.Name())
+		}
+	}
+	if len(versions) == 0 {
+		fmt.Printf("No versions installed in %s\n", dexHome)
+		return nil
+	}
+	sortVersionsDesc(versions)
+
 	var activeVersion string
 	currentLink := filepath.Join(dexHome, "current")
 	if target, err := os.Readlink(currentLink); err == nil {
 		activeVersion = filepath.Base(target)
 	}
 
-	if len(entries) == 0 {
-		fmt.Printf("No versions installed in %s\n", dexHome)
-		return nil
-	}
-
 	fmt.Printf("Dex installed versions (%s):\n\n", dexHome)
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		v := entry.Name()
+	for _, v := range versions {
 		if v == activeVersion {
 			fmt.Printf("  * %s (active)\n", v)
 		} else {
@@ -169,15 +302,9 @@ func CmdVersions() error {
 
 func CmdUse(versionArg string) error {
 	if strings.TrimSpace(versionArg) == "" {
-		return fmt.Errorf("usage: dex use <version> (e.g. dex use v0.2.0)")
+		return fmt.Errorf("usage: dex self use <version> (e.g. dex self use v0.2.0)")
 	}
-	tag := strings.TrimSpace(versionArg)
-	if !strings.HasPrefix(tag, "v") {
-		// check if numeric
-		if _, _, ok := ParseSemverLikeTag(tag); ok {
-			tag = "v" + tag
-		}
-	}
+	tag := normalizeVersionTag(versionArg)
 	if err := core.ValidateTag(tag); err != nil {
 		return err
 	}
@@ -266,11 +393,7 @@ func CmdUpdate(
 		targetTag = resolved
 	}
 
-	if !strings.HasPrefix(targetTag, "v") {
-		if _, _, ok := ParseSemverLikeTag(targetTag); ok {
-			targetTag = "v" + targetTag
-		}
-	}
+	targetTag = normalizeVersionTag(targetTag)
 	if err := core.ValidateTag(targetTag); err != nil {
 		return err
 	}
@@ -391,6 +514,18 @@ func CmdPrune() error {
 		return err
 	}
 
+	hasVersionDirs := false
+	for _, entry := range entries {
+		if entry.IsDir() {
+			hasVersionDirs = true
+			break
+		}
+	}
+	if !hasVersionDirs {
+		fmt.Printf("Removed 0 inactive versions (versions directory is empty in %s)\n", dexHome)
+		return nil
+	}
+
 	var activeVersion string
 	currentLink := filepath.Join(dexHome, "current")
 	resolvedCurrent, err := filepath.EvalSymlinks(currentLink)
@@ -455,98 +590,4 @@ func DefaultResolveLatest(repo string) (string, error) {
 
 func DefaultDownloadFile(downloadURL, dest string) error {
 	return core.DownloadToFile(downloadURL, dest)
-}
-
-func CmdTag(kind string, cwd string) error {
-	return CmdTagWithOptions(kind, cwd, false)
-}
-
-func CmdTagWithOptions(kind string, cwd string, noPush bool) error {
-	if kind != "patch" && kind != "minor" && kind != "major" {
-		return fmt.Errorf("invalid tag kind: %s (expected patch, minor, major)", kind)
-	}
-
-	cmdStatus := exec.Command("git", "status", "--porcelain")
-	cmdStatus.Dir = cwd
-	statusOut, err := cmdStatus.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to check git working tree status: %v (%s)", err, string(statusOut))
-	}
-	if strings.TrimSpace(string(statusOut)) != "" {
-		return errors.New("working tree has uncommitted changes; commit or stash them before running `dex tag`")
-	}
-
-	cmdList := exec.Command("git", "tag", "--list", "v*")
-	cmdList.Dir = cwd
-	outBytes, err := cmdList.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to list git tags: %v (%s)", err, string(outBytes))
-	}
-
-	lines := strings.Split(string(outBytes), "\n")
-	var highest SemverParts
-	var hasTag bool
-
-	for _, line := range lines {
-		tag := strings.TrimSpace(line)
-		if tag == "" {
-			continue
-		}
-		if parts, _, ok := ParseSemverLikeTag(tag); ok {
-			if !hasTag || CompareSemver(parts, highest) > 0 {
-				highest = parts
-				hasTag = true
-			}
-		}
-	}
-
-	if !hasTag {
-		highest = SemverParts{0, 0, 0}
-	}
-
-	nextParts, err := BumpSemver(highest, kind)
-	if err != nil {
-		return err
-	}
-
-	nextTag := FormatSemverTag(nextParts)
-
-	// Verify nextTag doesn't exist
-	cmdCheck := exec.Command("git", "tag", "--list", nextTag)
-	cmdCheck.Dir = cwd
-	checkOut, err := cmdCheck.Output()
-	if err == nil && strings.TrimSpace(string(checkOut)) == nextTag {
-		return fmt.Errorf("tag %s already exists", nextTag)
-	}
-
-	// Create tag
-	cmdTag := exec.Command("git", "tag", nextTag)
-	cmdTag.Dir = cwd
-	if tagOut, err := cmdTag.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to create git tag %s: %v (%s)", nextTag, err, string(tagOut))
-	}
-
-	// Push tag (unless --no-push is set, and only if remote origin exists)
-	if noPush {
-		fmt.Printf("Successfully tagged %s (--no-push; not pushed) ✓\n", nextTag)
-		return nil
-	}
-	pushed := false
-	cmdRemote := exec.Command("git", "remote", "get-url", "origin")
-	cmdRemote.Dir = cwd
-	if _, err := cmdRemote.CombinedOutput(); err == nil {
-		cmdPush := exec.Command("git", "push", "origin", nextTag)
-		cmdPush.Dir = cwd
-		if pushOut, err := cmdPush.CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to push git tag %s: %v (%s)", nextTag, err, string(pushOut))
-		}
-		pushed = true
-	}
-
-	if pushed {
-		fmt.Printf("Successfully tagged and pushed %s ✓\n", nextTag)
-	} else {
-		fmt.Printf("Successfully tagged %s (no origin remote; not pushed) ✓\n", nextTag)
-	}
-	return nil
 }

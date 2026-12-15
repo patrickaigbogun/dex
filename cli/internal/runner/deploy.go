@@ -59,10 +59,6 @@ var deploySpecs = map[string]deployCommandSpec{
 	},
 }
 
-func deployCommandFor(provider string, prod bool) (string, []string, bool) {
-	return deployCommandForOutDir(provider, prod, "build")
-}
-
 func deployCommandForOutDir(provider string, prod bool, outDir string) (string, []string, bool) {
 	spec, ok := deploySpecs[provider]
 	if !ok {
@@ -87,41 +83,12 @@ func deployCommandForOutDir(provider string, prod bool, outDir string) (string, 
 	return spec.bin, args, true
 }
 
-func deployCommandHint(provider string, prod bool) string {
-	return deployCommandHintForOutDir(provider, prod, "build")
-}
-
 func deployCommandHintForOutDir(provider string, prod bool, outDir string) string {
 	bin, args, ok := deployCommandForOutDir(provider, prod, outDir)
 	if !ok {
 		return ""
 	}
 	return bin + " " + strings.Join(args, " ")
-}
-
-func normalizeDeployOutDir(outDir string) (string, error) {
-	if strings.ContainsRune(outDir, '\x00') ||
-		strings.Contains(outDir, "\\") ||
-		strings.HasPrefix(outDir, "/") ||
-		filepath.IsAbs(outDir) ||
-		filepath.VolumeName(outDir) != "" {
-		return "", fmt.Errorf("unsafe path in build.outDir: %s", outDir)
-	}
-	rawParts := strings.Split(outDir, "/")
-	parts := make([]string, 0, len(rawParts))
-	for _, p := range rawParts {
-		if p == "" || p == "." {
-			continue
-		}
-		if p == ".." || strings.Contains(p, ":") {
-			return "", fmt.Errorf("unsafe path in build.outDir: %s", outDir)
-		}
-		parts = append(parts, p)
-	}
-	if len(parts) == 0 {
-		return "", fmt.Errorf("unsafe path in build.outDir: %s", outDir)
-	}
-	return strings.Join(parts, "/"), nil
 }
 
 func resolveDeployOutDir(projectRoot string) (string, error) {
@@ -131,11 +98,7 @@ func resolveDeployOutDir(projectRoot string) (string, error) {
 		return "", err
 	}
 	absRoot = filepath.Clean(absRoot)
-	loc, err := core.FindProjectRoot(absRoot)
-	if err != nil {
-		return "", err
-	}
-	if loc != nil && filepath.Clean(loc.Root) == absRoot {
+	if loc := core.FindConfigInDir(absRoot); loc != nil {
 		cfg, err := core.LoadDexConfig(loc)
 		if err != nil {
 			return "", fmt.Errorf("failed to load Dex config (%s): %w", loc.ConfigPath, err)
@@ -144,11 +107,7 @@ func resolveDeployOutDir(projectRoot string) (string, error) {
 			outDir = strings.TrimSpace(cfg.BuildOutDir)
 		}
 	}
-	normalizedOutDir, err := normalizeDeployOutDir(outDir)
-	if err != nil {
-		return "", err
-	}
-	resolvedOutDir, err := core.SafeJoin(absRoot, normalizedOutDir)
+	resolvedOutDir, err := core.SafeJoinRel(absRoot, outDir)
 	if err != nil {
 		return "", err
 	}

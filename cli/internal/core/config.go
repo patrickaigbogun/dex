@@ -14,11 +14,9 @@ import (
 
 // DexConfig represents the configuration loaded from config/core/*.
 type DexConfig struct {
-	Mode           string `json:"mode"`
-	Port           int    `json:"port"`
-	RenderStrategy string `json:"renderStrategy"`
-	BuildOutDir    string `json:"outDir"`
-	Build          *struct {
+	Port        int    `json:"port"`
+	BuildOutDir string `json:"outDir"`
+	Build       *struct {
 		OutDir string `json:"outDir"`
 	} `json:"build"`
 	Server *struct {
@@ -30,11 +28,10 @@ type DexConfig struct {
 		OutTs  string `json:"outTs"`
 		Prefix string `json:"prefix"`
 	} `json:"api"`
-	PackageVersions map[string]string `json:"packageVersions"`
-	APISpec         string            `json:"apiSpec"`
-	APIURL          string            `json:"apiUrl"`
-	OutAPITs        string            `json:"outApiTs"`
-	APIPrefix       string            `json:"apiPrefix"`
+	APISpec   string `json:"apiSpec"`
+	APIURL    string `json:"apiUrl"`
+	OutAPITs  string `json:"outApiTs"`
+	APIPrefix string `json:"apiPrefix"`
 }
 
 // ProjectLocation stores the discovered project root and config file path.
@@ -45,10 +42,11 @@ type ProjectLocation struct {
 
 // DexMetadata represents .dex/metadata.json tracking the synced template version.
 type DexMetadata struct {
-	Version    string `json:"version,omitempty"`
-	SyncedAt   string `json:"syncedAt,omitempty"`
-	ReleaseTag string `json:"releaseTag,omitempty"`
-	Channel    string `json:"channel,omitempty"`
+	Version       string            `json:"version,omitempty"`
+	SyncedAt      string            `json:"syncedAt,omitempty"`
+	ReleaseTag    string            `json:"releaseTag,omitempty"`
+	Channel       string            `json:"channel,omitempty"`
+	PackageHashes map[string]string `json:"packageHashes,omitempty"`
 }
 
 // DefaultPackages lists the default framework packages bundled into scaffolded projects.
@@ -104,6 +102,18 @@ func ResolveEnabledPackages(root string) []string {
 	return pkgs
 }
 
+// FindConfigInDir checks rootDir directly for config/core/index.{ts,js,mjs,json} without walking parents.
+func FindConfigInDir(rootDir string) *ProjectLocation {
+	cleanRoot := filepath.Clean(rootDir)
+	for _, rel := range configCandidates {
+		p := filepath.Join(cleanRoot, rel)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return &ProjectLocation{Root: cleanRoot, ConfigPath: p}
+		}
+	}
+	return nil
+}
+
 // FindProjectRoot walks up from startDir looking for a Dex config file under config/core/index.{ts,js,mjs,json}.
 func FindProjectRoot(startDir string) (*ProjectLocation, error) {
 	dir, err := filepath.Abs(startDir)
@@ -112,11 +122,8 @@ func FindProjectRoot(startDir string) (*ProjectLocation, error) {
 	}
 
 	for {
-		for _, rel := range configCandidates {
-			p := filepath.Join(dir, rel)
-			if info, err := os.Stat(p); err == nil && !info.IsDir() {
-				return &ProjectLocation{Root: dir, ConfigPath: p}, nil
-			}
+		if loc := FindConfigInDir(dir); loc != nil {
+			return loc, nil
 		}
 
 		parent := filepath.Dir(dir)
@@ -131,14 +138,8 @@ func mergeDexConfig(dst, src *DexConfig) {
 	if dst == nil || src == nil {
 		return
 	}
-	if dst.Mode == "" && src.Mode != "" {
-		dst.Mode = src.Mode
-	}
 	if dst.Port == 0 && src.Port != 0 {
 		dst.Port = src.Port
-	}
-	if dst.RenderStrategy == "" && src.RenderStrategy != "" {
-		dst.RenderStrategy = src.RenderStrategy
 	}
 	if dst.BuildOutDir == "" && src.BuildOutDir != "" {
 		dst.BuildOutDir = src.BuildOutDir
@@ -289,13 +290,11 @@ func parseJSConfig(src string, isAPIFile bool) *DexConfig {
 	cleaned := strings.Join(filtered, "\n")
 
 	cfg := &DexConfig{
-		Mode:           extractJSStringField(cleaned, "mode"),
-		RenderStrategy: extractJSStringField(cleaned, "renderStrategy"),
-		BuildOutDir:    extractJSStringField(cleaned, "outDir"),
-		APISpec:        extractJSStringField(cleaned, "apiSpec"),
-		APIURL:         extractJSStringField(cleaned, "apiUrl"),
-		OutAPITs:       extractJSStringField(cleaned, "outApiTs"),
-		APIPrefix:      extractJSStringField(cleaned, "apiPrefix"),
+		BuildOutDir: extractJSStringField(cleaned, "outDir"),
+		APISpec:     extractJSStringField(cleaned, "apiSpec"),
+		APIURL:      extractJSStringField(cleaned, "apiUrl"),
+		OutAPITs:    extractJSStringField(cleaned, "outApiTs"),
+		APIPrefix:   extractJSStringField(cleaned, "apiPrefix"),
 	}
 
 	if isAPIFile {
@@ -349,16 +348,32 @@ func extractJSNumberField(src, key string) string {
 
 // WriteDexMetadataWithChannel writes .dex/metadata.json inside destDir including release channel.
 func WriteDexMetadataWithChannel(destDir, templateVersion, templateTag, channel string) error {
+	return WriteDexMetadataWithHashes(destDir, templateVersion, templateTag, channel, nil)
+}
+
+// WriteDexMetadataWithHashes writes .dex/metadata.json inside destDir including release channel and package SHA-256 hashes.
+func WriteDexMetadataWithHashes(destDir, templateVersion, templateTag, channel string, packageHashes map[string]string) error {
 	dexDir := filepath.Join(destDir, ".dex")
 	if err := os.MkdirAll(dexDir, 0o755); err != nil {
 		return err
 	}
 
+	var hashesCopy map[string]string
+	if len(packageHashes) > 0 {
+		hashesCopy = make(map[string]string, len(packageHashes))
+		for k, v := range packageHashes {
+			if v != "" {
+				hashesCopy[k] = v
+			}
+		}
+	}
+
 	meta := DexMetadata{
-		Version:    templateVersion,
-		ReleaseTag: templateTag,
-		Channel:    channel,
-		SyncedAt:   time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		Version:       templateVersion,
+		ReleaseTag:    templateTag,
+		Channel:       channel,
+		SyncedAt:      time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		PackageHashes: hashesCopy,
 	}
 	encoded, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

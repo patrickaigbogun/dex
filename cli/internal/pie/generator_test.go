@@ -555,4 +555,57 @@ func TestFetchOrReadSpec_RejectsHTTPSDowngradeAndOversizedLocalFile(t *testing.T
 			t.Fatalf("expected HTTP downgrade target never to be hit")
 		}
 	})
+
+	t.Run("rejects escaping relative spec and outTS paths", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		specPath := filepath.Join(tmpDir, "spec.json")
+		if err := os.WriteFile(specPath, []byte(`{"openapi":"3.0.0","paths":{}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := GenerateAPI(GenerateOptions{
+			Spec: "../outside.json",
+			Root: tmpDir,
+		}); err == nil || !strings.Contains(err.Error(), "unsafe") {
+			t.Fatalf("expected unsafe path error for relative escaping spec, got %v", err)
+		}
+
+		if _, err := GenerateAPI(GenerateOptions{
+			Spec:  "spec.json",
+			OutTS: "../outside.ts",
+			Root:  tmpDir,
+		}); err == nil || !strings.Contains(err.Error(), "unsafe") {
+			t.Fatalf("expected unsafe path error for relative escaping OutTS, got %v", err)
+		}
+	})
+}
+
+func TestGenerateAPI_DotSlashRelativeAndUnsafePaths(t *testing.T) {
+	tmpDir := t.TempDir()
+	specPath := filepath.Join(tmpDir, "openapi.json")
+	if err := os.WriteFile(specPath, []byte(`{"openapi":"3.0.3","info":{"title":"DotSlash","version":"1.0.0"},"paths":{"/api/ping":{"get":{"responses":{"200":{"description":"ok"}}}}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gotOut, err := GenerateAPI(GenerateOptions{
+		Spec:  "./openapi.json",
+		OutTS: "./generated/api.ts",
+		Root:  tmpDir,
+	})
+	if err != nil {
+		t.Fatalf("expected ./openapi.json and ./generated/api.ts to succeed, got %v", err)
+	}
+	wantOut := filepath.Join(tmpDir, "generated", "api.ts")
+	if gotOut != wantOut {
+		t.Fatalf("gotOut = %q, want %q", gotOut, wantOut)
+	}
+
+	for _, bad := range []string{".", "./", `a\b`, "C:spec.json", "../escape.json"} {
+		if _, err := GenerateAPI(GenerateOptions{Spec: bad, Root: tmpDir}); err == nil || !strings.Contains(err.Error(), "unsafe") {
+			t.Fatalf("expected unsafe path error for Spec=%q, got %v", bad, err)
+		}
+		if _, err := GenerateAPI(GenerateOptions{Spec: "./openapi.json", OutTS: bad, Root: tmpDir}); err == nil || !strings.Contains(err.Error(), "unsafe") {
+			t.Fatalf("expected unsafe path error for OutTS=%q, got %v", bad, err)
+		}
+	}
 }

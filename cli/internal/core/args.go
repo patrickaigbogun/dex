@@ -33,13 +33,11 @@ var knownBoolFlags = map[string]bool{
 	"--no-watch":         true,
 	"--no-push":          true,
 	"--fresh":            true,
-	"--all":              true,
-	"--force":            true,
-	"--interactive":      true,
-	"--dry-run":          true,
-	"--prod":             true,
-	"--include-template": true,
-	"--prerelease":       true,
+	"--all":        true,
+	"--force":      true,
+	"--dry-run":    true,
+	"--prod":       true,
+	"--prerelease": true,
 	"-v":                 true,
 	"--version":          true,
 	"-f":                 true,
@@ -173,31 +171,6 @@ func readLine(r *bufio.Reader) (string, error) {
 		return trimmed, err
 	}
 	return trimmed, nil
-}
-
-// PromptSelect prompts the user to choose one option by number from os.Stdin.
-func PromptSelect(question string, options []string) (string, error) {
-	if len(options) == 0 {
-		return "", errors.New("no options provided")
-	}
-
-	fmt.Printf("%s\n", question)
-	for i, opt := range options {
-		fmt.Printf("  %d) %s\n", i+1, opt)
-	}
-	fmt.Print("> ")
-
-	reader := bufio.NewReader(os.Stdin)
-	answer, err := readLine(reader)
-	if err != nil {
-		return "", err
-	}
-
-	n, err := strconv.Atoi(answer)
-	if err != nil || n < 1 || n > len(options) {
-		return "", errors.New("Invalid selection")
-	}
-	return options[n-1], nil
 }
 
 // PromptMultiSelect prompts the user to toggle multiple options by number until "done".

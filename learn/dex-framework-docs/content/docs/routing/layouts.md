@@ -9,7 +9,7 @@ Layouts let you wrap routes with shared headers, sidebars, and page shells. Beca
 
 ## Global Layout
 
-Create `web/layouts/global.tsx` to wrap every page in your application:
+Dex generates the base HTML shell automatically, so no `web/public/index.html` boilerplate is required. Keep `web/public/` strictly for static files served at root paths (such as `/favicon.ico` and `/images/logo.png`), and create `web/layouts/global.tsx` to wrap every page and hold shared `<title>`, `<meta>`, `<link>`, and `<script>` tags:
 
 ```tsx
 // web/layouts/global.tsx

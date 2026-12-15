@@ -57,6 +57,7 @@ function resolveProdRoot(
 		const exeDir = path.dirname(exePath)
 		if (
 			existsSync(path.join(exeDir, 'index.html')) ||
+			existsSync(path.join(exeDir, '__dex-shell.html')) ||
 			existsSync(path.join(exeDir, 'assets')) ||
 			existsSync(path.join(exeDir, '__ssg')) ||
 			existsSync(path.join(exeDir, '__ppr'))
@@ -165,11 +166,18 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 		const apiOnly = process.env.DEX_API_ONLY === '1' || process.env.DEX_API_ONLY === 'true'
 		const buildDir = resolved.compiledBuildDir ?? path.resolve(resolvedRoot, config.build?.outDir ?? 'build')
 		const assetsDir = path.join(buildDir, 'assets')
-		const indexHtmlPath = path.join(buildDir, 'index.html')
+		const shellHtmlPath = path.join(buildDir, '__dex-shell.html')
+		const indexHtmlPath = existsSync(shellHtmlPath) ? shellHtmlPath : path.join(buildDir, 'index.html')
 		const ssgDir = path.join(buildDir, '__ssg')
 
-		if (!apiOnly && existsSync(assetsDir)) {
-			app = app.use(dexAssetsRoute({ assetsDir }))
+		if (!apiOnly && (existsSync(assetsDir) || existsSync(buildDir))) {
+			app = app.use(
+				dexAssetsRoute({
+					assetsDir,
+					publicDir: buildDir,
+					apiPrefix: config.api?.prefix ?? config.api?.apiPrefix,
+				})
+			)
 		}
 
 		let routes = opts.routes

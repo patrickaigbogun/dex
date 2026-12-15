@@ -20,7 +20,6 @@ import (
 
 var (
 	semverStartRe          = regexp.MustCompile(`^\d+\.\d+\.\d+`)
-	fetchTemplateDiff      = core.FetchTemplateDiff
 	fetchReleaseSHA256Sums = core.FetchReleaseSHA256Sums
 	getLatestReleaseTag    = core.GetLatestReleaseTag
 	resolveReleaseTag      = core.ResolveReleaseTag
@@ -47,33 +46,29 @@ func templatePathFromEnvOrFlag(args core.ParsedArgs) (string, error) {
 }
 
 func templateURLFromEnvOrFlag(args core.ParsedArgs) (string, error) {
-	for _, k := range []string{"template-url", "templateUrl"} {
-		if val, ok := args.Flags[k]; ok {
-			trimmed := strings.TrimSpace(val)
-			if trimmed == "" {
-				return "", fmt.Errorf("--%s requires a non-empty URL value", k)
-			}
-			return trimmed, nil
+	if val, ok := args.Flags["template-url"]; ok {
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" {
+			return "", errors.New("--template-url requires a non-empty URL value")
 		}
-		if args.BoolFlags[k] {
-			return "", fmt.Errorf("--%s requires a non-empty URL value", k)
-		}
+		return trimmed, nil
+	}
+	if args.BoolFlags["template-url"] {
+		return "", errors.New("--template-url requires a non-empty URL value")
 	}
 	return strings.TrimSpace(os.Getenv("DEX_TEMPLATE_URL")), nil
 }
 
 func templateSHA256FromEnvOrFlag(args core.ParsedArgs) (string, error) {
-	for _, k := range []string{"template-sha256", "templateSha256"} {
-		if val, ok := args.Flags[k]; ok {
-			trimmed := strings.TrimSpace(val)
-			if trimmed == "" {
-				return "", fmt.Errorf("--%s requires a non-empty SHA-256 digest", k)
-			}
-			return trimmed, nil
+	if val, ok := args.Flags["template-sha256"]; ok {
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" {
+			return "", errors.New("--template-sha256 requires a non-empty SHA-256 digest")
 		}
-		if args.BoolFlags[k] {
-			return "", fmt.Errorf("--%s requires a non-empty SHA-256 digest", k)
-		}
+		return trimmed, nil
+	}
+	if args.BoolFlags["template-sha256"] {
+		return "", errors.New("--template-sha256 requires a non-empty SHA-256 digest")
 	}
 	return strings.TrimSpace(os.Getenv("DEX_TEMPLATE_SHA256")), nil
 }
@@ -329,12 +324,30 @@ func verifyAssetSHA256(repo, tag, asset, filePath, cache string, sums map[string
 
 // CmdScaffold scaffolds a new Dex project into dirArg.
 func CmdScaffold(dirArg string, args core.ParsedArgs) error {
-	if strings.TrimSpace(dirArg) == "" {
-		return errors.New("usage: dex scaffold <dir>")
+	if args.HasFlag("h", "help") {
+		fmt.Print(`
+Usage: dex scaffold <dir> [options]
+
+Scaffold a new Dex project from release templates and packages.
+
+Options:
+  --repo <owner/repo>           GitHub repo containing release templates
+  --tag <tag|latest>            Release tag (default: latest)
+  --prerelease                  Resolve latest prerelease instead of stable release
+  --packages-repo <owner/repo>  GitHub repo containing dex-package-*.tgz assets
+  --packages-tag <tag|latest>   Release tag for dex-package-*.tgz assets
+  --template <path>             Use local template .tgz instead of GitHub
+  --template-url <url>          Download template .tgz from a URL (skips GitHub)
+  --template-sha256 <hex>       Expected SHA-256 hex digest for --template-url
+  --no-install                  Do not run bun install
+  --no-cache, --fresh           Bypass local template cache
+  -h, --help                    Show help
+`)
+		return nil
 	}
 
-	if m := args.GetFlag("mode"); m != "" && m != "spa" {
-		return fmt.Errorf("unsupported mode %q: only \"spa\" is supported", m)
+	if strings.TrimSpace(dirArg) == "" {
+		return errors.New("usage: dex scaffold <dir>")
 	}
 
 	destDir, err := core.Step("Prepare destination directory", func() (string, error) {
@@ -363,6 +376,15 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 	channel := "latest"
 	if prerelease {
 		channel = "prerelease"
+	}
+
+	rawTag, err := normalizeAndValidateTagInput(args.GetFlag("tag"))
+	if err != nil {
+		return err
+	}
+	rawPkgTag, err := normalizeAndValidateTagInput(core.PackageTagFromEnvOrFlag(args))
+	if err != nil {
+		return err
 	}
 
 	localTemplate, err := templatePathFromEnvOrFlag(args)
@@ -402,7 +424,7 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 		if err != nil {
 			return resolvedTemplate{}, err
 		}
-		tag := args.GetFlag("tag")
+		tag := rawTag
 		if tag == "" {
 			tag = "latest"
 		}
@@ -418,7 +440,10 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 			if resolvedTag == "" {
 				return resolvedTemplate{}, fmt.Errorf("could not determine latest release tag for %s", repo)
 			}
-			tag = resolvedTag
+			tag = normalizeVersionTag(resolvedTag)
+			if err := core.ValidateTag(tag); err != nil {
+				return resolvedTemplate{}, err
+			}
 		}
 
 		p, cache, err := core.GetTemplateTgzPath(repo, tag, assetName, noCache)
@@ -455,20 +480,18 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 	}
 
 	if err := core.StepRun("Fetch framework packages", func() error {
-		pkgRepo, err := core.PackageRepoFromEnvOrFlag(args)
+		pkgRepo, err := resolvePackageRepo(args)
 		if err != nil {
 			return err
 		}
-		if pkgRepo == "" && tmpl.source == "github" {
-			pkgRepo = tmpl.repo
-		}
-		if pkgRepo == "" {
-			return errors.New("missing package repo. Set DEX_PACKAGE_REPO (or pass --packages-repo) to fetch dex-package-*.tgz assets")
-		}
 
-		pkgTag := core.PackageTagFromEnvOrFlag(args)
-		if pkgTag == "" && tmpl.source == "github" && tmpl.tag != "" {
-			pkgTag = tmpl.tag
+		pkgTag := rawPkgTag
+		if pkgTag == "" {
+			if tmpl.source == "github" && tmpl.tag != "" {
+				pkgTag = tmpl.tag
+			} else if rawTag != "" {
+				pkgTag = rawTag
+			}
 		}
 		if pkgTag == "prerelease" {
 			prerelease = true
@@ -484,8 +507,12 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 			}
 			pkgTag = resolvedTag
 		}
+		pkgTag = normalizeVersionTag(pkgTag)
+		if err := core.ValidateTag(pkgTag); err != nil {
+			return err
+		}
 
-		versions, err := downloadAndExtractPackages(destDir, pkgRepo, pkgTag, core.DefaultPackages, noCache)
+		versions, hashes, err := downloadAndExtractPackages(destDir, pkgRepo, pkgTag, core.DefaultPackages, noCache)
 		if err != nil {
 			return err
 		}
@@ -503,7 +530,7 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 			templateVersion = tmpl.tag
 			releaseTag = tmpl.tag
 		}
-		return core.WriteDexMetadataWithChannel(destDir, templateVersion, releaseTag, channel)
+		return core.WriteDexMetadataWithHashes(destDir, templateVersion, releaseTag, channel, hashes)
 	}); err != nil {
 		return err
 	}
@@ -515,7 +542,6 @@ func CmdScaffold(dirArg string, args core.ParsedArgs) error {
 			for _, w := range warnings {
 				fmt.Fprintf(os.Stderr, "  - %s\n", w)
 			}
-			fmt.Fprintln(os.Stderr, "  (Continuing as requested.)")
 		}
 		return nil
 	}); err != nil {
@@ -539,6 +565,18 @@ func normalizeVersionTag(tag string) string {
 		return "v" + tag
 	}
 	return tag
+}
+
+func normalizeAndValidateTagInput(tag string) (string, error) {
+	tag = strings.TrimSpace(tag)
+	if tag == "" || tag == "latest" || tag == "prerelease" {
+		return tag, nil
+	}
+	tag = normalizeVersionTag(tag)
+	if err := core.ValidateTag(tag); err != nil {
+		return "", err
+	}
+	return tag, nil
 }
 
 func copyFile(dstRoot, src, dst string) error {
@@ -586,23 +624,6 @@ func resolvePackageRepo(args core.ParsedArgs) (string, error) {
 	return core.RepoFromEnvOrFlag(args)
 }
 
-func parsePackageListFlag(raw string) ([]string, error) {
-	var out []string
-	seen := make(map[string]bool)
-	for _, part := range strings.Split(raw, ",") {
-		p := strings.TrimSpace(part)
-		if p == "" || seen[p] {
-			continue
-		}
-		if err := validatePackageName(p); err != nil {
-			return nil, err
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	return out, nil
-}
-
 func detectInstalledPackages(root string) []string {
 	packagesDir := filepath.Join(root, "packages")
 	var result []string
@@ -635,10 +656,10 @@ func detectInstalledPackages(root string) []string {
 	return result
 }
 
-func downloadAndExtractPackages(root, repo, tag string, packages []string, noCache bool) (map[string]string, error) {
+func downloadAndExtractPackages(root, repo, tag string, packages []string, noCache bool) (map[string]string, map[string]string, error) {
 	packagesDir := filepath.Join(root, "packages")
 	if err := os.MkdirAll(packagesDir, 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	type pkgEntry struct {
@@ -652,12 +673,12 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 	var missIndices []int
 	for i, pkg := range packages {
 		if err := validatePackageName(pkg); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		asset := fmt.Sprintf("dex-package-%s.tgz", pkg)
 		cachePath, hit, err := core.CheckTemplateCache(repo, tag, asset, noCache)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		cacheState := "miss"
 		if hit {
@@ -675,13 +696,13 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 
 	sums, sumsErr := fetchReleaseSHA256Sums(repo, tag)
 	if len(missIndices) > 0 && sumsErr != nil {
-		return nil, fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+		return nil, nil, fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
 	}
 
 	if len(missIndices) > 0 {
 		rel, err := core.GitHubRelease(repo, tag)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		const maxWorkers = 4
@@ -723,34 +744,35 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 		}
 		wg.Wait()
 		if firstErr != nil {
-			return nil, firstErr
+			return nil, nil, firstErr
 		}
 	}
 
 	versions := make(map[string]string)
+	hashes := make(map[string]string)
 	for _, ent := range entries {
 		if err := verifyAssetSHA256(repo, tag, ent.asset, ent.cachePath, ent.cache, sums, sumsErr); err != nil {
 			if ent.cache == "miss" {
 				core.RemoveCachedAsset(ent.cachePath)
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		fmt.Printf("   package %s: %s (%s)\n", ent.name, ent.cache, ent.asset)
 
 		outDir, err := core.SafeJoin(packagesDir, ent.name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := core.AssertNoSymlinkPath(packagesDir, outDir); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		tmpExtract, err := os.MkdirTemp(packagesDir, fmt.Sprintf(".tmp-%s-*", ent.name))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := core.ExtractTemplate(ent.cachePath, tmpExtract); err != nil {
 			_ = os.RemoveAll(tmpExtract)
-			return nil, err
+			return nil, nil, err
 		}
 
 		var backupParent string
@@ -760,18 +782,18 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 			backupParent, err = os.MkdirTemp(packagesDir, fmt.Sprintf(".bak-%s-*", ent.name))
 			if err != nil {
 				_ = os.RemoveAll(tmpExtract)
-				return nil, err
+				return nil, nil, err
 			}
 			backupDir = filepath.Join(backupParent, ent.name)
 			if err := osRename(outDir, backupDir); err != nil {
 				_ = os.RemoveAll(backupParent)
 				_ = os.RemoveAll(tmpExtract)
-				return nil, err
+				return nil, nil, err
 			}
 			hasBackup = true
 		} else if !os.IsNotExist(statErr) {
 			_ = os.RemoveAll(tmpExtract)
-			return nil, statErr
+			return nil, nil, statErr
 		}
 		if err := osRename(tmpExtract, outDir); err != nil {
 			_ = os.RemoveAll(tmpExtract)
@@ -779,11 +801,17 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 				_ = osRename(backupDir, outDir)
 				_ = os.RemoveAll(backupParent)
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		if hasBackup {
 			_ = os.RemoveAll(backupParent)
 		}
+
+		dirHash, hashErr := core.ComputeDirSHA256(outDir)
+		if hashErr != nil {
+			return nil, nil, fmt.Errorf("failed to compute SHA-256 for packages/%s: %w", ent.name, hashErr)
+		}
+		hashes[ent.name] = dirHash
 
 		pkgJSONPath := filepath.Join(outDir, "package.json")
 		if data, err := os.ReadFile(pkgJSONPath); err == nil {
@@ -797,7 +825,7 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 		}
 	}
 
-	return versions, nil
+	return versions, hashes, nil
 }
 
 func runBunInstall(root string) error {
@@ -838,10 +866,24 @@ func writeFileIfMissing(rootDir, path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
-func scaffoldMissingStarterFiles(root string, packages []string) error {
+type starterFile struct {
+	relPath string
+	path    string
+	exists  bool
+	content string
+}
+
+func plannedStarterFiles(root string, packages []string) []starterFile {
+	var out []starterFile
 	if slices.Contains(packages, "router") {
 		if !fileExists(filepath.Join(root, "web", "pages")) {
-			if err := writeFileIfMissing(root, filepath.Join(root, "web", "pages", "index.tsx"), `export const metadata = { title: 'Dex App' }
+			rel := filepath.Join("web", "pages", "index.tsx")
+			full := filepath.Join(root, rel)
+			out = append(out, starterFile{
+				relPath: rel,
+				path:    full,
+				exists:  fileExists(full),
+				content: `export const metadata = { title: 'Dex App' }
 
 export default function Page() {
 	return (
@@ -851,234 +893,112 @@ export default function Page() {
 		</main>
 	)
 }
-`); err != nil {
-				return err
-			}
+`,
+			})
 		}
-		if !fileExists(filepath.Join(root, "web", "public", "index.html")) {
-			if err := writeFileIfMissing(root, filepath.Join(root, "web", "public", "index.html"), `<!doctype html>
-<html lang="en">
-	<head>
-		<meta charset="UTF-8" />
-		<title>Dex App</title>
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<link rel="stylesheet" href="/assets/styles.css" />
-	</head>
-	<body>
-		<div id="root"></div>
-		<script>
-			(() => {
-				try {
-					const es = new EventSource('/__dev/reload')
-					let reloading = false
-					es.addEventListener('reload', () => {
-						if (reloading) return
-						reloading = true
-						location.reload()
-					})
-					es.onerror = () => {
-						try {
-							es.close()
-						} catch {}
-					}
-				} catch {}
-			})()
-		</script>
-		<script type="module" src="/assets/client.js"></script>
-	</body>
-</html>
-`); err != nil {
-				return err
-			}
-			if err := writeFileIfMissing(root, filepath.Join(root, "web", "styles", "index.css"), "@import \"tailwindcss\";\n"); err != nil {
-				return err
-			}
-		}
+		cssRel := filepath.Join("web", "styles", "index.css")
+		cssFull := filepath.Join(root, cssRel)
+		out = append(out, starterFile{
+			relPath: cssRel,
+			path:    cssFull,
+			exists:  fileExists(cssFull),
+			content: "@import \"tailwindcss\";\n",
+		})
 	}
 
 	if slices.Contains(packages, "server") && !fileExists(filepath.Join(root, "routes", "api")) {
-		if err := writeFileIfMissing(root, filepath.Join(root, "routes", "api", "index.ts"), `import { Elysia } from 'elysia'
+		rel := filepath.Join("routes", "api", "index.ts")
+		full := filepath.Join(root, rel)
+		out = append(out, starterFile{
+			relPath: rel,
+			path:    full,
+			exists:  fileExists(full),
+			content: `import { Elysia } from 'elysia'
 
 export const apiRoutes = () =>
 	new Elysia({ prefix: '/v1' }).get('/health', () => ({ ok: true }))
-`); err != nil {
-			return err
-		}
+`,
+		})
 	}
 
 	if slices.Contains(packages, "pie") && !fileExists(filepath.Join(root, "lib", "api.ts")) {
-		if err := writeFileIfMissing(root, filepath.Join(root, "lib", "api.ts"), `import { createPie } from '@dex/pie'
+		rel := filepath.Join("lib", "api.ts")
+		full := filepath.Join(root, rel)
+		out = append(out, starterFile{
+			relPath: rel,
+			path:    full,
+			exists:  fileExists(full),
+			content: `import { createPie } from '@dex/pie'
 import type { ApiRoutes } from '../.dex/generated/api'
 
 export const api = createPie<ApiRoutes>({
 	prefix: '/api',
 })
-`); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// CmdInstall reconciles enabled framework packages and missing starter files in an existing Dex project.
-func CmdInstall(args core.ParsedArgs) error {
-	if args.HasFlag("h", "help") {
-		fmt.Print(`
-Usage: dex install [options]
-
-Install enabled framework packages into packages/ and scaffold missing starter files.
-
-Options:
-  --packages <list>   Comma-separated package list override (e.g. router,server)
-  --tag <tag>         Target release tag (default: .dex/metadata.json or latest)
-  --prerelease        Resolve latest prerelease instead of stable release
-  --repo <repo>       GitHub repo (default: patrickaigbogun/dex)
-  --no-install        Do not run bun install
-  --no-cache, --fresh Bypass local package cache
-  -h, --help          Show help
-`)
-		return nil
-	}
-
-	found, err := core.Step("Locate project", func() (*core.ProjectLocation, error) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		proj, err := core.FindProjectRoot(cwd)
-		if err != nil {
-			return nil, err
-		}
-		if proj == nil {
-			return nil, errors.New("Not in a Dex project (missing config/core/index.*)")
-		}
-		return proj, nil
-	})
-	if err != nil {
-		return err
-	}
-
-	var packages []string
-	if pkgOverride := args.GetFlag("packages"); pkgOverride != "" {
-		var err error
-		packages, err = parsePackageListFlag(pkgOverride)
-		if err != nil {
-			return err
-		}
-	} else {
-		packages = core.ResolveEnabledPackages(found.Root)
-		for _, p := range packages {
-			if err := validatePackageName(p); err != nil {
-				return err
-			}
-		}
-	}
-	if len(packages) == 0 {
-		return errors.New("no packages resolved for installation")
-	}
-
-	repo, err := resolvePackageRepo(args)
-	if err != nil {
-		return err
-	}
-
-	meta, _ := core.GetTemplateMetadata(found.Root)
-	explicitPrerelease := args.HasFlag("prerelease")
-	prerelease := explicitPrerelease
-	if !prerelease && meta != nil && meta.Channel == "prerelease" {
-		prerelease = true
-	}
-
-	targetTag := args.GetFlag("tag", "packages-tag")
-	if targetTag == "" {
-		targetTag = os.Getenv("DEX_PACKAGE_TAG")
-	}
-	if targetTag == "" && !explicitPrerelease && meta != nil {
-		if meta.ReleaseTag != "" && meta.ReleaseTag != "unknown" {
-			targetTag = meta.ReleaseTag
-		} else if meta.Version != "" && meta.Version != "unknown" {
-			targetTag = meta.Version
-		}
-	}
-	if targetTag == "prerelease" {
-		prerelease = true
-	}
-	if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
-		targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
-			rel, err := resolveReleaseTag(repo, prerelease)
-			if err != nil || rel == "" {
-				if err != nil {
-					return "", err
-				}
-				return "", fmt.Errorf("could not determine latest release tag for %s", repo)
-			}
-			return rel, nil
+`,
 		})
-		if err != nil {
+	}
+
+	return out
+}
+
+func scaffoldMissingStarterFiles(root string, packages []string) error {
+	for _, sf := range plannedStarterFiles(root, packages) {
+		if err := writeFileIfMissing(root, sf.path, sf.content); err != nil {
 			return err
 		}
 	}
-	targetTag = normalizeVersionTag(targetTag)
-	if err := core.ValidateTag(targetTag); err != nil {
-		return err
-	}
-
-	channel := "latest"
-	if prerelease {
-		channel = "prerelease"
-	}
-
-	noCache := args.HasFlag("no-cache", "fresh")
-	var versions map[string]string
-	if err := core.StepRun(fmt.Sprintf("Install framework packages (%s@%s)", repo, targetTag), func() error {
-		var err error
-		versions, err = downloadAndExtractPackages(found.Root, repo, targetTag, packages, noCache)
-		if err != nil {
-			return err
-		}
-		if err := writePackagesIndex(found.Root, packages); err != nil {
-			return err
-		}
-		if err := updateProjectPackageJSON(found.Root, packages, versions, true); err != nil {
-			return err
-		}
-		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
-	}); err != nil {
-		return err
-	}
-
-	if err := core.StepRun("Scaffold missing starter files", func() error {
-		return scaffoldMissingStarterFiles(found.Root, packages)
-	}); err != nil {
-		return err
-	}
-
-	if !args.HasFlag("no-install") {
-		if err := runBunInstall(found.Root); err != nil {
-			return err
-		}
-	}
-
-	fmt.Printf("\nInstalled %d framework package(s) from %s@%s ✓\n", len(packages), repo, targetTag)
 	return nil
 }
 
-// CmdSync upgrades framework packages (default) or syncs upstream template diffs (--include-template).
+func mergePackageHashes(existing, updated map[string]string) map[string]string {
+	merged := make(map[string]string, len(existing)+len(updated))
+	for k, v := range existing {
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	for k, v := range updated {
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	return merged
+}
+
+func filterModifiedPackages(root string, packages []string, meta *core.DexMetadata, force bool) (toUpdate []string, skipped map[string]bool, missing []string) {
+	skipped = make(map[string]bool)
+	for _, pkg := range packages {
+		pkgDir := filepath.Join(root, "packages", pkg)
+		if !force && meta != nil && meta.PackageHashes[pkg] != "" {
+			if info, statErr := os.Lstat(pkgDir); statErr == nil && info.IsDir() {
+				curHash, hashErr := core.ComputeDirSHA256(pkgDir)
+				if hashErr != nil || curHash != meta.PackageHashes[pkg] {
+					skipped[pkg] = true
+					continue
+				}
+			}
+		}
+		if !fileExists(filepath.Join(pkgDir, "package.json")) {
+			missing = append(missing, pkg)
+		}
+		toUpdate = append(toUpdate, pkg)
+	}
+	return toUpdate, skipped, missing
+}
+
+// CmdSync upgrades framework packages under packages/ with SHA-256 customization protection.
 func CmdSync(args core.ParsedArgs) error {
 	if args.HasFlag("h", "help") {
 		fmt.Print(`
 Usage: dex sync [options]
 
-Upgrade framework packages in packages/ (default), or sync upstream template diffs (--include-template).
+Upgrade framework packages in packages/ while protecting locally modified packages.
 
 Options:
-  --dry-run           Print packages that would be upgraded/added without modifying disk
-  --include-template  Also run upstream template file diff sync
-  --interactive       Interactively select template files to sync (with --include-template)
+  --dry-run           Print packages that would be upgraded/added/skipped without modifying disk
   --tag <tag>         Target release tag to sync to (default: latest)
   --prerelease        Resolve latest prerelease instead of stable release
-  --force             Force sync even if project is already on the target version
+  --force             Overwrite locally modified packages and re-sync even if on target version
   --repo <repo>       GitHub repo (default: patrickaigbogun/dex)
   --no-install        Do not run bun install
   --no-cache, --fresh Bypass local cache
@@ -1105,11 +1025,7 @@ Options:
 		return err
 	}
 
-	if !args.HasFlag("include-template") {
-		return syncPackagesOnly(found, args)
-	}
-
-	return syncWithTemplate(found, args)
+	return syncPackagesOnly(found, args)
 }
 
 func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
@@ -1133,15 +1049,21 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		return err
 	}
 
-	prerelease := args.HasFlag("prerelease")
-	if !prerelease && meta != nil && meta.Channel == "prerelease" {
+	explicitPrerelease := args.HasFlag("prerelease")
+	rawExplicitTag := args.GetFlag("tag", "packages-tag")
+	if rawExplicitTag == "" {
+		rawExplicitTag = os.Getenv("DEX_PACKAGE_TAG")
+	}
+	explicitTag, err := normalizeAndValidateTagInput(rawExplicitTag)
+	if err != nil {
+		return err
+	}
+	prerelease := explicitPrerelease
+	if !prerelease && explicitTag == "" && meta != nil && meta.Channel == "prerelease" {
 		prerelease = true
 	}
 
-	targetTag := args.GetFlag("tag", "to", "packages-tag")
-	if targetTag == "" {
-		targetTag = os.Getenv("DEX_PACKAGE_TAG")
-	}
+	targetTag := explicitTag
 	if targetTag == "prerelease" {
 		prerelease = true
 	}
@@ -1166,8 +1088,21 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		return err
 	}
 
+	channel := "latest"
+	if prerelease {
+		channel = "prerelease"
+	}
+	tagLabel := channel
+	if !prerelease && explicitTag != "" && explicitTag != "latest" {
+		tagLabel = targetTag
+	}
+
 	packages := detectInstalledPackages(found.Root)
 	dryRun := args.HasFlag("dry-run")
+	force := args.HasFlag("force")
+
+	packagesToSync, skippedSet, missingPackages := filterModifiedPackages(found.Root, packages, meta, force)
+	missingAny := len(missingPackages) > 0
 
 	if dryRun {
 		fromLabel := currentTag
@@ -1177,7 +1112,9 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		fmt.Printf("\nDry run: packages for %s (%s -> %s):\n", found.Root, fromLabel, targetTag)
 		for _, pkg := range packages {
 			pkgDir := filepath.Join(found.Root, "packages", pkg)
-			if fileExists(pkgDir) {
+			if skippedSet[pkg] {
+				fmt.Printf("  - %s: %s -> %s (skip: local modifications; pass --force to overwrite)\n", pkg, fromLabel, targetTag)
+			} else if fileExists(pkgDir) {
 				fmt.Printf("  - %s: %s -> %s (upgrade)\n", pkg, fromLabel, targetTag)
 			} else {
 				fmt.Printf("  - %s: (not installed) -> %s (add)\n", pkg, targetTag)
@@ -1186,20 +1123,34 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		return nil
 	}
 
-	if currentTag == targetTag && !args.HasFlag("force") {
-		fmt.Printf("\nProject packages are already up to date with %s (latest) ✓\n", targetTag)
-		fmt.Println("Use `dex sync --force` to re-sync packages.")
+	if currentTag == targetTag && !force {
+		if !missingAny {
+			fmt.Printf("\nProject packages are already up to date with %s (%s) ✓\n", targetTag, tagLabel)
+			fmt.Println("Use `dex sync --force` to re-sync packages.")
+			return nil
+		}
+		packagesToSync = missingPackages
+	}
+
+	for _, pkg := range packages {
+		if skippedSet[pkg] {
+			fmt.Fprintf(os.Stderr, "⚠ Skipping packages/%s: local modifications detected. Pass --force to overwrite.\n", pkg)
+		}
+	}
+
+	if len(packagesToSync) == 0 {
+		fmt.Println("\nNo packages upgraded (all modified packages skipped; pass --force to overwrite).")
 		return nil
 	}
 
-	channel := "latest"
-	if prerelease {
-		channel = "prerelease"
+	var existingHashes map[string]string
+	if meta != nil {
+		existingHashes = meta.PackageHashes
 	}
 
 	noCache := args.HasFlag("no-cache", "fresh")
 	if err := core.StepRun(fmt.Sprintf("Upgrade framework packages (%s@%s)", repo, targetTag), func() error {
-		versions, err := downloadAndExtractPackages(found.Root, repo, targetTag, packages, noCache)
+		versions, newHashes, err := downloadAndExtractPackages(found.Root, repo, targetTag, packagesToSync, noCache)
 		if err != nil {
 			return err
 		}
@@ -1209,7 +1160,8 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		if err := updateProjectPackageJSON(found.Root, packages, versions, true); err != nil {
 			return err
 		}
-		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
+		mergedHashes := mergePackageHashes(existingHashes, newHashes)
+		return core.WriteDexMetadataWithHashes(found.Root, targetTag, targetTag, channel, mergedHashes)
 	}); err != nil {
 		return err
 	}
@@ -1220,286 +1172,28 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 		}
 	}
 
-	fmt.Printf("\nUpgraded %d package(s) from %s@%s ✓\n", len(packages), repo, targetTag)
-	return nil
-}
-
-func syncWithTemplate(found *core.ProjectLocation, args core.ParsedArgs) error {
-	cancelled := false
-	metadata, err := core.Step("Load template metadata", func() (*core.DexMetadata, error) {
-		meta, err := core.GetTemplateMetadata(found.Root)
-		if err != nil {
-			return nil, err
-		}
-		if meta == nil {
-			proceed, err := core.PromptConfirm("This is an older Dex project without metadata. Continue syncing?")
-			if err != nil {
-				return nil, err
-			}
-			if !proceed {
-				cancelled = true
-				fmt.Println("Cancelled.")
-				return nil, nil
-			}
-			return &core.DexMetadata{}, nil
-		}
-		return meta, nil
-	})
-	if err != nil {
-		return err
-	}
-	if cancelled {
-		return nil
-	}
-
-	repo, err := core.RepoFromEnvOrFlag(args)
-	if err != nil {
-		return err
-	}
-
-	currentTag := metadata.Version
-	if currentTag == "" {
-		currentTag = metadata.ReleaseTag
-	}
-	if currentTag != "" {
-		currentTag = normalizeVersionTag(currentTag)
-	}
-
-	prerelease := args.HasFlag("prerelease")
-	if !prerelease && metadata != nil && metadata.Channel == "prerelease" {
-		prerelease = true
-	}
-
-	targetTag := args.GetFlag("tag", "to")
-	if targetTag == "prerelease" {
-		prerelease = true
-	}
-	if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
-		targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
-			rel, err := resolveReleaseTag(repo, prerelease)
-			if err != nil || rel == "" {
-				if err != nil {
-					return "", err
-				}
-				return "", fmt.Errorf("could not determine latest release tag for %s", repo)
-			}
-			return rel, nil
-		})
-		if err != nil {
-			return err
-		}
-	}
-
-	targetTag = normalizeVersionTag(targetTag)
-
-	if currentTag == targetTag && !args.HasFlag("force") {
-		fmt.Printf("\nProject is already up to date with template %s (latest) ✓\n", targetTag)
-		fmt.Println("Use `dex sync --force` to re-sync files.")
-		return nil
-	}
-
-	diff, err := core.Step(fmt.Sprintf("Fetch template diff (%s)", targetTag), func() (*core.TemplateDiff, error) {
-		d, err := fetchTemplateDiff(repo, targetTag)
-		if err != nil || d == nil {
-			return nil, fmt.Errorf("diff not found for %s@%s", repo, targetTag)
-		}
-		return d, nil
-	})
-	if err != nil {
-		return err
-	}
-
-	if args.HasFlag("dry-run") {
-		fmt.Printf("\nDry run: template sync for %s (%s -> %s):\n", found.Root, currentTag, targetTag)
-		fmt.Println("Changed files:")
-		for _, f := range diff.ChangedFiles {
-			fmt.Printf("  - %s\n", f)
-		}
-		if len(diff.DeletedFiles) > 0 {
-			fmt.Println("Deleted files:")
-			for _, f := range diff.DeletedFiles {
-				fmt.Printf("  - %s\n", f)
-			}
-		}
-		return nil
-	}
-
-	var filesToSync []string
-	if args.HasFlag("interactive") {
-		filesToSync, err = core.Step("Select files to sync", func() ([]string, error) {
-			return core.PromptMultiSelect("Select files to sync:", diff.ChangedFiles)
-		})
-		if err != nil {
-			return err
-		}
-	} else {
-		filesToSync = diff.ChangedFiles
-		fmt.Printf("\n▶ Auto-sync all %d changed files\n", len(filesToSync))
-	}
-
-	if len(filesToSync) == 0 {
-		fmt.Println("No files selected. Exiting.")
-		return nil
-	}
-
-	if err := core.StepRun("Download and sync template", func() error {
-		const templateAsset = "dex-template-spa.tgz"
-		noCache := args.HasFlag("no-cache", "fresh")
-		tgzPath, cache, err := core.GetTemplateTgzPath(repo, targetTag, templateAsset, noCache)
-		if err != nil {
-			return err
-		}
-
-		sums, sumsErr := fetchReleaseSHA256Sums(repo, targetTag)
-		if err := verifyAssetSHA256(repo, targetTag, templateAsset, tgzPath, cache, sums, sumsErr); err != nil {
-			if cache == "miss" {
-				core.RemoveCachedAsset(tgzPath)
-			}
-			return err
-		}
-
-		tempExtractDir, err := os.MkdirTemp("", "dex-sync-*")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(tempExtractDir)
-
-		if err := core.ExtractTemplate(tgzPath, tempExtractDir); err != nil {
-			return err
-		}
-
-		for _, file := range filesToSync {
-			src, err := core.SafeJoin(tempExtractDir, file)
-			if err != nil {
-				return err
-			}
-			dst, err := core.SafeJoin(found.Root, file)
-			if err != nil {
-				return err
-			}
-
-			if !fileExists(src) {
-				fmt.Printf("   ⊘ source not found: %s\n", file)
-				continue
-			}
-
-			if expectedHash, ok := diff.Checksums[file]; ok && expectedHash != "" {
-				actualHash, err := core.ComputeFileSHA256(src)
-				if err != nil || actualHash != expectedHash {
-					return fmt.Errorf("checksum verification failed for %s (expected %s, got %s)", file, expectedHash, actualHash)
-				}
-			}
-
-			if err := copyFile(found.Root, src, dst); err != nil {
-				return err
-			}
-			fmt.Printf("   ✓ %s\n", file)
-		}
-
-		if len(diff.DeletedFiles) > 0 {
-			var existingDeleted []string
-			for _, dFile := range diff.DeletedFiles {
-				dDst, err := core.SafeJoin(found.Root, dFile)
-				if err != nil {
-					return err
-				}
-				if err := core.AssertNoSymlinkPath(found.Root, dDst); err != nil {
-					return err
-				}
-				if info, statErr := os.Lstat(dDst); statErr == nil {
-					if info.Mode()&os.ModeSymlink != 0 {
-						return fmt.Errorf("refusing to remove symlink: %s", dDst)
-					}
-					existingDeleted = append(existingDeleted, dFile)
-				} else if !errors.Is(statErr, os.ErrNotExist) {
-					return statErr
-				}
-			}
-			if len(existingDeleted) > 0 {
-				shouldRemove := args.HasFlag("force")
-				if !shouldRemove {
-					shouldRemove, err = core.PromptConfirm(fmt.Sprintf(
-						"Would you like to remove %d obsolete upstream file(s) (%s)?",
-						len(existingDeleted),
-						strings.Join(existingDeleted, ", "),
-					))
-					if err != nil {
-						return err
-					}
-				}
-				if shouldRemove {
-					for _, dFile := range existingDeleted {
-						dDst, err := core.SafeJoin(found.Root, dFile)
-						if err != nil {
-							return err
-						}
-						if err := core.AssertNoSymlinkPath(found.Root, dDst); err != nil {
-							return err
-						}
-						info, statErr := os.Lstat(dDst)
-						if statErr != nil {
-							if errors.Is(statErr, os.ErrNotExist) {
-								continue
-							}
-							return statErr
-						}
-						if info.Mode()&os.ModeSymlink != 0 {
-							return fmt.Errorf("refusing to remove symlink: %s", dDst)
-						}
-						if err := os.Remove(dDst); err != nil {
-							return err
-						}
-						fmt.Printf("   🗑 removed obsolete: %s\n", dFile)
-					}
-				}
-			}
-		}
-
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	if fileExists(filepath.Join(found.Root, "packages")) {
-		packages := detectInstalledPackages(found.Root)
-		noCache := args.HasFlag("no-cache", "fresh")
-		if err := core.StepRun(fmt.Sprintf("Upgrade framework packages (%s@%s)", repo, targetTag), func() error {
-			versions, err := downloadAndExtractPackages(found.Root, repo, targetTag, packages, noCache)
-			if err != nil {
-				return err
-			}
-			if err := writePackagesIndex(found.Root, packages); err != nil {
-				return err
-			}
-			return updateProjectPackageJSON(found.Root, packages, versions, false)
-		}); err != nil {
-			return err
-		}
-	}
-
-	channel := "latest"
-	if prerelease {
-		channel = "prerelease"
-	}
-
-	if err := core.StepRun("Update metadata", func() error {
-		return core.WriteDexMetadataWithChannel(found.Root, targetTag, targetTag, channel)
-	}); err != nil {
-		return err
-	}
-
-	if !args.HasFlag("no-install") {
-		if err := runBunInstall(found.Root); err != nil {
-			return err
-		}
-	}
-
-	fmt.Printf("\nSynced %d files from %s@%s ✓\n", len(filesToSync), repo, targetTag)
+	fmt.Printf("\nUpgraded %d package(s) from %s@%s ✓\n", len(packagesToSync), repo, targetTag)
 	return nil
 }
 
 // CmdTemplate handles `dex template` subcommands (`list`, `cache`, `diff`).
 func CmdTemplate(positional []string, args core.ParsedArgs) error {
+	if args.HasFlag("h", "help") {
+		fmt.Print(`
+Usage: dex template <command> [options]
+
+Commands:
+  list | ls                   List official and locally cached templates
+  cache list | ls             List cached template tarballs and sizes
+  cache clean [--all | <tag>] Clear cached template tarballs
+  diff [tag]                  Show changed and deleted files for a template tag
+
+Options:
+  --repo <owner/repo>         GitHub repo containing release templates
+  -h, --help                  Show help
+`)
+		return nil
+	}
 	var sub string
 	if len(positional) > 1 {
 		sub = positional[1]

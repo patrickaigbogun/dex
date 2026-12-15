@@ -35,7 +35,7 @@ When you run `dex build` (or `bun run build`), `dexBuild({ rootDir, defineArgs? 
 1. **Stage 1: Route and layout generation**
    Runs `generateFsRoutes` and `generateLayouts` in-process to write `.dex/generated/routes.ts`, `.dex/generated/manifest.json`, and `.dex/generated/layouts.ts`, then runs any plugin `onGenerate` hooks.
 2. **Stage 2: Build directory preparation (`dexPrepareBuild`)**
-   Removes any previous `build/` directory, creates `build/assets/`, and copies `web/public/index.html` to `build/index.html` (stripping the dev reload script).
+   Removes any previous `build/` directory, creates `build/assets/`, copies user static files from `web/public/`, and writes the auto-generated production HTML shell to `build/index.html` (without the dev reload script).
 3. **Stage 3: Static and PPR prerendering (`dexPrerender`)**
    Inspects `config/core/` `renderStrategy` (default `'spa'`) and per-page `metadata.renderStrategy`. For each static route resolving to `'ssg'` or `'ppr'`:
    - Wraps `GlobalLayout > NamedLayout > Page` inside `<RouterContext.Provider value={createStaticRouterState(routePath, {})}>` and prerenders HTML via `react-dom/static` `prerender`.

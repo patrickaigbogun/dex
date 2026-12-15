@@ -16,7 +16,7 @@ dex build
 ```text
 build/
 ├── server                 # Standalone compiled server executable
-├── index.html             # SPA shell with cache-busted asset URLs (?v=<hash>)
+├── index.html             # Auto-generated SPA shell with cache-busted asset URLs (?v=<hash>)
 ├── __ssg/                 # Pre-rendered SSG route HTML
 ├── __ppr/                 # Pre-rendered PPR shells and resume state
 ├── <route>/index.html     # Static route HTML copied at the build root

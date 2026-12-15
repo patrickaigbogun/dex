@@ -46,7 +46,7 @@ Runs the full six-stage production build pipeline: route generation, build direc
 
 ### `dexPrepareBuild(opts: DexTaskOptions)`
 
-Cleans and creates `build/` and `build/assets/`, and copies `web/public/index.html` into `build/index.html`.
+Cleans and creates `build/` and `build/assets/`, copies static assets from `web/public/`, and writes the auto-generated production shell into `build/index.html`.
 
 ### `dexPrerender(opts: DexPrerenderOptions)`
 

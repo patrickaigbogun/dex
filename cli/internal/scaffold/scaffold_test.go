@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -95,7 +96,6 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 	args := core.ParseArgs([]string{
 		"scaffold",
 		projectDir,
-		"--mode", "spa",
 		"--template", tmplPath,
 		"--packages-repo", pkgRepo,
 		"--packages-tag", pkgTag,
@@ -154,6 +154,14 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 	meta, err := core.GetTemplateMetadata(projectDir)
 	if err != nil || meta == nil || meta.Version != "unknown" {
 		t.Fatalf("unexpected metadata: %+v err=%v", meta, err)
+	}
+	if len(meta.PackageHashes) != len(core.DefaultPackages) {
+		t.Fatalf("expected %d packageHashes in metadata, got %d: %v", len(core.DefaultPackages), len(meta.PackageHashes), meta.PackageHashes)
+	}
+	for _, pkg := range core.DefaultPackages {
+		if len(meta.PackageHashes[pkg]) != 64 {
+			t.Fatalf("expected 64-hex PackageHashes[%q], got %q", pkg, meta.PackageHashes[pkg])
+		}
 	}
 
 	// Test CmdTemplate list / cache list / cache clean
@@ -259,11 +267,62 @@ func TestCmdScaffoldFromURL(t *testing.T) {
 	if err != nil || meta == nil || meta.Channel != "latest" {
 		t.Fatalf("expected metadata channel 'latest', got %+v err=%v", meta, err)
 	}
+}
 
-	// Reject obsolete --mode mpa cleanly
-	mpaDir := filepath.Join(tmpDir, "mpa-rejected")
-	if err := CmdScaffold(mpaDir, core.ParseArgs([]string{"scaffold", mpaDir, "--mode", "mpa"})); err == nil {
-		t.Fatalf("expected CmdScaffold --mode mpa to return an error")
+func TestCmdScaffoldLocalTemplateFallsBackToDefaultRepo(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	tmplPath := filepath.Join(tmpDir, "local.tgz")
+	tmplBytes := createTestTgz(t, "dex-template-spa", map[string]string{
+		"package.json":         `{"name":"dex-starter"}`,
+		"config/core/index.ts": "export default { port: 7990 }\n",
+	})
+	if err := os.WriteFile(tmplPath, tmplBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const defaultRepo = "patrickaigbogun/dex"
+	const tag = "v0.7.0"
+	sums := make(map[string]string)
+	for _, pkg := range core.DefaultPackages {
+		asset := "dex-package-" + pkg + ".tgz"
+		dest := core.CachePathForTemplate(defaultRepo, tag, asset)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+			"package.json": `{"name":"@dex/` + pkg + `","version":"0.7.0"}`,
+			"src/index.ts": "export const pkg = '" + pkg + "'\n",
+		})
+		if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(tgz)
+		sums[asset] = hex.EncodeToString(sum[:])
+	}
+
+	origResolve := resolveReleaseTag
+	t.Cleanup(func() { resolveReleaseTag = origResolve })
+	resolveReleaseTag = func(repo string, prerelease bool) (string, error) {
+		if repo != defaultRepo {
+			t.Fatalf("expected fallback repo %q, got %q", defaultRepo, repo)
+		}
+		return tag, nil
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
+	}
+
+	destDir := filepath.Join(tmpDir, "app")
+	if err := CmdScaffold(destDir, core.ParseArgs([]string{"scaffold", destDir, "--template", tmplPath, "--no-install"})); err != nil {
+		t.Fatalf("CmdScaffold --template without --packages-repo failed: %v", err)
+	}
+	if !fileExists(filepath.Join(destDir, "packages", "core", "package.json")) {
+		t.Fatalf("expected packages/core to be installed via fallback repo")
 	}
 }
 
@@ -274,82 +333,37 @@ func TestCmdSyncHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CmdSync --help failed: %v", err)
 	}
-	for _, want := range []string{"Usage: dex sync", "--include-template", "--dry-run"} {
+	for _, want := range []string{"Usage: dex sync", "--dry-run", "--force"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("CmdSync --help output missing %q:\n%s", want, out)
 		}
 	}
+	for _, unwanted := range []string{"--include-template", "--interactive"} {
+		if strings.Contains(out, unwanted) {
+			t.Fatalf("CmdSync --help output should not contain %q:\n%s", unwanted, out)
+		}
+	}
 }
 
-func TestCmdSync_ChecksumMismatch(t *testing.T) {
-	tmpDir := t.TempDir()
-	cacheDir := filepath.Join(tmpDir, "cache")
-	t.Setenv("DEX_CACHE_DIR", cacheDir)
-
-	projectDir := filepath.Join(tmpDir, "proj")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.WriteDexMetadataWithChannel(projectDir, "v0.1.0", "v0.1.0", ""); err != nil {
-		t.Fatal(err)
-	}
-
-	repo := "testowner/dex"
-	targetTag := "v0.2.0"
-	cachePath := core.CachePathForTemplate(repo, targetTag, "dex-template-spa.tgz")
-	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tgz := createTestTgz(t, "dex-template-spa", map[string]string{
-		"src/app.ts": "console.log('tampered')\n",
+func TestCmdScaffoldAndTemplateHelp(t *testing.T) {
+	scOut, err := captureStdout(t, func() error {
+		return CmdScaffold("", core.ParseArgs([]string{"scaffold", "--help"}))
 	})
-	if err := os.WriteFile(cachePath, tgz, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tgzSum := sha256.Sum256(tgz)
-
-	origSums := fetchReleaseSHA256Sums
-	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
-	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
-		return map[string]string{
-			"dex-template-spa.tgz": hex.EncodeToString(tgzSum[:]),
-		}, nil
-	}
-
-	origFetch := fetchTemplateDiff
-	t.Cleanup(func() { fetchTemplateDiff = origFetch })
-	fetchTemplateDiff = func(r, tag string) (*core.TemplateDiff, error) {
-		return &core.TemplateDiff{
-			Version:      tag,
-			ChangedFiles: []string{"src/app.ts"},
-			Checksums: map[string]string{
-				"src/app.ts": "0000000000000000000000000000000000000000000000000000000000000000",
-			},
-		}, nil
-	}
-
-	origWD, err := os.Getwd()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CmdScaffold --help failed: %v", err)
 	}
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
-
-	err = CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--repo", repo, "--tag", targetTag}))
-	if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
-		t.Fatalf("expected checksum verification failure error, got %v", err)
+	if !strings.Contains(scOut, "Usage: dex scaffold") {
+		t.Fatalf("unexpected CmdScaffold --help output:\n%s", scOut)
 	}
 
-	if _, statErr := os.Stat(filepath.Join(projectDir, "src", "app.ts")); !os.IsNotExist(statErr) {
-		t.Fatalf("expected tampered file NOT to be written to destination")
+	tmplOut, err := captureStdout(t, func() error {
+		return CmdTemplate([]string{"template"}, core.ParseArgs([]string{"template", "-h"}))
+	})
+	if err != nil {
+		t.Fatalf("CmdTemplate -h failed: %v", err)
+	}
+	if !strings.Contains(tmplOut, "Usage: dex template") {
+		t.Fatalf("unexpected CmdTemplate -h output:\n%s", tmplOut)
 	}
 }
 
@@ -394,7 +408,7 @@ func TestResolveEnabledPackages(t *testing.T) {
 	})
 }
 
-func TestCmdInstall_ReconcilesWithoutOverwritingUserFiles(t *testing.T) {
+func TestCmdConstruct_CoreReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
 	t.Setenv("DEX_CACHE_DIR", cacheDir)
@@ -459,9 +473,9 @@ func TestCmdInstall_ReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
-	args := core.ParseArgs([]string{"install", "--repo", repo, "--tag", tag, "--no-install"})
-	if err := CmdInstall(args); err != nil {
-		t.Fatalf("CmdInstall failed: %v", err)
+	args := core.ParseArgs([]string{"construct", "--repo", repo, "--tag", tag, "--no-install"})
+	if err := CmdConstruct(args); err != nil {
+		t.Fatalf("CmdConstruct failed: %v", err)
 	}
 
 	// Verify existing web/pages/index.tsx was NOT overwritten
@@ -473,9 +487,9 @@ func TestCmdInstall_ReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 		t.Fatalf("web/pages/index.tsx was overwritten! got %q, want %q", string(gotPage), customPage)
 	}
 
-	// Verify missing starter files for router, server, and pie WERE created
-	if !fileExists(filepath.Join(projectDir, "web", "public", "index.html")) {
-		t.Fatalf("expected web/public/index.html to be scaffolded")
+	// Verify web/public/index.html is NOT generated, while starter files ARE created
+	if fileExists(filepath.Join(projectDir, "web", "public", "index.html")) {
+		t.Fatalf("did NOT expect web/public/index.html to be generated")
 	}
 	cssRaw, err := os.ReadFile(filepath.Join(projectDir, "web", "styles", "index.css"))
 	if err != nil {
@@ -496,6 +510,12 @@ func TestCmdInstall_ReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 	}
 	if !strings.Contains(string(apiRaw), "../.dex/generated/api") {
 		t.Fatalf("lib/api.ts missing expected ../.dex/generated/api import: %s", string(apiRaw))
+	}
+
+	// Verify .dex/metadata.json records PackageHashes
+	meta, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || meta == nil || len(meta.PackageHashes) != len(pkgs) {
+		t.Fatalf("expected PackageHashes for %d packages, got %+v err=%v", len(pkgs), meta, err)
 	}
 
 	// Verify packages/index.ts and package.json dependencies + packageVersions
@@ -817,9 +837,12 @@ func TestDownloadAndExtractPackages_ConcurrentSingleReleaseFetch(t *testing.T) {
 	}
 
 	projectDir := filepath.Join(tmpDir, "proj")
-	versions, err := downloadAndExtractPackages(projectDir, "testowner/dex", "v0.5.0", pkgs, true)
+	versions, hashes, err := downloadAndExtractPackages(projectDir, "testowner/dex", "v0.5.0", pkgs, true)
 	if err != nil {
 		t.Fatalf("downloadAndExtractPackages failed: %v", err)
+	}
+	if len(hashes) != len(pkgs) {
+		t.Fatalf("expected %d dir hashes, got %d", len(pkgs), len(hashes))
 	}
 	if hits := releaseHits.Load(); hits != 1 {
 		t.Fatalf("expected GitHubRelease to be called exactly once, got %d", hits)
@@ -1006,72 +1029,61 @@ func TestUpdateProjectPackageJSON_MalformedDoesNotOverwrite(t *testing.T) {
 	}
 }
 
-func TestSyncWithTemplate_TemplateSHA256Mismatch(t *testing.T) {
+func TestCmdSync_SHA256CustomizationProtectionAndStickyChannelFix(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
 
-	projectDir := filepath.Join(tmpDir, "proj")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+	projectDir := filepath.Join(tmpDir, "app")
+	coreConfigDir := filepath.Join(projectDir, "config", "core")
+	if err := os.MkdirAll(coreConfigDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"index.ts", "router.ts"} {
+		if err := os.WriteFile(filepath.Join(coreConfigDir, f), []byte("export default {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := core.WriteDexMetadataWithChannel(projectDir, "v0.1.0", "v0.1.0", ""); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"sync-protect"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	repo := "testowner/dex"
-	targetTag := "v0.2.0"
-	tmplTgz := createTestTgz(t, "dex-template-spa", map[string]string{
-		"src/app.ts": "console.log('fresh')\n",
-	})
-	tmplSum := sha256.Sum256(tmplTgz)
-
-	var srvURL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/testowner/dex/releases/tags/v0.2.0":
-			_ = json.NewEncoder(w).Encode(core.ReleaseInfo{
-				TagName: targetTag,
-				Assets: []core.ReleaseAsset{
-					{
-						Name:               "dex-template-spa.tgz",
-						BrowserDownloadURL: srvURL + "/assets/dex-template-spa.tgz",
-					},
-				},
+	pkgs := []string{"shared", "core", "router"}
+	sumsV1 := make(map[string]string)
+	sumsV2 := make(map[string]string)
+	for _, pkg := range pkgs {
+		asset := "dex-package-" + pkg + ".tgz"
+		for _, spec := range []struct {
+			tag string
+			ver string
+			sum map[string]string
+		}{
+			{"v0.3.0-rc.1", "0.3.0-rc.1", sumsV1},
+			{"v0.4.0", "0.4.0", sumsV2},
+		} {
+			dest := core.CachePathForTemplate(repo, spec.tag, asset)
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+				"package.json": `{"name":"@dex/` + pkg + `","version":"` + spec.ver + `"}`,
+				"src/index.ts": "export const ver = '" + spec.ver + "'\n",
 			})
-		case "/assets/dex-template-spa.tgz":
-			_, _ = w.Write(tmplTgz)
-		default:
-			http.NotFound(w, r)
+			if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(tgz)
+			spec.sum[asset] = hex.EncodeToString(sum[:])
 		}
-	}))
-	defer srv.Close()
-	srvURL = srv.URL
-
-	origBase := core.GitHubAPIBaseURL
-	core.GitHubAPIBaseURL = srv.URL
-	t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
-
-	origFetch := fetchTemplateDiff
-	t.Cleanup(func() { fetchTemplateDiff = origFetch })
-	fetchTemplateDiff = func(r, tag string) (*core.TemplateDiff, error) {
-		return &core.TemplateDiff{
-			Version:      tag,
-			ChangedFiles: []string{"src/app.ts"},
-		}, nil
 	}
 
 	origSums := fetchReleaseSHA256Sums
 	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
 	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
-		return map[string]string{
-			"dex-template-spa.tgz": strings.Repeat("a", 64),
-		}, nil
+		if tg == "v0.3.0-rc.1" {
+			return sumsV1, nil
+		}
+		return sumsV2, nil
 	}
 
 	origWD, err := os.Getwd()
@@ -1083,30 +1095,60 @@ func TestSyncWithTemplate_TemplateSHA256Mismatch(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
-	err = CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--repo", repo, "--tag", targetTag}))
-	if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
-		t.Fatalf("expected checksum verification failure for template tarball, got %v", err)
-	}
-	cachePath := core.CachePathForTemplate(repo, targetTag, "dex-template-spa.tgz")
-	if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
-		t.Fatalf("expected unverified template tarball to be removed from cache on miss")
-	}
-	if _, statErr := os.Stat(filepath.Join(projectDir, "src", "app.ts")); !os.IsNotExist(statErr) {
-		t.Fatalf("expected unverified template NOT to extract files to project")
+	// 1. Install initial v0.3.0-rc.1 via construct (records PackageHashes and prerelease channel)
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", repo, "--tag", "v0.3.0-rc.1", "--prerelease", "--no-install"})); err != nil {
+		t.Fatalf("initial CmdConstruct failed: %v", err)
 	}
 
-	// Verify valid SHA256SUMS succeeds
-	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
-		return map[string]string{
-			"dex-template-spa.tgz": hex.EncodeToString(tmplSum[:]),
-		}, nil
+	// 2. Locally modify packages/core/src/index.ts
+	customCode := "export const ver = 'custom-local'\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "packages", "core", "src", "index.ts"), []byte(customCode), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if err := CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--no-install", "--repo", repo, "--tag", targetTag})); err != nil {
-		t.Fatalf("expected CmdSync with matching template SHA256 to succeed, got %v", err)
+
+	// 3. Sync to explicit --tag v0.4.0 without --prerelease and without --force:
+	//    - packages/core MUST be skipped with warning on stderr
+	//    - packages/router MUST be upgraded to 0.4.0
+	//    - sticky prerelease channel MUST switch to "latest"
+	origErr := os.Stderr
+	rErr, wErr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, err := os.ReadFile(filepath.Join(projectDir, "src", "app.ts"))
-	if err != nil || string(got) != "console.log('fresh')\n" {
-		t.Fatalf("expected synced file content, got %q err=%v", string(got), err)
+	os.Stderr = wErr
+	syncErr := CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--tag", "v0.4.0", "--no-install"}))
+	_ = wErr.Close()
+	os.Stderr = origErr
+	var errBuf bytes.Buffer
+	_, _ = errBuf.ReadFrom(rErr)
+	_ = rErr.Close()
+	if syncErr != nil {
+		t.Fatalf("CmdSync failed: %v", syncErr)
+	}
+
+	if !strings.Contains(errBuf.String(), "Skipping packages/core: local modifications detected. Pass --force to overwrite.") {
+		t.Fatalf("expected stderr customization warning for packages/core, got:\n%s", errBuf.String())
+	}
+	gotCore, err := os.ReadFile(filepath.Join(projectDir, "packages", "core", "src", "index.ts"))
+	if err != nil || string(gotCore) != customCode {
+		t.Fatalf("expected modified packages/core to be preserved, got %q err=%v", string(gotCore), err)
+	}
+	gotRouter, err := os.ReadFile(filepath.Join(projectDir, "packages", "router", "package.json"))
+	if err != nil || !strings.Contains(string(gotRouter), `"0.4.0"`) {
+		t.Fatalf("expected unmodified packages/router to upgrade to 0.4.0, got %q err=%v", string(gotRouter), err)
+	}
+	meta, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || meta == nil || meta.Channel != "latest" {
+		t.Fatalf("expected sticky prerelease channel reset to 'latest', got %+v err=%v", meta, err)
+	}
+
+	// 4. Sync with --force overwrites modified packages/core
+	if err := CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--tag", "v0.4.0", "--force", "--no-install"})); err != nil {
+		t.Fatalf("CmdSync --force failed: %v", err)
+	}
+	gotCoreForced, err := os.ReadFile(filepath.Join(projectDir, "packages", "core", "package.json"))
+	if err != nil || !strings.Contains(string(gotCoreForced), `"0.4.0"`) {
+		t.Fatalf("expected packages/core to be overwritten to 0.4.0 with --force, got %q err=%v", string(gotCoreForced), err)
 	}
 }
 
@@ -1155,7 +1197,7 @@ func TestDownloadAndExtractPackages_BackupAndRestoreOnSwapFailure(t *testing.T) 
 		return origRename(oldpath, newpath)
 	}
 
-	_, err := downloadAndExtractPackages(projectDir, repo, tag, []string{"core"}, false)
+	_, _, err := downloadAndExtractPackages(projectDir, repo, tag, []string{"core"}, false)
 	if err == nil || !strings.Contains(err.Error(), "simulated swap failure") {
 		t.Fatalf("expected simulated swap failure, got %v", err)
 	}
@@ -1174,7 +1216,7 @@ func TestDownloadAndExtractPackages_BackupAndRestoreOnSwapFailure(t *testing.T) 
 
 	// Now allow swap to succeed and verify backup dir is cleaned up
 	osRename = origRename
-	versions, err := downloadAndExtractPackages(projectDir, repo, tag, []string{"core"}, false)
+	versions, _, err := downloadAndExtractPackages(projectDir, repo, tag, []string{"core"}, false)
 	if err != nil {
 		t.Fatalf("expected downloadAndExtractPackages to succeed, got %v", err)
 	}
@@ -1268,6 +1310,15 @@ func TestCmdSync_NormalizesVPrefixAndTemplateSyncRunsBunInstallAndGuardsDeletes(
 		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		for _, pkg := range core.DefaultPackages {
+			pkgDir := filepath.Join(projectDir, "packages", pkg)
+			if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"name":"@dex/`+pkg+`","version":"0.4.0"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := core.WriteDexMetadataWithChannel(projectDir, "0.4.0", "0.4.0", "latest"); err != nil {
 			t.Fatal(err)
 		}
@@ -1299,114 +1350,12 @@ func TestCmdSync_NormalizesVPrefixAndTemplateSyncRunsBunInstallAndGuardsDeletes(
 		out, err := captureStdout(t, func() error {
 			return CmdSync(core.ParseArgs([]string{"sync", "--tag", "v0.4.0"}))
 		})
-		if err != nil {
-			t.Fatalf("expected normalized tag match to short-circuit cleanly, got %v", err)
-		}
-		if !strings.Contains(out, "already up to date with v0.4.0") {
-			t.Fatalf("expected 'already up to date with v0.4.0' in stdout, got %q", out)
-		}
-	})
-
-	t.Run("syncWithTemplate rejects symlinked DeletedFiles and runs bun install", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
-
-		tmpBin := filepath.Join(tmpDir, "bin")
-		if err := os.MkdirAll(tmpBin, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		bunLog := filepath.Join(tmpDir, "bun.log")
-		if err := os.WriteFile(filepath.Join(tmpBin, "bun"), []byte("#!/bin/sh\necho \"$*\" >> \""+bunLog+"\"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("DEX_HOME", filepath.Join(tmpDir, "dex-home"))
-		t.Setenv("PATH", tmpBin)
-
-		projectDir := filepath.Join(tmpDir, "proj")
-		if err := os.MkdirAll(projectDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default { mode: 'spa' }\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := core.WriteDexMetadataWithChannel(projectDir, "v0.1.0", "v0.1.0", "latest"); err != nil {
-			t.Fatal(err)
-		}
-
-		// Create a symlink at obsolete.ts pointing outside project
-		outsideFile := filepath.Join(tmpDir, "outside.txt")
-		if err := os.WriteFile(outsideFile, []byte("keep"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outsideFile, filepath.Join(projectDir, "obsolete.ts")); err != nil {
-			t.Fatal(err)
-		}
-
-		repo := "testowner/dex"
-		targetTag := "v0.2.0"
-		tmplTgz := createTestTgz(t, "dex-template-spa", map[string]string{
-			"src/app.ts": "console.log('ok')\n",
-		})
-		sum := sha256.Sum256(tmplTgz)
-		cachePath := core.CachePathForTemplate(repo, targetTag, "dex-template-spa.tgz")
-		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cachePath, tmplTgz, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := core.WriteCacheSHA256(cachePath, hex.EncodeToString(sum[:])); err != nil {
-			t.Fatal(err)
-		}
-
-		origSums := fetchReleaseSHA256Sums
-		t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
-		fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
-			return map[string]string{"dex-template-spa.tgz": hex.EncodeToString(sum[:])}, nil
-		}
-
-		origFetch := fetchTemplateDiff
-		t.Cleanup(func() { fetchTemplateDiff = origFetch })
-		fetchTemplateDiff = func(r, tag string) (*core.TemplateDiff, error) {
-			return &core.TemplateDiff{
-				Version:      tag,
-				ChangedFiles: []string{"src/app.ts"},
-				DeletedFiles: []string{"obsolete.ts"},
-			}, nil
-		}
-
-		origWD, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chdir(projectDir); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chdir(origWD) })
-
-		err = CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--force", "--repo", repo, "--tag", targetTag}))
-		if err == nil || !strings.Contains(err.Error(), "symlink") {
-			t.Fatalf("expected symlink refusal on DeletedFiles, got %v", err)
-		}
-
-		// Remove symlink and replace with regular file; sync should remove obsolete.ts and run bun install
-		_ = os.Remove(filepath.Join(projectDir, "obsolete.ts"))
-		if err := os.WriteFile(filepath.Join(projectDir, "obsolete.ts"), []byte("old"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := CmdSync(core.ParseArgs([]string{"sync", "--include-template", "--force", "--repo", repo, "--tag", targetTag})); err != nil {
-			t.Fatalf("CmdSync --include-template failed: %v", err)
-		}
-		if _, statErr := os.Stat(filepath.Join(projectDir, "obsolete.ts")); !os.IsNotExist(statErr) {
-			t.Fatalf("expected obsolete.ts to be removed")
-		}
-		bunOut, err := os.ReadFile(bunLog)
-		if err != nil || strings.TrimSpace(string(bunOut)) != "install" {
-			t.Fatalf("expected `bun install` to run after syncWithTemplate, got %q err=%v", string(bunOut), err)
-		}
+	if err != nil {
+		t.Fatalf("expected normalized tag match to short-circuit cleanly, got %v", err)
+	}
+	if !strings.Contains(out, "already up to date with v0.4.0") {
+		t.Fatalf("expected 'already up to date with v0.4.0' in stdout, got %q", out)
+	}
 	})
 }
 
@@ -1424,5 +1373,348 @@ func TestCmdScaffold_PropagatesResolveReleaseTagErrors(t *testing.T) {
 	err := CmdScaffold(dest, core.ParseArgs([]string{"scaffold", dest, "--repo", "owner/dex", "--no-install"}))
 	if err == nil || !strings.Contains(err.Error(), "api rate limit exceeded") {
 		t.Fatalf("expected resolveReleaseTag error to propagate, got %v", err)
+	}
+}
+
+func TestCmdSync_MissingPackageNotSkippedLabelsAndEnvPackageTag(t *testing.T) {
+	t.Run("does not early-exit at matching tag when an enabled package is missing on disk", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+		projectDir := filepath.Join(tmpDir, "app")
+		coreDir := filepath.Join(projectDir, "config", "core")
+		if err := os.MkdirAll(coreDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"index.ts", "router.ts", "api.ts"} {
+			if err := os.WriteFile(filepath.Join(coreDir, f), []byte("export default {}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"missing-pkg-app"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Install shared, core, router on disk at v0.4.0, leaving newly enabled pie missing.
+		for _, pkg := range []string{"shared", "core", "router"} {
+			pkgDir := filepath.Join(projectDir, "packages", pkg)
+			if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"name":"@dex/`+pkg+`","version":"0.4.0"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := core.WriteDexMetadataWithChannel(projectDir, "v0.4.0", "v0.4.0", "latest"); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := "testowner/dex"
+		tag := "v0.4.0"
+		pieAsset := "dex-package-pie.tgz"
+		dest := core.CachePathForTemplate(repo, tag, pieAsset)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pieTgz := createTestTgz(t, "pkg-pie", map[string]string{
+			"package.json": `{"name":"@dex/pie","version":"0.4.0"}`,
+			"src/index.ts": "export const pie = true\n",
+		})
+		if err := os.WriteFile(dest, pieTgz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(pieTgz)
+
+		origSums := fetchReleaseSHA256Sums
+		t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+		fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+			return map[string]string{pieAsset: hex.EncodeToString(sum[:])}, nil
+		}
+
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(projectDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		out, err := captureStdout(t, func() error {
+			return CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--tag", tag, "--no-install"}))
+		})
+		if err != nil {
+			t.Fatalf("CmdSync failed: %v", err)
+		}
+		if strings.Contains(out, "already up to date") {
+			t.Fatalf("did not expect early-exit when packages/pie is missing, got:\n%s", out)
+		}
+		if !fileExists(filepath.Join(projectDir, "packages", "pie", "package.json")) {
+			t.Fatalf("expected missing packages/pie to be installed")
+		}
+	})
+
+	t.Run("prints actual channel or tag label on up-to-date exit", func(t *testing.T) {
+		projectDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, pkg := range core.DefaultPackages {
+			pkgDir := filepath.Join(projectDir, "packages", pkg)
+			if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"name":"@dex/`+pkg+`","version":"0.6.0-rc.1"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := core.WriteDexMetadataWithChannel(projectDir, "v0.6.0-rc.1", "v0.6.0-rc.1", "prerelease"); err != nil {
+			t.Fatal(err)
+		}
+
+		origResolve := resolveReleaseTag
+		t.Cleanup(func() { resolveReleaseTag = origResolve })
+		resolveReleaseTag = func(repo string, prerelease bool) (string, error) {
+			if prerelease {
+				return "v0.6.0-rc.1", nil
+			}
+			return "v0.6.0-rc.1", nil
+		}
+
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(projectDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		preOut, err := captureStdout(t, func() error {
+			return CmdSync(core.ParseArgs([]string{"sync", "--repo", "testowner/dex"}))
+		})
+		if err != nil {
+			t.Fatalf("CmdSync prerelease failed: %v", err)
+		}
+		if !strings.Contains(preOut, "already up to date with v0.6.0-rc.1 (prerelease)") {
+			t.Fatalf("expected (prerelease) label in stdout, got %q", preOut)
+		}
+
+		explicitOut, err := captureStdout(t, func() error {
+			return CmdSync(core.ParseArgs([]string{"sync", "--repo", "testowner/dex", "--tag", "0.6.0-rc.1"}))
+		})
+		if err != nil {
+			t.Fatalf("CmdSync explicit tag failed: %v", err)
+		}
+		if !strings.Contains(explicitOut, "already up to date with v0.6.0-rc.1 (v0.6.0-rc.1)") {
+			t.Fatalf("expected explicit tag label in stdout, got %q", explicitOut)
+		}
+	})
+
+	t.Run("DEX_PACKAGE_TAG clears sticky prerelease channel in sync", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+		projectDir := filepath.Join(tmpDir, "app")
+		if err := os.MkdirAll(filepath.Join(projectDir, "config", "core"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "config", "core", "router.ts"), []byte("export default {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"env-tag-sync"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.WriteDexMetadataWithChannel(projectDir, "v0.6.0-rc.1", "v0.6.0-rc.1", "prerelease"); err != nil {
+			t.Fatal(err)
+		}
+
+		repo := "testowner/dex"
+		tag := "v0.7.0"
+		sums := make(map[string]string)
+		for _, pkg := range []string{"shared", "core", "router"} {
+			asset := "dex-package-" + pkg + ".tgz"
+			dest := core.CachePathForTemplate(repo, tag, asset)
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+				"package.json": `{"name":"@dex/` + pkg + `","version":"0.7.0"}`,
+				"src/index.ts": "export const ver = '0.7.0'\n",
+			})
+			if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(tgz)
+			sums[asset] = hex.EncodeToString(sum[:])
+		}
+
+		origSums := fetchReleaseSHA256Sums
+		t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+		fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+			return sums, nil
+		}
+
+		origResolve := resolveReleaseTag
+		t.Cleanup(func() { resolveReleaseTag = origResolve })
+		var gotPrerelease bool
+		resolveReleaseTag = func(r string, prerelease bool) (string, error) {
+			gotPrerelease = prerelease
+			if prerelease {
+				return "v0.8.0-rc.1", nil
+			}
+			return "v0.7.0", nil
+		}
+
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(projectDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+		t.Setenv("DEX_PACKAGE_TAG", "latest")
+		if err := CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--no-install"})); err != nil {
+			t.Fatalf("CmdSync with DEX_PACKAGE_TAG=latest failed: %v", err)
+		}
+		if gotPrerelease {
+			t.Fatalf("expected DEX_PACKAGE_TAG=latest to resolve stable release, not prerelease")
+		}
+		meta, err := core.GetTemplateMetadata(projectDir)
+		if err != nil || meta == nil || meta.Channel != "latest" || meta.Version != "v0.7.0" {
+			t.Fatalf("expected metadata channel reset to latest at v0.7.0, got %+v err=%v", meta, err)
+		}
+	})
+}
+
+func TestCmdScaffold_TemplateHonorsAndNormalizesTag(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	tmplPath := filepath.Join(tmpDir, "dex-template-spa.tgz")
+	tmplBytes := createTestTgz(t, "dex-template-spa", map[string]string{
+		"package.json":        `{"name":"dex-starter","private":true}`,
+		"config/core/index.ts": "export default { mode: 'spa' }\n",
+	})
+	if err := os.WriteFile(tmplPath, tmplBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tmplSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(tmplBytes)
+	}))
+	defer tmplSrv.Close()
+
+	repo := "testowner/dex"
+	sumsByTag := map[string]map[string]string{}
+	for _, spec := range []struct {
+		tag string
+		ver string
+	}{
+		{"v0.7.0", "0.7.0"},
+		{"v0.7.1", "0.7.1"},
+		{"v0.8.0-rc.1", "0.8.0-rc.1"},
+	} {
+		sums := make(map[string]string)
+		for _, pkg := range core.DefaultPackages {
+			asset := "dex-package-" + pkg + ".tgz"
+			dest := core.CachePathForTemplate(repo, spec.tag, asset)
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+				"package.json": `{"name":"@dex/` + pkg + `","version":"` + spec.ver + `"}`,
+				"src/index.ts": "export const ver = '" + spec.ver + "'\n",
+			})
+			if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s := sha256.Sum256(tgz)
+			sums[asset] = hex.EncodeToString(s[:])
+		}
+		sumsByTag[spec.tag] = sums
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		if s, ok := sumsByTag[tg]; ok {
+			return s, nil
+		}
+		return nil, fmt.Errorf("unexpected tag %q", tg)
+	}
+
+	origResolve := resolveReleaseTag
+	t.Cleanup(func() { resolveReleaseTag = origResolve })
+	resolveReleaseTag = func(r string, prerelease bool) (string, error) {
+		if prerelease {
+			return "v0.8.0-rc.1", nil
+		}
+		return "v0.7.0", nil
+	}
+
+	// 1. --template with --tag 0.7.0 normalizes to v0.7.0 and uses it for packages.
+	app1 := filepath.Join(tmpDir, "app1")
+	if err := CmdScaffold(app1, core.ParseArgs([]string{
+		"scaffold", app1, "--template", tmplPath, "--repo", repo, "--tag", "0.7.0", "--no-install",
+	})); err != nil {
+		t.Fatalf("CmdScaffold --template --tag 0.7.0 failed: %v", err)
+	}
+	meta1, err := core.GetTemplateMetadata(app1)
+	if err != nil || meta1 == nil || meta1.ReleaseTag != "v0.7.0" || meta1.Channel != "latest" {
+		t.Fatalf("unexpected metadata for --template --tag 0.7.0: %+v err=%v", meta1, err)
+	}
+
+	// 2. --template-url with --tag 0.7.0 honors and normalizes --tag.
+	app2 := filepath.Join(tmpDir, "app2")
+	if err := CmdScaffold(app2, core.ParseArgs([]string{
+		"scaffold", app2, "--template-url", tmplSrv.URL + "/dex-template-spa.tgz", "--repo", repo, "--tag", "0.7.0", "--no-install",
+	})); err != nil {
+		t.Fatalf("CmdScaffold --template-url --tag 0.7.0 failed: %v", err)
+	}
+	meta2, err := core.GetTemplateMetadata(app2)
+	if err != nil || meta2 == nil || meta2.ReleaseTag != "v0.7.0" {
+		t.Fatalf("unexpected metadata for --template-url --tag 0.7.0: %+v err=%v", meta2, err)
+	}
+
+	// 3. --template with --tag prerelease resolves prerelease channel.
+	app3 := filepath.Join(tmpDir, "app3")
+	if err := CmdScaffold(app3, core.ParseArgs([]string{
+		"scaffold", app3, "--template", tmplPath, "--repo", repo, "--tag", "prerelease", "--no-install",
+	})); err != nil {
+		t.Fatalf("CmdScaffold --template --tag prerelease failed: %v", err)
+	}
+	meta3, err := core.GetTemplateMetadata(app3)
+	if err != nil || meta3 == nil || meta3.ReleaseTag != "v0.8.0-rc.1" || meta3.Channel != "prerelease" {
+		t.Fatalf("unexpected metadata for --template --tag prerelease: %+v err=%v", meta3, err)
+	}
+
+	// 4. --packages-tag overrides --tag and normalizes 0.7.1 -> v0.7.1.
+	app4 := filepath.Join(tmpDir, "app4")
+	if err := CmdScaffold(app4, core.ParseArgs([]string{
+		"scaffold", app4, "--template", tmplPath, "--repo", repo, "--tag", "0.7.0", "--packages-tag", "0.7.1", "--no-install",
+	})); err != nil {
+		t.Fatalf("CmdScaffold --packages-tag override failed: %v", err)
+	}
+	meta4, err := core.GetTemplateMetadata(app4)
+	if err != nil || meta4 == nil || meta4.ReleaseTag != "v0.7.1" {
+		t.Fatalf("unexpected metadata for --packages-tag 0.7.1: %+v err=%v", meta4, err)
+	}
+
+	// 5. Invalid --tag and --packages-tag rejected even with --template.
+	for _, badArgs := range [][]string{
+		{"scaffold", filepath.Join(tmpDir, "bad1"), "--template", tmplPath, "--tag", "../evil", "--no-install"},
+		{"scaffold", filepath.Join(tmpDir, "bad2"), "--template", tmplPath, "--packages-tag", "../evil", "--no-install"},
+	} {
+		if err := CmdScaffold(badArgs[1], core.ParseArgs(badArgs)); err == nil || !strings.Contains(err.Error(), "invalid release tag") {
+			t.Fatalf("expected invalid release tag error for %v, got %v", badArgs, err)
+		}
 	}
 }

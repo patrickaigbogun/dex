@@ -23,7 +23,7 @@ my-app/
 ├── web/
 │   ├── pages/         # File-based React routes
 │   ├── layouts/       # Named layouts (global.tsx, etc.)
-│   ├── public/        # Static files and index.html
+│   ├── public/        # Static files (HTML shell is auto-generated)
 │   └── styles/        # Tailwind CSS v4 entry (index.css)
 ├── routes/            # Elysia API routes
 ├── lib/               # Shared project modules (e.g. typed Pie API client)
@@ -32,7 +32,7 @@ my-app/
 
 ## Core Workflow
 
-1. Edit `config/core/` and run `dex install` to reconcile `@dex/*` packages.
+1. Edit `config/core/`, `config/adapters/`, or `config/deploy/` and run `dex construct` to reconcile `@dex/*` packages, stubs, and starter files.
 2. Add pages under `web/pages/` and API handlers under `routes/`.
 3. Run `dex start` for dev live reload (`/__dev/reload`) and in-process bundling.
 4. Run `dex build` to produce `build/server` (standalone Bun binary), `build/assets/`, and prerendered HTML.

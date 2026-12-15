@@ -63,10 +63,7 @@ type paramMeta struct {
 
 type operationNode struct {
 	method       string
-	operationID  string
-	summary      string
 	queryParams  map[string]paramMeta
-	pathParams   map[string]paramMeta
 	bodyType     string
 	responseType string
 	errorType    string
@@ -129,7 +126,14 @@ func fetchOrReadSpec(specStr string, root string) (map[string]any, error) {
 
 	fileAbs := trimmed
 	if !filepath.IsAbs(trimmed) {
-		fileAbs = filepath.Join(root, trimmed)
+		joined, err := core.SafeJoinRel(root, trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("unsafe OpenAPI spec path %q: %w", trimmed, err)
+		}
+		if err := core.AssertNoSymlinkPath(root, joined); err != nil {
+			return nil, fmt.Errorf("unsafe OpenAPI spec path %q: %w", trimmed, err)
+		}
+		fileAbs = joined
 	}
 	f, err := os.Open(fileAbs)
 	if err != nil {
@@ -438,7 +442,6 @@ func buildRouteTree(spec map[string]any, prefixToStrip string) *treeNode {
 			}
 
 			queryParams := make(map[string]paramMeta)
-			pathParams := make(map[string]paramMeta)
 
 			allParams := make([]any, 0, len(pathParamsList)+len(asSlice(op["parameters"])))
 			allParams = append(allParams, pathParamsList...)
@@ -458,16 +461,10 @@ func buildRouteTree(spec map[string]any, prefixToStrip string) *treeNode {
 				if schema, ok := p["schema"]; ok && schema != nil {
 					paramType = schemaToTsType(schema)
 				}
-				switch in {
-				case "query":
+				if in == "query" {
 					queryParams[name] = paramMeta{
 						tsType:   paramType,
 						required: asBool(p["required"]),
-					}
-				case "path":
-					pathParams[name] = paramMeta{
-						tsType:   paramType,
-						required: true,
 					}
 				}
 			}
@@ -485,10 +482,7 @@ func buildRouteTree(spec map[string]any, prefixToStrip string) *treeNode {
 
 			current.operations = append(current.operations, operationNode{
 				method:       method,
-				operationID:  asString(op["operationId"]),
-				summary:      asString(op["summary"]),
 				queryParams:  queryParams,
-				pathParams:   pathParams,
 				bodyType:     bodyType,
 				responseType: responseType,
 				errorType:    errorType,
@@ -592,11 +586,20 @@ func GenerateAPI(opts GenerateOptions) (string, error) {
 		prefix = "/api"
 	}
 
-	outTS := opts.OutTS
+	outTS := strings.TrimSpace(opts.OutTS)
 	if outTS == "" {
-		outTS = filepath.Join(root, ".dex", "generated", "api.ts")
-	} else if !filepath.IsAbs(outTS) {
-		outTS = filepath.Join(root, outTS)
+		outTS = ".dex/generated/api.ts"
+	}
+	isRelOut := !filepath.IsAbs(outTS)
+	if isRelOut {
+		joined, err := core.SafeJoinRel(root, outTS)
+		if err != nil {
+			return "", fmt.Errorf("unsafe output path %q: %w", outTS, err)
+		}
+		if err := core.AssertNoSymlinkPath(root, joined); err != nil {
+			return "", fmt.Errorf("unsafe output path %q: %w", outTS, err)
+		}
+		outTS = joined
 	}
 	outTS, err = filepath.Abs(outTS)
 	if err != nil {

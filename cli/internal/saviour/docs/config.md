@@ -31,4 +31,4 @@ export default defineServerConfig({
 - `config/adapters/index.ts` (`defineAdaptersConfig`): enables `db`, `auth`, `storage`, `mail`, `cache`, `queue`.
 - `config/deploy/index.ts` (`defineDeployConfig`): configures `vercel`, `docker`, `cloudflare`, `netlify`, `railway`, `render`.
 
-Run `dex install` after editing `config/core/` and `dex construct` after editing `config/adapters/` or `config/deploy/`.
+Run `dex construct` after editing `config/core/`, `config/adapters/`, or `config/deploy/`.

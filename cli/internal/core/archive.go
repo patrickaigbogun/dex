@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -49,6 +50,28 @@ func SafeJoin(destRoot, rel string) (string, error) {
 		return "", fmt.Errorf("unsafe path in template: %s", rel)
 	}
 	return joined, nil
+}
+
+// SafeJoinRel validates a relative path (rejecting empty paths, NUL bytes, backslashes,
+// leading slashes, absolute paths, drive/colon segments, ".", and ".."), strips harmless
+// leading "./" segments, and safely joins it under root.
+func SafeJoinRel(root, rawRel string) (string, error) {
+	if rawRel == "" ||
+		strings.ContainsRune(rawRel, '\x00') ||
+		strings.Contains(rawRel, "\\") ||
+		strings.HasPrefix(rawRel, "/") ||
+		filepath.IsAbs(rawRel) ||
+		filepath.VolumeName(rawRel) != "" {
+		return "", fmt.Errorf("unsafe path: %s", rawRel)
+	}
+	normalized := rawRel
+	for strings.HasPrefix(normalized, "./") {
+		normalized = strings.TrimPrefix(normalized, "./")
+	}
+	if normalized == "" {
+		return "", fmt.Errorf("unsafe path: %s", rawRel)
+	}
+	return SafeJoin(root, normalized)
 }
 
 func stripFirstComponent(name string) (string, error) {
@@ -246,6 +269,63 @@ func ComputeFileSHA256(filePath string) (string, error) {
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ComputeDirSHA256 computes a deterministic lowercase hex SHA-256 digest of all
+// regular files under dir by sorting relative POSIX paths and hashing each
+// path + NUL + file bytes. Symlinks are skipped.
+func ComputeDirSHA256(dir string) (string, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("refusing to hash symlinked directory: %s", dir)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("expected directory: %s", dir)
+	}
+
+	var files []string
+	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		return "", err
+	}
+
+	sort.Strings(files)
+	h := sha256.New()
+	for _, rel := range files {
+		h.Write([]byte(rel))
+		h.Write([]byte{0})
+		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			return "", err
+		}
+		_, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return "", copyErr
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

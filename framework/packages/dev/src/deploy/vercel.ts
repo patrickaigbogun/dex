@@ -76,26 +76,55 @@ function escapeRegex(val: string): string {
 async function copyStaticArtifacts(
 	buildDir: string,
 	staticDir: string,
-	opts?: { excludeRootIndexHtml?: boolean; excludeHtmlFiles?: boolean }
+	opts?: {
+		excludeRootIndexHtml?: boolean
+		excludeHtmlPaths?: ReadonlySet<string>
+		relPrefix?: string
+	}
 ): Promise<void> {
-	await mkdir(staticDir, { recursive: true })
+	const relPrefix = opts?.relPrefix ?? ''
+	const isRoot = relPrefix === ''
+	if (isRoot) {
+		await mkdir(staticDir, { recursive: true })
+	}
 	const entries = await readdir(buildDir, { withFileTypes: true })
+	const excludeHtmlPaths = opts?.excludeHtmlPaths
 	for (const entry of entries) {
+		const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
 		if (
-			entry.name === '__ssg' ||
-			entry.name === '__ppr' ||
-			entry.name === 'server' ||
-			entry.name === 'server.exe' ||
-			(opts?.excludeRootIndexHtml && entry.name === 'index.html') ||
-			(opts?.excludeHtmlFiles && !entry.isDirectory() && entry.name.toLowerCase().endsWith('.html'))
+			(isRoot &&
+				(entry.name === '__ssg' ||
+					entry.name === '__ppr' ||
+					entry.name === '__dex-shell.html' ||
+					entry.name === 'server' ||
+					entry.name === 'server.exe' ||
+					(opts?.excludeRootIndexHtml && entry.name === 'index.html'))) ||
+			(!entry.isDirectory() && excludeHtmlPaths?.has(relPosix))
 		) {
 			continue
 		}
 		const src = path.join(buildDir, entry.name)
 		const dest = path.join(staticDir, entry.name)
-		if (opts?.excludeHtmlFiles && entry.isDirectory()) {
-			await copyStaticArtifacts(src, dest, { excludeHtmlFiles: true })
+		if (entry.isDirectory() && excludeHtmlPaths && excludeHtmlPaths.size > 0) {
+			const dirPrefix = `${relPosix}/`
+			let hasExcludedChild = false
+			for (const p of excludeHtmlPaths) {
+				if (p.startsWith(dirPrefix)) {
+					hasExcludedChild = true
+					break
+				}
+			}
+			if (hasExcludedChild) {
+				await copyStaticArtifacts(src, dest, {
+					excludeHtmlPaths,
+					relPrefix: relPosix,
+				})
+			} else {
+				await mkdir(staticDir, { recursive: true })
+				await cp(src, dest, { recursive: true, force: true })
+			}
 		} else {
+			await mkdir(staticDir, { recursive: true })
 			await cp(src, dest, { recursive: true, force: true })
 		}
 	}
@@ -217,7 +246,7 @@ export async function dexBuildVercel(
 	let clientHash: string | null = null
 	let cssHash: string | null = null
 
-	if (hasWebHtml) {
+	if (hasPages || hasWebHtml) {
 		// 2. Prepare build directory
 		await dexPrepareBuild({ rootDir })
 
@@ -251,11 +280,11 @@ export async function dexBuildVercel(
 		// 5. Build client ESM bundle
 		await dexBuildClient({ rootDir, defineArgs, minify: buildMinify })
 
-		// 6. Content-hash busting on <outDir>/index.html and prerendered HTML files (including __ssg/, excluding __ppr/)
+		// 6. Content-hash busting on <outDir>/index.html and prerendered HTML files (including __ssg/ and __ppr/)
 		clientHash = await computeShortHash(path.join(buildDir, 'assets', 'client.js'))
 		cssHash = await computeShortHash(path.join(buildDir, 'assets', 'styles.css'))
 		await updateBuildHtmlCacheBusting(buildDir, clientHash, cssHash, {
-			excludePrefixes: ['assets/', '__ppr/'],
+			excludePrefixes: ['assets/'],
 		})
 	} else {
 		await rm(buildDir, { recursive: true, force: true })
@@ -276,11 +305,22 @@ export async function dexBuildVercel(
 	const hasSubdomains = Object.entries(subdomains).some(
 		([sub, prefix]) => sub.trim().length > 0 && typeof prefix === 'string' && prefix.trim().length > 0
 	)
-	const excludeHtmlFiles = hasServerRoutes && hasSubdomains
+	let excludeHtmlPaths: Set<string> | undefined
+	if (hasServerRoutes && hasSubdomains) {
+		excludeHtmlPaths = new Set<string>(['index.html'])
+		const buildSsgDir = path.join(buildDir, '__ssg')
+		if (existsSync(buildSsgDir)) {
+			const glob = new Bun.Glob('**/*.html')
+			for await (const rel of glob.scan({ cwd: buildSsgDir, onlyFiles: true })) {
+				excludeHtmlPaths.add(rel.split(path.sep).join('/'))
+			}
+		}
+	}
 	const excludeRootIndexHtml =
-		excludeHtmlFiles || (hasServerRoutes && !existsSync(path.join(buildDir, '__ssg', 'index.html')))
+		Boolean(excludeHtmlPaths) ||
+		(hasServerRoutes && !existsSync(path.join(buildDir, '__ssg', 'index.html')))
 
-	await copyStaticArtifacts(buildDir, staticDir, { excludeRootIndexHtml, excludeHtmlFiles })
+	await copyStaticArtifacts(buildDir, staticDir, { excludeRootIndexHtml, excludeHtmlPaths })
 
 	// Check if generated routes declare any loaders so /__dex/data can serve loader data when present
 	let hasAnyLoader = false

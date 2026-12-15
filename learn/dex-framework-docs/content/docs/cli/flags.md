@@ -9,7 +9,9 @@ The `dex` CLI is the front door to creating, updating, running, and deploying a 
 
 ## Dex CLI (`dex`)
 
-### `dex scaffold <dir>`
+### Project
+
+#### `dex scaffold <dir>`
 
 Create a new Dex project from a release template or local archive.
 
@@ -30,27 +32,9 @@ dex scaffold <dir> [options]
 | `--no-cache` | `false` | Bypass the local template cache |
 | `--fresh` | `false` | Force a fresh download of the template and packages |
 
-### `dex install`
+#### `dex construct`
 
-Reconcile enabled `@dex/*` packages from `config/core/` and scaffold missing starter files without overwriting your existing code.
-
-```bash
-dex install [options]
-```
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--packages <list>` | Resolved from `config/core/` | Comma-separated list of packages to install |
-| `--tag <tag\|latest>` | `.dex/metadata.json` or `latest` | Release tag for framework packages |
-| `--prerelease` | `false` | Resolve the latest prerelease instead of a stable release |
-| `--repo <owner/repo>` | `patrickaigbogun/dex` | GitHub repository containing `dex-package-*.tgz` assets |
-| `--no-install` | `false` | Skip running `bun install` |
-| `--no-cache` | `false` | Bypass the local package cache |
-| `--fresh` | `false` | Force a fresh download of packages |
-
-### `dex construct`
-
-Read `config/adapters/index.ts` and `config/deploy/index.ts`, install required peer packages, scaffold missing override files, and update `.env.example`.
+Reconcile all of `config/`: reads `config/core/`, `config/adapters/index.ts`, and `config/deploy/index.ts`, installs enabled core and adapter packages, scaffolds missing adapter and deploy stubs, and updates `.env.example` (replaces `dex install`).
 
 ```bash
 dex construct [options]
@@ -59,22 +43,11 @@ dex construct [options]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--dry-run` | `false` | Preview files, environment variables, and packages without changing disk |
-| `--no-install` | `false` | Scaffold config stubs without running `bun add` |
+| `--no-install` | `false` | Scaffold config stubs without installing packages |
 
-### `dex db <subcommand>`
+#### `dex sync`
 
-Run Drizzle Kit database workflows directly through the Dex CLI. Any extra flags are forwarded to `drizzle-kit`.
-
-```bash
-dex db generate
-dex db migrate
-dex db push
-dex db studio
-```
-
-### `dex sync`
-
-Upgrade framework packages across versions, with optional interactive template diffing.
+Upgrade framework packages in `packages/` across versions using SHA-256 local-customization protection. Package-only upgrades do not overwrite upstream template files.
 
 ```bash
 dex sync [options]
@@ -83,17 +56,15 @@ dex sync [options]
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--dry-run` | `false` | Print packages that would be upgraded or added without changing disk |
-| `--include-template` | `false` | Also inspect and sync upstream template file diffs |
-| `--interactive` | `false` | Interactively select template files to sync (with `--include-template`) |
-| `--repo <owner/repo>` | Metadata repo | Template and package repository |
+| `--repo <owner/repo>` | Metadata repo | Package repository |
 | `--tag <tag>` | `latest` | Target release tag to sync |
 | `--prerelease` | `false` | Resolve the latest prerelease instead of a stable release |
 | `--force` | `false` | Force sync even if the project is already on the target version |
 | `--no-install` | `false` | Skip running `bun install` |
-| `--no-cache` | `false` | Bypass the local template cache |
+| `--no-cache` | `false` | Bypass the local package cache |
 | `--fresh` | `false` | Force a fresh fetch |
 
-### `dex template <list|cache|diff>`
+#### `dex template <list|cache|diff>`
 
 Inspect official and locally cached templates, manage cached archives, or compare template file changes against a release tag.
 
@@ -104,49 +75,9 @@ dex template cache clean --all
 dex template diff [tag]
 ```
 
-### `dex update`
+### Development and Shipping
 
-Download and activate a new `dex` CLI binary under `~/.dex/versions/`.
-
-```bash
-dex update [version] [options]
-```
-
-| Flag / Argument | Default | Description |
-|-----------------|---------|-------------|
-| `[version]` | `latest` | Specific version tag to download and activate |
-| `--prerelease` | `false` | Update to the latest prerelease instead of a stable release |
-| `--force` | `false` | Force re-download even if already on this version |
-| `--repo <owner/repo>` | `patrickaigbogun/dex` | Repository containing release binaries |
-
-### Version Management (`versions`, `use`, `prune`, `tag`)
-
-Manage installed CLI versions or bump your project's SemVer tag.
-
-```bash
-dex versions
-dex list
-dex use <version>
-dex prune
-dex tag <patch|minor|major>
-```
-
-### `dex pie generate`
-
-Generate a typed `@dex/pie` API client from a local or remote OpenAPI specification (`dex api` is an alias).
-
-```bash
-dex pie generate [spec-url-or-file] [options]
-```
-
-| Flag / Argument | Default | Description |
-|-----------------|---------|-------------|
-| `[spec-url-or-file]` | Config `apiSpec` | OpenAPI JSON or YAML file path or URL |
-| `--out <path>` | `core/api/generated.ts` | Destination TypeScript output file |
-| `--prefix <prefix>` | `/api` | Path prefix to strip from the generated route tree |
-| `--url <baseUrl>` | Config `apiUrl` | Default API base URL for client initialization |
-
-### `dex start`
+#### `dex start`
 
 Run the development server with file watchers, or pass `-p` to run the compiled production server.
 
@@ -159,15 +90,15 @@ dex start [options]
 | `-p` | `false` | Run the production server with `NODE_ENV=production` |
 | `--no-watch` | `false` | Disable file watchers in development mode |
 
-### `dex build`
+#### `dex build`
 
-Build production client bundles, CSS, pre-rendered HTML and PPR shells, and the compiled `build/server` binary.
+Build production client bundles, CSS, pre-rendered HTML and PPR shells, the generated `build/index.html` shell, and the compiled `build/server` binary.
 
 ```bash
 dex build
 ```
 
-### `dex deploy <target>`
+#### `dex deploy <target>`
 
 Deploy or prepare deployment artifacts for `vercel`, `netlify`, `cloudflare`, `railway`, `render`, or `docker`. For `vercel`, `dex deploy` builds the `.vercel/output` bundle and executes the Vercel CLI directly (unless `--dry-run` is set). For `netlify`, `cloudflare`, `railway`, `render`, and `docker`, it generates the required deployment configuration files and prints the provider deploy command (`--prod` passes production flags to `vercel` and switches the `netlify` command hint to production).
 
@@ -180,7 +111,70 @@ dex deploy <target> [options]
 | `--dry-run` | `false` | Prepare deployment artifacts without invoking the provider CLI |
 | `--prod` | `false` | Use production mode (passed to `vercel`, and switches the `netlify` command hint to production) |
 
-### `dex saviour`
+### Data and Codegen
+
+#### `dex db <subcommand>`
+
+Run Drizzle Kit database workflows directly through the Dex CLI. Any extra flags are forwarded to `drizzle-kit`.
+
+```bash
+dex db generate
+dex db migrate
+dex db push
+dex db studio
+```
+
+#### `dex pie generate`
+
+Generate a typed `@dex/pie` API client from a local or remote OpenAPI specification (`dex api` is an alias).
+
+```bash
+dex pie generate [spec-url-or-file] [options]
+```
+
+| Flag / Argument | Default | Description |
+|-----------------|---------|-------------|
+| `[spec-url-or-file]` | Config `apiSpec` | OpenAPI JSON or YAML file path or URL |
+| `--out <path>` | `.dex/generated/api.ts` | Destination TypeScript output file |
+| `--prefix <prefix>` | `/api` | Path prefix to strip from the generated route tree |
+| `--url <baseUrl>` | Config `apiUrl` | Default API base URL for client initialization |
+
+### Version Control
+
+#### `dex tag <patch|minor|major>`
+
+Bump your project's SemVer tag and push it to `origin` unless `--no-push` is passed.
+
+```bash
+dex tag <patch|minor|major> [options]
+```
+
+| Flag / Argument | Default | Description |
+|-----------------|---------|-------------|
+| `<patch\|minor\|major>` | Required | SemVer component to increment |
+| `--no-push` | `false` | Create the git tag locally without pushing to `origin` |
+
+### CLI and Docs
+
+#### `dex self <update|list|use|prune>`
+
+Manage installed `dex` CLI binaries under `~/.dex/versions/` (replaces top-level `update`, `list`/`versions`, `use`, and `prune`).
+
+```bash
+dex self update [version] [options]
+dex self list
+dex self use <version>
+dex self prune
+```
+
+| Flag / Argument | Default | Description |
+|-----------------|---------|-------------|
+| `[version]` | `latest` | Specific version tag to download and activate (`dex self update`) |
+| `--prerelease` | `false` | Update to the latest prerelease instead of a stable release |
+| `--force` | `false` | Force re-download even if already on this version |
+| `--repo <owner/repo>` | `patrickaigbogun/dex` | Repository containing release binaries |
+
+#### `dex saviour`
 
 Browse version-matched Dex documentation directly from your terminal.
 
@@ -196,7 +190,7 @@ dex saviour --update
 | `--helpme` | List all available documentation topics |
 | `--update` | Refresh cached documentation |
 
-### Version Flags
+#### Version Flags
 
 | Flag | Description |
 |------|-------------|
