@@ -149,15 +149,15 @@
 
 ---
 
-## v0.7: CLI Refinement, Official Registry, Ecosystem & Observability
+## v0.7: CLI Refinement, Official Registry, Observability & Ecosystem
 
-> **Goal:** Classify and streamline the CLI command surface, launch the official Dex package and template registry, deepen official framework integrations across open-source tools, and expand observability for serverless deployments.
+> **Goal:** Classify and streamline the CLI command surface, launch the official Dex package and template registry, expand observability for serverless deployments, and deepen official framework integrations across open-source tools.
 
 ### Upcoming Milestones
 - [ ] **CLI Command Classification:** Reorganize and group CLI commands cleanly by responsibility to remove overlapping setup and version-management commands before introducing new workflows.
 - [ ] **Official Dex Registry:** Fast edge-hosted registry delivering verified CLI binaries, core packages, adapters, and starter templates with structured error reporting and automated release publishing.
-- [ ] **Ecosystem Integrations:** First-class ecosystem integrations and official framework support across key open-source tools.
 - [ ] **Managed Serverless Observability:** Optional managed observability and external log ingestion for serverless deployments with ephemeral filesystems.
+- [ ] **Ecosystem Integrations:** First-class ecosystem integrations and official framework support across key open-source tools.
 
 ---
 
