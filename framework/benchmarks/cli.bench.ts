@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -98,7 +98,8 @@ export async function runCliBench(): Promise<CliBenchResult> {
 		const startupMedianMs = Number(times[Math.floor(times.length / 2)]!.toFixed(2))
 
 		// Measure `dex pie generate` on a 100-endpoint OpenAPI YAML spec
-		await writeFile(path.join(tmp, 'dex.config.json'), JSON.stringify({ mode: 'spa' }))
+		await mkdir(path.join(tmp, 'config', 'core'), { recursive: true })
+		await writeFile(path.join(tmp, 'config', 'core', 'index.json'), JSON.stringify({ build: { mode: 'spa' } }))
 		const specPath = path.join(tmp, 'openapi.yaml')
 		await writeFile(specPath, buildLargeOpenApiYaml(100))
 
