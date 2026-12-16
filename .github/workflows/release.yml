@@ -48,11 +48,17 @@ jobs:
 
       - name: Build dex binary
         shell: bash
+        env:
+          DEX_SITE_URL: ${{ vars.DEX_SITE_URL }}
         run: |
           set -euo pipefail
           mkdir -p ../dist
           TAG_VERSION="${GITHUB_REF#refs/tags/}"
-          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -ldflags="-s -w -X main.Version=${TAG_VERSION}" -o ../dist/dex-${{ matrix.target }}${{ matrix.ext }} ./cmd/dex
+          SITE_URL_FLAG=""
+          if [[ -n "${DEX_SITE_URL:-}" ]]; then
+            SITE_URL_FLAG=" -X github.com/patrickaigbogun/dex/cli/internal/core.SiteBaseURL=${DEX_SITE_URL}"
+          fi
+          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} go build -trimpath -ldflags="-s -w -X main.Version=${TAG_VERSION}${SITE_URL_FLAG}" -o ../dist/dex-${{ matrix.target }}${{ matrix.ext }} ./cmd/dex
         working-directory: cli
 
       - name: Upload binary artifact

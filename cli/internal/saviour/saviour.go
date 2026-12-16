@@ -19,17 +19,26 @@ import (
 )
 
 const (
-	// WebDocsBaseURL is the canonical online documentation URL.
-	WebDocsBaseURL = "https://framework.dexx.systems/docs"
-
 	maxManifestBytes    = 4 * 1024 * 1024
 	maxDocBytes         = 512 * 1024
 	maxTotalUpdateBytes = 8 * 1024 * 1024
 	maxUpdateTopics     = 64
 )
 
-// SaviourDocsBaseURL is the base URL used by `dex saviour --update` (overridable in tests).
-var SaviourDocsBaseURL = "https://framework.dexx.systems/docs/cli"
+// SaviourDocsBaseURL optionally overrides the base URL used by `dex saviour --update` (used in tests).
+// When empty, core.GetSaviourDocsBaseURL() is used.
+var SaviourDocsBaseURL = ""
+
+func webDocsBaseURL() string {
+	return core.GetDocsBaseURL()
+}
+
+func saviourDocsBaseURL() string {
+	if raw := strings.TrimSpace(SaviourDocsBaseURL); raw != "" {
+		return strings.TrimRight(raw, "/")
+	}
+	return core.GetSaviourDocsBaseURL()
+}
 
 //go:embed docs/*.md
 var embeddedDocs embed.FS
@@ -182,7 +191,7 @@ func RunSaviour(w io.Writer, args []string, cliVersion string) error {
 			}
 			if content != "" {
 				trimmed := strings.TrimRight(content, "\n")
-				_, err = fmt.Fprintf(w, "%s\n\n---\nWeb: %s/%s\nDocs version: v%s (cached)\n", trimmed, WebDocsBaseURL, candidate, ver)
+				_, err = fmt.Fprintf(w, "%s\n\n---\nWeb: %s/%s\nDocs version: v%s (cached)\n", trimmed, webDocsBaseURL(), candidate, ver)
 				return err
 			}
 		}
@@ -195,7 +204,7 @@ func RunSaviour(w io.Writer, args []string, cliVersion string) error {
 	}
 
 	trimmed := strings.TrimRight(content, "\n")
-	_, err = fmt.Fprintf(w, "%s\n\n---\nWeb: %s/%s\nDocs version: v%s (%s)\n", trimmed, WebDocsBaseURL, topic.WebPath, ver, source)
+	_, err = fmt.Fprintf(w, "%s\n\n---\nWeb: %s/%s\nDocs version: v%s (%s)\n", trimmed, webDocsBaseURL(), topic.WebPath, ver, source)
 	return err
 }
 
@@ -239,9 +248,9 @@ func renderIndex(w io.Writer, ver string) error {
 	b.WriteString("\nUsage:\n")
 	b.WriteString("  dex saviour routing       Show topic guide by name\n")
 	b.WriteString("  dex saviour --router      Show topic guide by flag or alias\n")
-	b.WriteString("  dex saviour --update      Refresh cached docs from " + SaviourDocsBaseURL + "\n")
+	b.WriteString("  dex saviour --update      Refresh cached docs from " + saviourDocsBaseURL() + "\n")
 	b.WriteString("  dex saviour --helpme      Show this documentation index\n")
-	fmt.Fprintf(&b, "\n---\nWeb: %s\nDocs version: v%s (embedded)\n", WebDocsBaseURL, ver)
+	fmt.Fprintf(&b, "\n---\nWeb: %s\nDocs version: v%s (embedded)\n", webDocsBaseURL(), ver)
 
 	_, err := io.WriteString(w, b.String())
 	return err
@@ -337,10 +346,10 @@ type docsManifest struct {
 }
 
 func updateDocs(w io.Writer, cliVersion string) error {
-	baseURL := strings.TrimRight(strings.TrimSpace(SaviourDocsBaseURL), "/")
+	baseURL := saviourDocsBaseURL()
 	parsedBase, err := url.Parse(baseURL)
 	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" {
-		return fmt.Errorf("invalid saviour docs base URL %q (browse online at %s)", SaviourDocsBaseURL, WebDocsBaseURL)
+		return fmt.Errorf("invalid saviour docs base URL %q (browse online at %s)", baseURL, webDocsBaseURL())
 	}
 
 	dexHome, cacheDir, err := cacheDirForVersion(cliVersion)
@@ -354,7 +363,7 @@ func updateDocs(w io.Writer, cliVersion string) error {
 	manifestURL := baseURL + "/manifest.json"
 	manifestBytes, statusCode, err := fetchBytes(manifestURL, maxManifestBytes)
 	if err != nil {
-		return fmt.Errorf("failed to update saviour docs from %s: %w (browse online at %s or use embedded offline docs)", manifestURL, err, WebDocsBaseURL)
+		return fmt.Errorf("failed to update saviour docs from %s: %w (browse online at %s or use embedded offline docs)", manifestURL, err, webDocsBaseURL())
 	}
 
 	var refreshed int
@@ -364,7 +373,7 @@ func updateDocs(w io.Writer, cliVersion string) error {
 	case http.StatusOK:
 		var manifest docsManifest
 		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-			return fmt.Errorf("invalid docs manifest from %s: %w (browse online at %s)", manifestURL, err, WebDocsBaseURL)
+			return fmt.Errorf("invalid docs manifest from %s: %w (browse online at %s)", manifestURL, err, webDocsBaseURL())
 		}
 
 		if len(manifest.Files) > 0 {
@@ -391,10 +400,10 @@ func updateDocs(w io.Writer, cliVersion string) error {
 		} else {
 			entries, err := parseManifestTopics(manifest.Topics)
 			if err != nil {
-				return fmt.Errorf("invalid docs manifest from %s: %w (browse online at %s)", manifestURL, err, WebDocsBaseURL)
+				return fmt.Errorf("invalid docs manifest from %s: %w (browse online at %s)", manifestURL, err, webDocsBaseURL())
 			}
 			if len(entries) == 0 {
-				return fmt.Errorf("docs manifest at %s contained no topics (browse online at %s)", manifestURL, WebDocsBaseURL)
+				return fmt.Errorf("docs manifest at %s contained no topics (browse online at %s)", manifestURL, webDocsBaseURL())
 			}
 			if len(entries) > maxUpdateTopics {
 				return fmt.Errorf("docs manifest exceeds maximum topic limit (%d)", maxUpdateTopics)
@@ -408,10 +417,10 @@ func updateDocs(w io.Writer, cliVersion string) error {
 				docURL := baseURL + "/" + url.PathEscape(fileName)
 				data, docStatus, err := fetchBytes(docURL, maxDocBytes)
 				if err != nil {
-					return fmt.Errorf("failed to fetch %s: %w (browse online at %s)", docURL, err, WebDocsBaseURL)
+					return fmt.Errorf("failed to fetch %s: %w (browse online at %s)", docURL, err, webDocsBaseURL())
 				}
 				if docStatus != http.StatusOK {
-					return fmt.Errorf("failed to fetch %s: HTTP %d (browse online at %s)", docURL, docStatus, WebDocsBaseURL)
+					return fmt.Errorf("failed to fetch %s: HTTP %d (browse online at %s)", docURL, docStatus, webDocsBaseURL())
 				}
 				totalBytes += int64(len(data))
 				if totalBytes > maxTotalUpdateBytes {
@@ -429,13 +438,13 @@ func updateDocs(w io.Writer, cliVersion string) error {
 			docURL := baseURL + "/" + t.Name + ".md"
 			data, docStatus, err := fetchBytes(docURL, maxDocBytes)
 			if err != nil {
-				return fmt.Errorf("failed to update saviour docs from %s: %w (browse online at %s or use embedded offline docs)", docURL, err, WebDocsBaseURL)
+				return fmt.Errorf("failed to update saviour docs from %s: %w (browse online at %s or use embedded offline docs)", docURL, err, webDocsBaseURL())
 			}
 			if docStatus == http.StatusNotFound {
 				continue
 			}
 			if docStatus != http.StatusOK {
-				return fmt.Errorf("failed to fetch %s: HTTP %d (browse online at %s)", docURL, docStatus, WebDocsBaseURL)
+				return fmt.Errorf("failed to fetch %s: HTTP %d (browse online at %s)", docURL, docStatus, webDocsBaseURL())
 			}
 			totalBytes += int64(len(data))
 			if totalBytes > maxTotalUpdateBytes {
@@ -447,14 +456,14 @@ func updateDocs(w io.Writer, cliVersion string) error {
 			refreshed++
 		}
 		if refreshed == 0 {
-			return fmt.Errorf("no remote docs available at %s (HTTP 404); browse online at %s or use embedded offline docs", baseURL, WebDocsBaseURL)
+			return fmt.Errorf("no remote docs available at %s (HTTP 404); browse online at %s or use embedded offline docs", baseURL, webDocsBaseURL())
 		}
 
 	default:
-		return fmt.Errorf("failed to update saviour docs from %s: HTTP %d (browse online at %s or use embedded offline docs)", manifestURL, statusCode, WebDocsBaseURL)
+		return fmt.Errorf("failed to update saviour docs from %s: HTTP %d (browse online at %s or use embedded offline docs)", manifestURL, statusCode, webDocsBaseURL())
 	}
 
-	_, err = fmt.Fprintf(w, "Refreshed %d docs topic(s) for v%s into %s\nWeb: %s\n", refreshed, cliVersion, cacheDir, WebDocsBaseURL)
+	_, err = fmt.Fprintf(w, "Refreshed %d docs topic(s) for v%s into %s\nWeb: %s\n", refreshed, cliVersion, cacheDir, webDocsBaseURL())
 	return err
 }
 

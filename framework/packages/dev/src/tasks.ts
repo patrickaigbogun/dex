@@ -19,7 +19,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import React from 'react'
 import { prerender } from 'react-dom/static'
-import { generateIndexHtml, injectDevReloadScript, type GenerateIndexHtmlOptions } from '@dex/shared'
+import { dexDocsUrl, generateIndexHtml, injectDevReloadScript, type GenerateIndexHtmlOptions } from '@dex/shared'
 import {
 	escapeJsonForScript,
 	getPublicEnvDefines,
@@ -1559,7 +1559,7 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 		throw new Error(
 			`Prerender error: unknown renderStrategy='${String(appDefaultRaw)}'; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'.\n` +
 				`Fix: Set renderStrategy in your Dex config to one of the supported strategies.\n` +
-				`Docs: https://framework.dexx.systems/docs/rendering`
+				`Docs: ${dexDocsUrl('/rendering')}`
 		)
 	}
 	const appDefault = appDefaultRaw as RenderStrategy
@@ -1575,7 +1575,7 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 		throw new Error(
 			`Prerender error: missing build HTML shell at ${indexHtmlPath}.\n` +
 				`Fix: Run dexPrepareBuild before prerendering.\n` +
-				`Docs: https://framework.dexx.systems/docs/building`
+				`Docs: ${dexDocsUrl('/building')}`
 		)
 	}
 	const indexHtml = await readFile(indexHtmlPath, 'utf8')
@@ -1585,7 +1585,7 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 		throw new Error(
 			`Prerender error: missing generated routes at ${routesPath}.\n` +
 				`Fix: Run route generation before prerendering.\n` +
-				`Docs: https://framework.dexx.systems/docs/routing`
+				`Docs: ${dexDocsUrl('/routing')}`
 		)
 	}
 	const routesMod: any = await import(pathToFileURL(routesPath).href + `?t=${Date.now()}`)
@@ -1610,7 +1610,7 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 			throw new Error(
 				`Prerender error: failed to import global layout at ${glPath}: ${cause}\n` +
 					`Fix: Check ${globalLayoutRel} for syntax or import errors.\n` +
-					`Docs: https://framework.dexx.systems/docs/routing`,
+					`Docs: ${dexDocsUrl('/routing')}`,
 				{ cause: err }
 			)
 		}
@@ -1644,7 +1644,7 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 				throw new Error(
 					`Prerender error: failed to import page for route '${routePath}' (${r?.file ?? 'unknown'}): ${cause}\n` +
 						`Fix: Check the page module for syntax, missing dependencies, or top-level runtime errors.\n` +
-						`Docs: https://framework.dexx.systems/docs/rendering`,
+						`Docs: ${dexDocsUrl('/rendering')}`,
 					{ cause: err }
 				)
 			}
@@ -1659,7 +1659,7 @@ export async function dexPrerender({ rootDir, pprAbortDelayMs }: DexPrerenderOpt
 			throw new Error(
 				`Prerender error: route '${routePath}' specifies unknown renderStrategy='${String(strategy)}'; expected one of 'spa', 'ssg', 'ssr', 'isr', 'ppr'.\n` +
 					`Fix: Update metadata.renderStrategy in ${r?.file ?? routePath} to a supported strategy.\n` +
-					`Docs: https://framework.dexx.systems/docs/rendering`
+					`Docs: ${dexDocsUrl('/rendering')}`
 			)
 		}
 

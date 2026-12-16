@@ -20,6 +20,8 @@ if [[ "${DEX_VERSION}" == *".."* ]]; then
 fi
 DEX_HOME="${DEX_HOME:-${HOME}/.dex}"
 DEX_BIN_DIR="${DEX_INSTALL_DIR:-${DEX_HOME}/bin}"
+DEX_SITE_URL="${DEX_SITE_URL:-https://framework.dexx.systems}"
+DEX_SITE_URL="${DEX_SITE_URL%/}"
 
 _DEX_CLEANUP_PATHS=()
 _dex_cleanup() {
@@ -271,7 +273,7 @@ check_and_manage_bun() {
       echo "Install Bun globally:" >&2
       echo "  DO_NOT_TRACK=1 curl -fsSL https://bun.sh/install | bash" >&2
       echo "Or re-run this installer with DEX_INSTALL_BUN=isolated or DEX_INSTALL_BUN=global:" >&2
-      echo "  DEX_INSTALL_BUN=isolated curl -fsSL https://framework.dexx.systems/install.sh | bash" >&2
+      echo "  DEX_INSTALL_BUN=isolated curl -fsSL ${DEX_SITE_URL}/install.sh | bash" >&2
     fi
     return
   fi

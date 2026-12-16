@@ -114,7 +114,7 @@ Self options:
 Saviour options:
   [topic] | --<topic>           Show embedded/cached documentation for a topic or alias
   --helpme                      List all available documentation topics
-  --update                      Refresh cached docs from https://framework.dexx.systems/docs/cli
+  --update                      Refresh cached docs from ` + core.GetSaviourDocsBaseURL() + `
 
 Version:
   -v, --version                 Show CLI version

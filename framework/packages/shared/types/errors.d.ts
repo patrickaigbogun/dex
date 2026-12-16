@@ -1,4 +1,8 @@
-export declare const DEX_DOCS_BASE_URL = "https://framework.dexx.systems/docs";
+export declare const DEFAULT_DEX_SITE_URL = "https://framework.dexx.systems";
+export declare function getDexSiteUrl(): string;
+export declare function getDexDocsBaseUrl(): string;
+export declare function dexDocsUrl(subpath?: string): string;
+export declare const DEX_DOCS_BASE_URL: string;
 export interface DexErrorOptions {
     message: string;
     fix?: string;

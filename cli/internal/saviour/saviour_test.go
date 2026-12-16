@@ -243,8 +243,8 @@ func TestRunSaviour_UpdateRejectsPathTraversalAndSymlinks(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error on 503 response")
 		}
-		if !strings.Contains(err.Error(), WebDocsBaseURL) {
-			t.Errorf("expected actionable error with %s, got: %v", WebDocsBaseURL, err)
+		if !strings.Contains(err.Error(), webDocsBaseURL()) {
+			t.Errorf("expected actionable error with %s, got: %v", webDocsBaseURL(), err)
 		}
 	})
 

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
-import { generateIndexHtml, injectDevReloadScript } from '@dex/shared'
+import { dexDocsUrl, generateIndexHtml, injectDevReloadScript } from '@dex/shared'
 import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
@@ -63,7 +63,7 @@ function formatDevError(err: unknown): {
 	const docsLine = lines.find((l) => l.startsWith('Docs:'))
 
 	const docsMatch = rawMessage.match(/https:\/\/framework\.dexx\.systems\/[^\s)]+/)
-	const docsUrl = docsLine ? docsLine.replace(/^Docs:\s*/, '').trim() : (docsMatch?.[0] ?? 'https://framework.dexx.systems/docs/configuration')
+	const docsUrl = docsLine ? docsLine.replace(/^Docs:\s*/, '').trim() : (docsMatch?.[0] ?? dexDocsUrl('/configuration'))
 	const fix = fixLine
 		? fixLine.replace(/^Fix:\s*/, '').trim()
 		: 'Check the file shown in the error details below, fix the syntax or export issue, and save to reload.'

@@ -103,8 +103,11 @@ export async function loadDexConfig(
 					const suggestedFix = isJson
 						? 'Verify the JSON syntax in this configuration file.'
 						: 'Verify the file has valid syntax, all imports resolve, and it exports a valid config object.'
+					const docsBase =
+						process.env.DEX_DOCS_URL?.trim().replace(/\/+$/, '') ||
+						`${(process.env.DEX_SITE_URL?.trim() || 'https://framework.dexx.systems').replace(/\/+$/, '')}/docs`
 					throw new Error(
-						`[dex-router] Failed to load config at "${candidate}": ${causeMessage}. ${suggestedFix} Docs: https://framework.dexx.systems/docs/configuration`,
+						`[dex-router] Failed to load config at "${candidate}": ${causeMessage}. ${suggestedFix} Docs: ${docsBase}/configuration`,
 						{ cause: err }
 					)
 				}

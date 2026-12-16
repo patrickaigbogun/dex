@@ -17,6 +17,7 @@ if ($DEX_VERSION -like '*..*') {
 }
 $DEX_HOME = if ($env:DEX_HOME) { $env:DEX_HOME } else { Join-Path $HOME ".dex" }
 $DEX_BIN_DIR = Join-Path $DEX_HOME "bin"
+$DEX_SITE_URL = if ($env:DEX_SITE_URL) { $env:DEX_SITE_URL.TrimEnd('/') } else { "https://framework.dexx.systems" }
 
 $DEX_MIN_BUN_VERSION = "1.2.0"
 $DEX_RECOMMENDED_BUN_VERSION = "1.4.4"
@@ -208,7 +209,7 @@ function Manage-BunRuntime {
       Write-Host "Install Bun globally:"
       Write-Host '  $env:DO_NOT_TRACK="1"; irm https://bun.sh/install.ps1 | iex'
       Write-Host "Or re-run this installer with DEX_INSTALL_BUN=isolated or DEX_INSTALL_BUN=global:"
-      Write-Host '  $env:DEX_INSTALL_BUN="isolated"; irm https://framework.dexx.systems/install.ps1 | iex'
+      Write-Host "  `$env:DEX_INSTALL_BUN=`"isolated`"; irm $DEX_SITE_URL/install.ps1 | iex"
     }
     return
   }

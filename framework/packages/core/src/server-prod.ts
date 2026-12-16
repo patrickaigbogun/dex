@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Elysia } from 'elysia'
+import { dexDocsUrl } from '@dex/shared'
 import * as dexServer from '@dex/server'
 import {
 	createDexRenderer,
@@ -199,7 +200,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 						throw new Error(
 							`Failed to import production routes at ${routesPath}: ${cause}\n` +
 								`Fix: Re-run 'dex build' or check the generated routes file.\n` +
-								`Docs: https://framework.dexx.systems/docs/configuration`,
+								`Docs: ${dexDocsUrl('/configuration')}`,
 							{ cause: err }
 						)
 					}
@@ -216,7 +217,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 						throw new Error(
 							`Failed to import production layouts at ${layoutsPath}: ${cause}\n` +
 								`Fix: Re-run 'dex build' or check your web/layouts/ files.\n` +
-								`Docs: https://framework.dexx.systems/docs/configuration`,
+								`Docs: ${dexDocsUrl('/configuration')}`,
 							{ cause: err }
 						)
 					}
@@ -234,7 +235,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 							throw new Error(
 								`Failed to import global layout at ${glPath}: ${cause}\n` +
 									`Fix: Check ${rel} for syntax or import errors.\n` +
-									`Docs: https://framework.dexx.systems/docs/configuration`,
+									`Docs: ${dexDocsUrl('/configuration')}`,
 								{ cause: err }
 							)
 						}
@@ -263,7 +264,7 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 					`Production server configured with renderStrategy='${effectiveRenderStrategy}', but no routes were found or loaded. ` +
 						`Refusing to fall back to SPA.\n` +
 						`Fix: Run 'dex build' to generate routes, or pass { routes } to createProdServer/startProdServer.\n` +
-						`Docs: https://framework.dexx.systems/docs/configuration`
+						`Docs: ${dexDocsUrl('/configuration')}`
 				)
 			}
 
@@ -301,13 +302,13 @@ export async function createProdServer(rootDirOrOpts?: string | ProdServerOption
 					`Production server configured with renderStrategy='${effectiveRenderStrategy}', but no routes or build HTML shell (${indexHtmlPath}) were found. ` +
 						`Refusing to fall back to SPA.\n` +
 						`Fix: Run 'dex build' before starting the production server, or pass { routes } to createProdServer/startProdServer.\n` +
-						`Docs: https://framework.dexx.systems/docs/configuration`
+						`Docs: ${dexDocsUrl('/configuration')}`
 				)
 			}
 			throw new Error(
 				`Production server configured with renderStrategy='${effectiveRenderStrategy ?? 'per-route'}', but build HTML shell is missing at ${indexHtmlPath}.\n` +
 					`Fix: Run 'dex build' before starting the production server.\n` +
-					`Docs: https://framework.dexx.systems/docs/configuration`
+					`Docs: ${dexDocsUrl('/configuration')}`
 			)
 		}
 
