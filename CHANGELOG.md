@@ -2,6 +2,23 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.7.0] - 2026-12-16
+
+### Changed
+- Reorganized the CLI into clear command groups covering project setup, development and shipping, data and codegen, version control, and CLI self-management.
+- Merged core package reconciliation into `dex construct` so a single command reconciles core packages, adapters, deployment stubs, and dependencies from project configuration.
+- Grouped CLI self-management commands under `dex self` with SemVer-sorted version listings, safe empty pruning, and isolated CLI release lookup.
+- Simplified `dex sync` to strictly upgrade framework packages and added SHA-256 fingerprinting to skip locally customized packages unless forced.
+- Removed undocumented duplicate command and flag aliases so every command and flag has one canonical name.
+
+### Added
+- Automatic HTML shell generation with development live-reload injection strictly in development mode, removing boilerplate HTML from starter templates.
+
+### Fixed
+- Copied and served static files from the public directory at root URLs across both development and production builds with canonical symlink containment and safe internal file blocking.
+- Preserved clean HTML shells for server-rendered and single-page routes when the home page is statically prerendered, and applied asset cache-busting to partial prerender preludes.
+- Scoped top-level version flags so subcommands can handle their own flags without interception, and normalized relative paths consistently across CLI commands.
+
 ## [v0.6.14] - 2026-12-13
 
 ### Added
