@@ -86,3 +86,65 @@ jobs:
             echo "Total statement coverage: **${TOTAL_COV}**"
           } >> "$GITHUB_STEP_SUMMARY"
         working-directory: cli
+
+  e2e-scaffold:
+    name: E2E Scaffold & Construct (No Mocks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache: false
+
+      - name: Build real dex binary and verify CLI invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dex-bin"
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=v0.7.1-ci" -o "$RUNNER_TEMP/dex-bin/dex" ./cmd/dex
+          echo "$RUNNER_TEMP/dex-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/dex-bin/dex" -v | grep -q "0.7.1-ci"
+          "$RUNNER_TEMP/dex-bin/dex" --help | grep -q "dex self"
+          "$RUNNER_TEMP/dex-bin/dex" --help | grep -q "dex construct"
+        working-directory: cli
+
+      - name: Verify real scaffolded project (packages/index.ts + construct + tsc + build + public assets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/e2e-app"
+          rm -rf "$APP"
+          cp -r templates/starter "$APP"
+          rm -rf "$APP/packages"
+          mkdir -p "$APP/packages/adapters"
+          for pkg in shared core router server dev pie validation; do
+            cp -r "framework/packages/$pkg" "$APP/packages/$pkg"
+            rm -rf "$APP/packages/$pkg/node_modules" "$APP/packages/$pkg/tests"
+          done
+          cp -r "framework/packages/adapters/db" "$APP/packages/adapters/db"
+          rm -rf "$APP/packages/adapters/db/node_modules" "$APP/packages/adapters/db/tests"
+          mkdir -p "$APP/config/adapters" "$APP/web/public"
+          printf 'export default { db: true }\n' > "$APP/config/adapters/index.ts"
+          printf 'User-agent: *\nAllow: /\n' > "$APP/web/public/robots.txt"
+          cd "$APP"
+          dex construct --no-install
+          test -f drizzle.config.ts
+          test -f db/schema.ts
+          test -f packages/index.ts
+          grep -q "export \* as core" packages/index.ts
+          grep -q "export \* as server" packages/index.ts
+          bun install --no-progress
+          bunx tsc --noEmit
+          dex build
+          test -f build/index.html
+          test -f build/robots.txt
+          test -f build/server
+
