@@ -24,6 +24,7 @@ var (
 	getLatestReleaseTag    = core.GetLatestReleaseTag
 	resolveReleaseTag      = core.ResolveReleaseTag
 	osRename               = os.Rename
+	runBunInstallFunc      = runBunInstall
 	validPkgNameRe         = regexp.MustCompile("^[a-z0-9][a-z0-9-]*$")
 )
 
@@ -107,7 +108,46 @@ func setPackageName(destDir string) error {
 	return nil
 }
 
+func ensureWorkspacePattern(pkg map[string]any, pattern string) {
+	ws, exists := pkg["workspaces"]
+	if !exists || ws == nil {
+		pkg["workspaces"] = []string{"packages/*", pattern}
+		if pattern == "packages/*" {
+			pkg["workspaces"] = []string{"packages/*"}
+		}
+		return
+	}
+
+	switch v := ws.(type) {
+	case []string:
+		if !slices.Contains(v, pattern) {
+			pkg["workspaces"] = append(v, pattern)
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok && s == pattern {
+				return
+			}
+		}
+		pkg["workspaces"] = append(v, pattern)
+	case map[string]any:
+		if pkgs, ok := v["packages"].([]any); ok {
+			for _, item := range pkgs {
+				if s, ok := item.(string); ok && s == pattern {
+					return
+				}
+			}
+			v["packages"] = append(pkgs, pattern)
+			pkg["workspaces"] = v
+		}
+	}
+}
+
 func updateProjectPackageJSON(destDir string, packageDirs []string, versions map[string]string, addWorkspaceDeps bool) error {
+	return updateProjectPackageJSONWithAdapters(destDir, packageDirs, nil, versions, addWorkspaceDeps, false)
+}
+
+func updateProjectPackageJSONWithAdapters(destDir string, packageDirs []string, adapterPkgNames []string, versions map[string]string, addWorkspaceDeps bool, ensureAdaptersWorkspace bool) error {
 	pkgPath := filepath.Join(destDir, "package.json")
 	var pkg map[string]any
 	data, err := os.ReadFile(pkgPath)
@@ -130,13 +170,25 @@ func updateProjectPackageJSON(destDir string, packageDirs []string, versions map
 		}
 	}
 
-	if addWorkspaceDeps && len(packageDirs) > 0 {
+	if ensureAdaptersWorkspace || len(adapterPkgNames) > 0 {
+		ensureWorkspacePattern(pkg, "packages/adapters/*")
+	}
+
+	if addWorkspaceDeps && (len(packageDirs) > 0 || len(adapterPkgNames) > 0) {
 		deps, ok := pkg["dependencies"].(map[string]any)
 		if !ok || deps == nil {
 			deps = make(map[string]any)
 		}
 		for _, p := range packageDirs {
 			depName := "@dex/" + p
+			if _, exists := deps[depName]; !exists {
+				deps[depName] = "workspace:*"
+			}
+		}
+		for _, depName := range adapterPkgNames {
+			if depName == "" {
+				continue
+			}
 			if _, exists := deps[depName]; !exists {
 				deps[depName] = "workspace:*"
 			}
@@ -176,6 +228,32 @@ func updateDexPackageVersions(destDir string, versions map[string]string) error 
 	return updateProjectPackageJSON(destDir, nil, versions, false)
 }
 
+func packageExportIdent(pkg string) string {
+	parts := strings.Split(pkg, "-")
+	var b strings.Builder
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if i == 0 || b.Len() == 0 {
+			b.WriteString(part)
+			continue
+		}
+		first := part[0]
+		if first >= 'a' && first <= 'z' {
+			b.WriteByte(first - ('a' - 'A'))
+			b.WriteString(part[1:])
+		} else {
+			b.WriteString(part)
+		}
+	}
+	ident := b.String()
+	if ident != "" && ident[0] >= '0' && ident[0] <= '9' {
+		return "_" + ident
+	}
+	return ident
+}
+
 func writePackagesIndex(destDir string, packageDirs []string) error {
 	packagesDir := filepath.Join(destDir, "packages")
 	if err := os.MkdirAll(packagesDir, 0o755); err != nil {
@@ -186,7 +264,7 @@ func writePackagesIndex(destDir string, packageDirs []string) error {
 		if err := validatePackageName(p); err != nil {
 			return err
 		}
-		lines = append(lines, fmt.Sprintf("export * from './%s/src/index'", p))
+		lines = append(lines, fmt.Sprintf("export * as %s from './%s/src/index'", packageExportIdent(p), p))
 	}
 	content := strings.Join(lines, "\n") + "\n"
 	return os.WriteFile(filepath.Join(packagesDir, "index.ts"), []byte(content), 0o644)
@@ -549,7 +627,7 @@ Options:
 	}
 
 	if !args.HasFlag("no-install") {
-		if err := runBunInstall(destDir); err != nil {
+		if err := runBunInstallFunc(destDir); err != nil {
 			return err
 		}
 	} else {
@@ -635,7 +713,7 @@ func detectInstalledPackages(root string) []string {
 				continue
 			}
 			name := entry.Name()
-			if name == "node_modules" || strings.HasPrefix(name, ".") {
+			if name == "node_modules" || name == "adapters" || strings.HasPrefix(name, ".") {
 				continue
 			}
 			if fileExists(filepath.Join(packagesDir, name, "package.json")) {
@@ -656,29 +734,126 @@ func detectInstalledPackages(root string) []string {
 	return result
 }
 
-func downloadAndExtractPackages(root, repo, tag string, packages []string, noCache bool) (map[string]string, map[string]string, error) {
+func detectInstalledAdapters(root string) []string {
+	adaptersDir := filepath.Join(root, "packages", "adapters")
+	entries, err := os.ReadDir(adaptersDir)
+	if err != nil {
+		return nil
+	}
+	var result []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == "node_modules" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if validatePackageName(name) != nil {
+			continue
+		}
+		if fileExists(filepath.Join(adaptersDir, name, "package.json")) {
+			result = append(result, name)
+		}
+	}
+	return result
+}
+
+type assetRequest struct {
+	name          string
+	label         string
+	asset         string
+	targetBaseDir string
+	hashKey       string
+}
+
+func buildAssetRequests(root string, packages, adapters []string) []assetRequest {
+	requests := make([]assetRequest, 0, len(packages)+len(adapters))
 	packagesDir := filepath.Join(root, "packages")
-	if err := os.MkdirAll(packagesDir, 0o755); err != nil {
-		return nil, nil, err
+	for _, pkg := range packages {
+		requests = append(requests, assetRequest{
+			name:          pkg,
+			label:         "package",
+			asset:         fmt.Sprintf("dex-package-%s.tgz", pkg),
+			targetBaseDir: packagesDir,
+			hashKey:       pkg,
+		})
+	}
+	adaptersDir := filepath.Join(root, "packages", "adapters")
+	for _, adapter := range adapters {
+		requests = append(requests, assetRequest{
+			name:          adapter,
+			label:         "adapter",
+			asset:         fmt.Sprintf("dex-adapter-%s.tgz", adapter),
+			targetBaseDir: adaptersDir,
+			hashKey:       "adapters/" + adapter,
+		})
+	}
+	return requests
+}
+
+func readPackageJSONMeta(pkgDir string) (name, version string) {
+	data, err := os.ReadFile(filepath.Join(pkgDir, "package.json"))
+	if err != nil {
+		return "", ""
+	}
+	var parsed struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(data, &parsed) != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(parsed.Name), strings.TrimSpace(parsed.Version)
+}
+
+func collectAdapterPackageNames(root string, adapters []string, extractedNames map[string]string) []string {
+	var names []string
+	seen := make(map[string]bool)
+	for _, adapter := range adapters {
+		name := extractedNames["adapters/"+adapter]
+		if name == "" {
+			name, _ = readPackageJSONMeta(filepath.Join(root, "packages", "adapters", adapter))
+		}
+		if name != "" && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func downloadAndExtractPackages(root, repo, tag string, packages []string, noCache bool) (map[string]string, map[string]string, error) {
+	requests := buildAssetRequests(root, packages, nil)
+	_, versions, hashes, err := downloadAndExtractAssets(root, repo, tag, requests, noCache)
+	return versions, hashes, err
+}
+
+func downloadAndExtractAdapters(root, repo, tag string, adapters []string, noCache bool) (map[string]string, map[string]string, map[string]string, error) {
+	requests := buildAssetRequests(root, nil, adapters)
+	return downloadAndExtractAssets(root, repo, tag, requests, noCache)
+}
+
+func downloadAndExtractAssets(root, repo, tag string, requests []assetRequest, noCache bool) (map[string]string, map[string]string, map[string]string, error) {
+	if len(requests) == 0 {
+		return map[string]string{}, map[string]string{}, map[string]string{}, nil
 	}
 
-	type pkgEntry struct {
-		name      string
-		asset     string
+	type assetEntry struct {
+		req       assetRequest
 		cachePath string
 		cache     string
 	}
 
-	entries := make([]pkgEntry, len(packages))
+	entries := make([]assetEntry, len(requests))
 	var missIndices []int
-	for i, pkg := range packages {
-		if err := validatePackageName(pkg); err != nil {
-			return nil, nil, err
+	for i, req := range requests {
+		if err := validatePackageName(req.name); err != nil {
+			return nil, nil, nil, err
 		}
-		asset := fmt.Sprintf("dex-package-%s.tgz", pkg)
-		cachePath, hit, err := core.CheckTemplateCache(repo, tag, asset, noCache)
+		cachePath, hit, err := core.CheckTemplateCache(repo, tag, req.asset, noCache)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		cacheState := "miss"
 		if hit {
@@ -686,9 +861,8 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 		} else {
 			missIndices = append(missIndices, i)
 		}
-		entries[i] = pkgEntry{
-			name:      pkg,
-			asset:     asset,
+		entries[i] = assetEntry{
+			req:       req,
 			cachePath: cachePath,
 			cache:     cacheState,
 		}
@@ -696,13 +870,13 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 
 	sums, sumsErr := fetchReleaseSHA256Sums(repo, tag)
 	if len(missIndices) > 0 && sumsErr != nil {
-		return nil, nil, fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
+		return nil, nil, nil, fmt.Errorf("failed to fetch SHA256SUMS for %s@%s: %w", repo, tag, sumsErr)
 	}
 
 	if len(missIndices) > 0 {
 		rel, err := core.GitHubRelease(repo, tag)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		const maxWorkers = 4
@@ -729,7 +903,7 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 					if failed {
 						return
 					}
-					p, dlErr := core.DownloadReleaseAsset(rel, repo, tag, entries[idx].asset, false)
+					p, dlErr := core.DownloadReleaseAsset(rel, repo, tag, entries[idx].req.asset, false)
 					if dlErr != nil {
 						mu.Lock()
 						if firstErr == nil {
@@ -744,56 +918,65 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 		}
 		wg.Wait()
 		if firstErr != nil {
-			return nil, nil, firstErr
+			return nil, nil, nil, firstErr
 		}
 	}
 
+	extractedNames := make(map[string]string)
 	versions := make(map[string]string)
 	hashes := make(map[string]string)
 	for _, ent := range entries {
-		if err := verifyAssetSHA256(repo, tag, ent.asset, ent.cachePath, ent.cache, sums, sumsErr); err != nil {
+		req := ent.req
+		if err := verifyAssetSHA256(repo, tag, req.asset, ent.cachePath, ent.cache, sums, sumsErr); err != nil {
 			if ent.cache == "miss" {
 				core.RemoveCachedAsset(ent.cachePath)
 			}
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		fmt.Printf("   package %s: %s (%s)\n", ent.name, ent.cache, ent.asset)
+		fmt.Printf("   %s %s: %s (%s)\n", req.label, req.name, ent.cache, req.asset)
 
-		outDir, err := core.SafeJoin(packagesDir, ent.name)
-		if err != nil {
-			return nil, nil, err
+		if err := core.AssertNoSymlinkPath(root, req.targetBaseDir); err != nil {
+			return nil, nil, nil, err
 		}
-		if err := core.AssertNoSymlinkPath(packagesDir, outDir); err != nil {
-			return nil, nil, err
+		if err := os.MkdirAll(req.targetBaseDir, 0o755); err != nil {
+			return nil, nil, nil, err
 		}
-		tmpExtract, err := os.MkdirTemp(packagesDir, fmt.Sprintf(".tmp-%s-*", ent.name))
+
+		outDir, err := core.SafeJoin(req.targetBaseDir, req.name)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+		if err := core.AssertNoSymlinkPath(root, outDir); err != nil {
+			return nil, nil, nil, err
+		}
+		tmpExtract, err := os.MkdirTemp(req.targetBaseDir, fmt.Sprintf(".tmp-%s-*", req.name))
+		if err != nil {
+			return nil, nil, nil, err
 		}
 		if err := core.ExtractTemplate(ent.cachePath, tmpExtract); err != nil {
 			_ = os.RemoveAll(tmpExtract)
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		var backupParent string
 		var backupDir string
 		hasBackup := false
 		if _, statErr := os.Lstat(outDir); statErr == nil {
-			backupParent, err = os.MkdirTemp(packagesDir, fmt.Sprintf(".bak-%s-*", ent.name))
+			backupParent, err = os.MkdirTemp(req.targetBaseDir, fmt.Sprintf(".bak-%s-*", req.name))
 			if err != nil {
 				_ = os.RemoveAll(tmpExtract)
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
-			backupDir = filepath.Join(backupParent, ent.name)
+			backupDir = filepath.Join(backupParent, req.name)
 			if err := osRename(outDir, backupDir); err != nil {
 				_ = os.RemoveAll(backupParent)
 				_ = os.RemoveAll(tmpExtract)
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			hasBackup = true
 		} else if !os.IsNotExist(statErr) {
 			_ = os.RemoveAll(tmpExtract)
-			return nil, nil, statErr
+			return nil, nil, nil, statErr
 		}
 		if err := osRename(tmpExtract, outDir); err != nil {
 			_ = os.RemoveAll(tmpExtract)
@@ -801,7 +984,7 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 				_ = osRename(backupDir, outDir)
 				_ = os.RemoveAll(backupParent)
 			}
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if hasBackup {
 			_ = os.RemoveAll(backupParent)
@@ -809,23 +992,20 @@ func downloadAndExtractPackages(root, repo, tag string, packages []string, noCac
 
 		dirHash, hashErr := core.ComputeDirSHA256(outDir)
 		if hashErr != nil {
-			return nil, nil, fmt.Errorf("failed to compute SHA-256 for packages/%s: %w", ent.name, hashErr)
+			return nil, nil, nil, fmt.Errorf("failed to compute SHA-256 for %s: %w", req.hashKey, hashErr)
 		}
-		hashes[ent.name] = dirHash
+		hashes[req.hashKey] = dirHash
 
-		pkgJSONPath := filepath.Join(outDir, "package.json")
-		if data, err := os.ReadFile(pkgJSONPath); err == nil {
-			var parsed struct {
-				Name    string `json:"name"`
-				Version string `json:"version"`
-			}
-			if json.Unmarshal(data, &parsed) == nil && parsed.Name != "" && parsed.Version != "" {
-				versions[parsed.Name] = parsed.Version
+		pkgName, pkgVersion := readPackageJSONMeta(outDir)
+		if pkgName != "" {
+			extractedNames[req.hashKey] = pkgName
+			if pkgVersion != "" {
+				versions[pkgName] = pkgVersion
 			}
 		}
 	}
 
-	return versions, hashes, nil
+	return extractedNames, versions, hashes, nil
 }
 
 func runBunInstall(root string) error {
@@ -965,25 +1145,34 @@ func mergePackageHashes(existing, updated map[string]string) map[string]string {
 	return merged
 }
 
-func filterModifiedPackages(root string, packages []string, meta *core.DexMetadata, force bool) (toUpdate []string, skipped map[string]bool, missing []string) {
+func filterModifiedAssets(baseDir string, names []string, hashKeyPrefix string, meta *core.DexMetadata, force bool) (toUpdate []string, skipped map[string]bool, missing []string) {
 	skipped = make(map[string]bool)
-	for _, pkg := range packages {
-		pkgDir := filepath.Join(root, "packages", pkg)
-		if !force && meta != nil && meta.PackageHashes[pkg] != "" {
-			if info, statErr := os.Lstat(pkgDir); statErr == nil && info.IsDir() {
-				curHash, hashErr := core.ComputeDirSHA256(pkgDir)
-				if hashErr != nil || curHash != meta.PackageHashes[pkg] {
-					skipped[pkg] = true
+	for _, name := range names {
+		assetDir := filepath.Join(baseDir, name)
+		hashKey := hashKeyPrefix + name
+		if !force && meta != nil && meta.PackageHashes[hashKey] != "" {
+			if info, statErr := os.Lstat(assetDir); statErr == nil && info.IsDir() {
+				curHash, hashErr := core.ComputeDirSHA256(assetDir)
+				if hashErr != nil || curHash != meta.PackageHashes[hashKey] {
+					skipped[name] = true
 					continue
 				}
 			}
 		}
-		if !fileExists(filepath.Join(pkgDir, "package.json")) {
-			missing = append(missing, pkg)
+		if !fileExists(filepath.Join(assetDir, "package.json")) {
+			missing = append(missing, name)
 		}
-		toUpdate = append(toUpdate, pkg)
+		toUpdate = append(toUpdate, name)
 	}
 	return toUpdate, skipped, missing
+}
+
+func filterModifiedPackages(root string, packages []string, meta *core.DexMetadata, force bool) (toUpdate []string, skipped map[string]bool, missing []string) {
+	return filterModifiedAssets(filepath.Join(root, "packages"), packages, "", meta, force)
+}
+
+func filterModifiedAdapters(root string, adapters []string, meta *core.DexMetadata, force bool) (toUpdate []string, skipped map[string]bool, missing []string) {
+	return filterModifiedAssets(filepath.Join(root, "packages", "adapters"), adapters, "adapters/", meta, force)
 }
 
 // CmdSync upgrades framework packages under packages/ with SHA-256 customization protection.
@@ -1098,10 +1287,12 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 	}
 
 	packages := detectInstalledPackages(found.Root)
+	adapters := detectInstalledAdapters(found.Root)
 	dryRun := args.HasFlag("dry-run")
 	force := args.HasFlag("force")
 
 	packagesToSync, skippedSet, missingPackages := filterModifiedPackages(found.Root, packages, meta, force)
+	adaptersToSync, skippedAdapters, _ := filterModifiedAdapters(found.Root, adapters, meta, force)
 	missingAny := len(missingPackages) > 0
 
 	if dryRun {
@@ -1120,6 +1311,13 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 				fmt.Printf("  - %s: (not installed) -> %s (add)\n", pkg, targetTag)
 			}
 		}
+		for _, adapter := range adapters {
+			if skippedAdapters[adapter] {
+				fmt.Printf("  - adapters/%s: %s -> %s (skip: local modifications; pass --force to overwrite)\n", adapter, fromLabel, targetTag)
+			} else {
+				fmt.Printf("  - adapters/%s: %s -> %s (upgrade)\n", adapter, fromLabel, targetTag)
+			}
+		}
 		return nil
 	}
 
@@ -1130,6 +1328,7 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 			return nil
 		}
 		packagesToSync = missingPackages
+		adaptersToSync = nil
 	}
 
 	for _, pkg := range packages {
@@ -1137,8 +1336,13 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 			fmt.Fprintf(os.Stderr, "⚠ Skipping packages/%s: local modifications detected. Pass --force to overwrite.\n", pkg)
 		}
 	}
+	for _, adapter := range adapters {
+		if skippedAdapters[adapter] {
+			fmt.Fprintf(os.Stderr, "⚠ Skipping packages/adapters/%s: local modifications detected. Pass --force to overwrite.\n", adapter)
+		}
+	}
 
-	if len(packagesToSync) == 0 {
+	if len(packagesToSync) == 0 && len(adaptersToSync) == 0 {
 		fmt.Println("\nNo packages upgraded (all modified packages skipped; pass --force to overwrite).")
 		return nil
 	}
@@ -1150,14 +1354,16 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 
 	noCache := args.HasFlag("no-cache", "fresh")
 	if err := core.StepRun(fmt.Sprintf("Upgrade framework packages (%s@%s)", repo, targetTag), func() error {
-		versions, newHashes, err := downloadAndExtractPackages(found.Root, repo, targetTag, packagesToSync, noCache)
+		requests := buildAssetRequests(found.Root, packagesToSync, adaptersToSync)
+		extractedNames, versions, newHashes, err := downloadAndExtractAssets(found.Root, repo, targetTag, requests, noCache)
 		if err != nil {
 			return err
 		}
 		if err := writePackagesIndex(found.Root, packages); err != nil {
 			return err
 		}
-		if err := updateProjectPackageJSON(found.Root, packages, versions, true); err != nil {
+		adapterPkgNames := collectAdapterPackageNames(found.Root, adapters, extractedNames)
+		if err := updateProjectPackageJSONWithAdapters(found.Root, packages, adapterPkgNames, versions, true, len(adapters) > 0); err != nil {
 			return err
 		}
 		mergedHashes := mergePackageHashes(existingHashes, newHashes)
@@ -1167,12 +1373,12 @@ func syncPackagesOnly(found *core.ProjectLocation, args core.ParsedArgs) error {
 	}
 
 	if !args.HasFlag("no-install") {
-		if err := runBunInstall(found.Root); err != nil {
+		if err := runBunInstallFunc(found.Root); err != nil {
 			return err
 		}
 	}
 
-	fmt.Printf("\nUpgraded %d package(s) from %s@%s ✓\n", len(packagesToSync), repo, targetTag)
+	fmt.Printf("\nUpgraded %d package(s) from %s@%s ✓\n", len(packagesToSync)+len(adaptersToSync), repo, targetTag)
 	return nil
 }
 

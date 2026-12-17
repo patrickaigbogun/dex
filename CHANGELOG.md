@@ -2,6 +2,14 @@
 
 All notable changes to the Dex framework, packages, templates, and CLI are documented in this file.
 
+## [v0.7.1] - 2026-12-17
+
+### Fixed
+- Updated `dex construct` to automatically download, SHA-256 verify, and extract enabled adapter and deployment adapter tarballs from releases into local workspace packages and link them automatically, instead of attempting to install them from npm.
+- Updated `dex sync` to also upgrade installed adapter packages with SHA-256 local-customization protection.
+- Changed generated package barrel exports to namespaced re-exports so core and server modules no longer produce duplicate export errors during TypeScript checking.
+- Centralized Dex site and documentation base URLs behind environment variables and release build flags for single-place domain updates.
+
 ## [v0.7.0] - 2026-12-16
 
 ### Changed

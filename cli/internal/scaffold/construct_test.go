@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +16,47 @@ import (
 
 	"github.com/patrickaigbogun/dex/cli/internal/core"
 )
+
+func stubAdapterReleaseAssets(t *testing.T, adapters ...string) {
+	t.Helper()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(t.TempDir(), "cache"))
+
+	const repo = "patrickaigbogun/dex"
+	const tag = "v0.7.0"
+	sums := make(map[string]string, len(adapters))
+	for _, adapter := range adapters {
+		pkgName := "@dex/adapter-" + adapter
+		if strings.HasPrefix(adapter, "deploy-") {
+			pkgName = "@dex/" + adapter
+		}
+		asset := "dex-adapter-" + adapter + ".tgz"
+		dest := core.CachePathForTemplate(repo, tag, asset)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tgz := createTestTgz(t, adapter, map[string]string{
+			"package.json": `{"name":"` + pkgName + `","version":"0.7.0"}`,
+			"src/index.ts": "export const adapter = '" + adapter + "'\n",
+		})
+		if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(tgz)
+		sums[asset] = hex.EncodeToString(sum[:])
+	}
+
+	origResolve := resolveReleaseTag
+	t.Cleanup(func() { resolveReleaseTag = origResolve })
+	resolveReleaseTag = func(r string, prerelease bool) (string, error) {
+		return tag, nil
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
+	}
+}
 
 func assertFileContains(t *testing.T, path string, wants ...string) {
 	t.Helper()
@@ -29,6 +73,7 @@ func assertFileContains(t *testing.T, path string, wants ...string) {
 }
 
 func TestCmdConstructScaffoldsStubsAndEnvWithoutOverwriting(t *testing.T) {
+	stubAdapterReleaseAssets(t, "db", "auth", "mail")
 	tmpDir := t.TempDir()
 	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
@@ -138,6 +183,7 @@ export default defineAdaptersConfig({
 }
 
 func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
+	stubAdapterReleaseAssets(t, "db", "auth", "cache", "queue")
 	tmpDir := t.TempDir()
 	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
@@ -163,6 +209,14 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	var installedRoot string
 	var installedDeps []string
 	var installedDevDeps []string
+	var bunInstallCalled bool
+	origRunBunInstall := runBunInstallFunc
+	runBunInstallFunc = func(root string) error {
+		bunInstallCalled = true
+		return nil
+	}
+	t.Cleanup(func() { runBunInstallFunc = origRunBunInstall })
+
 	origRunBunAdd := runBunAddFunc
 	runBunAddFunc = func(root string, deps []string, dev bool) error {
 		installedRoot = root
@@ -175,7 +229,7 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	}
 	t.Cleanup(func() { runBunAddFunc = origRunBunAdd })
 
-	// --dry-run must not write files or invoke bun add
+	// --dry-run must not write files or invoke bun install / bun add
 	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--dry-run"})); err != nil {
 		t.Fatalf("CmdConstruct --dry-run failed: %v", err)
 	}
@@ -188,13 +242,16 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 	if fileExists(filepath.Join(tmpDir, ".env.example")) {
 		t.Fatal("dry-run should not create .env.example")
 	}
-	if len(installedDeps) != 0 || len(installedDevDeps) != 0 {
-		t.Fatalf("dry-run should not invoke bun add, got deps=%v devDeps=%v", installedDeps, installedDevDeps)
+	if bunInstallCalled || len(installedDeps) != 0 || len(installedDevDeps) != 0 {
+		t.Fatalf("dry-run should not invoke bun install/add, got install=%v deps=%v devDeps=%v", bunInstallCalled, installedDeps, installedDevDeps)
 	}
 
 	// Normal run installs runtime + dev peer deps and creates .env.example without duplicating REDIS_URL (shared by cache & queue)
 	if err := CmdConstruct(core.ParseArgs([]string{"construct"})); err != nil {
 		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+	if !bunInstallCalled {
+		t.Fatal("expected bun install to be called when adapters are installed")
 	}
 	if installedRoot != tmpDir {
 		t.Fatalf("installedRoot = %q, want %q", installedRoot, tmpDir)
@@ -224,6 +281,7 @@ func TestCmdConstructDryRunAndInstallHook(t *testing.T) {
 }
 
 func TestCmdConstructParsesHelperExportsAndTruthyValues(t *testing.T) {
+	stubAdapterReleaseAssets(t, "db", "cache", "storage")
 	tmpDir := t.TempDir()
 	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
@@ -274,6 +332,7 @@ export default defineAdaptersConfig({
 
 func TestCmdConstructDrizzleConfigScaffoldingAndPreserveExisting(t *testing.T) {
 	t.Run("scaffolds drizzle.config.ts when db enabled and preserves existing", func(t *testing.T) {
+		stubAdapterReleaseAssets(t, "db")
 		tmpDir := t.TempDir()
 		adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 		if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
@@ -327,6 +386,7 @@ func TestCmdConstructDrizzleConfigScaffoldingAndPreserveExisting(t *testing.T) {
 	})
 
 	t.Run("does not scaffold drizzle.config.ts when db is disabled", func(t *testing.T) {
+		stubAdapterReleaseAssets(t, "cache")
 		tmpDir := t.TempDir()
 		adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 		if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
@@ -483,6 +543,7 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 }
 
 func TestCmdConstructDeployTargetsDryRunScaffoldsAndPreservesExisting(t *testing.T) {
+	stubAdapterReleaseAssets(t, "deploy-vercel", "deploy-docker")
 	tmpDir := t.TempDir()
 	deployDir := filepath.Join(tmpDir, "config", "deploy")
 	if err := os.MkdirAll(deployDir, 0o755); err != nil {
@@ -517,6 +578,14 @@ export default defineDeployConfig({
 	}
 	t.Cleanup(func() { _ = os.Chdir(origWd) })
 
+	bunInstallCalled := false
+	origRunBunInstall := runBunInstallFunc
+	runBunInstallFunc = func(root string) error {
+		bunInstallCalled = true
+		return nil
+	}
+	t.Cleanup(func() { runBunInstallFunc = origRunBunInstall })
+
 	bunAddCalled := false
 	origRunBunAdd := runBunAddFunc
 	runBunAddFunc = func(root string, deps []string, dev bool) error {
@@ -543,13 +612,16 @@ export default defineDeployConfig({
 	if fileExists(filepath.Join(deployDir, "vercel.ts")) {
 		t.Fatal("dry-run should not create config/deploy/vercel.ts")
 	}
-	if bunAddCalled {
-		t.Fatal("dry-run should not invoke bun add")
+	if bunInstallCalled || bunAddCalled {
+		t.Fatal("dry-run should not invoke bun install or bun add")
 	}
 
 	// Real construct scaffolds vercel.ts and preserves docker.ts
 	if err := CmdConstruct(core.ParseArgs([]string{"construct"})); err != nil {
 		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+	if !bunInstallCalled {
+		t.Fatal("expected bun install to be called for deploy adapter tarballs")
 	}
 	if bunAddCalled {
 		t.Fatal("deploy-only construct should not invoke bun add")
@@ -584,6 +656,7 @@ export default defineDeployConfig({
 
 func TestCmdConstructDeployAllTargetsAndSymlinkRejection(t *testing.T) {
 	t.Run("scaffolds all 6 deploy targets from index.json", func(t *testing.T) {
+		stubAdapterReleaseAssets(t, "deploy-vercel", "deploy-docker", "deploy-cloudflare", "deploy-netlify", "deploy-railway", "deploy-render")
 		tmpDir := t.TempDir()
 		deployDir := filepath.Join(tmpDir, "config", "deploy")
 		if err := os.MkdirAll(deployDir, 0o755); err != nil {
@@ -624,6 +697,7 @@ func TestCmdConstructDeployAllTargetsAndSymlinkRejection(t *testing.T) {
 	})
 
 	t.Run("rejects dangling symlink for deploy stub", func(t *testing.T) {
+		stubAdapterReleaseAssets(t, "deploy-vercel")
 		tmpDir := t.TempDir()
 		deployDir := filepath.Join(tmpDir, "config", "deploy")
 		if err := os.MkdirAll(deployDir, 0o755); err != nil {
@@ -722,6 +796,7 @@ func TestCmdConstructEmptyAdaptersAndUnifiedConfig(t *testing.T) {
 		repo := "testowner/dex"
 		tag := "v0.7.0"
 		pkgs := []string{"shared", "core", "router"}
+		adapters := []string{"db", "deploy-vercel"}
 		sums := make(map[string]string)
 		for _, pkg := range pkgs {
 			asset := "dex-package-" + pkg + ".tgz"
@@ -737,6 +812,29 @@ func TestCmdConstructEmptyAdaptersAndUnifiedConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Compute SHA256 using core helper
+			h, err := core.ComputeFileSHA256(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sums[asset] = h
+		}
+		for _, adapter := range adapters {
+			pkgName := "@dex/adapter-" + adapter
+			if strings.HasPrefix(adapter, "deploy-") {
+				pkgName = "@dex/" + adapter
+			}
+			asset := "dex-adapter-" + adapter + ".tgz"
+			dest := core.CachePathForTemplate(repo, tag, asset)
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tgz := createTestTgz(t, adapter, map[string]string{
+				"package.json": `{"name":"` + pkgName + `","version":"0.7.0"}`,
+				"src/index.ts": "export const adapter = '" + adapter + "'\n",
+			})
+			if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+				t.Fatal(err)
+			}
 			h, err := core.ComputeFileSHA256(dest)
 			if err != nil {
 				t.Fatal(err)
@@ -768,6 +866,9 @@ func TestCmdConstructEmptyAdaptersAndUnifiedConfig(t *testing.T) {
 		}
 		for _, want := range []string{
 			"packages/core",
+			"add   packages/adapters/db (v0.7.0)",
+			"add   packages/adapters/deploy-vercel (v0.7.0)",
+			"run   bun install",
 			filepath.Join("web", "pages", "index.tsx"),
 			filepath.Join("web", "styles", "index.css"),
 			filepath.Join("config", "adapters", "db.ts"),
@@ -780,8 +881,8 @@ func TestCmdConstructEmptyAdaptersAndUnifiedConfig(t *testing.T) {
 				t.Fatalf("dry-run output missing %q:\n%s", want, dryOut)
 			}
 		}
-		if fileExists(filepath.Join(projectDir, "packages", "core")) || fileExists(filepath.Join(projectDir, "db", "schema.ts")) {
-			t.Fatalf("dry-run should not write packages/core or db/schema.ts")
+		if fileExists(filepath.Join(projectDir, "packages", "core")) || fileExists(filepath.Join(projectDir, "packages", "adapters", "db")) || fileExists(filepath.Join(projectDir, "db", "schema.ts")) {
+			t.Fatalf("dry-run should not write packages/core, packages/adapters/db, or db/schema.ts")
 		}
 
 		// Real run (--no-install)
@@ -791,6 +892,11 @@ func TestCmdConstructEmptyAdaptersAndUnifiedConfig(t *testing.T) {
 		for _, pkg := range pkgs {
 			if !fileExists(filepath.Join(projectDir, "packages", pkg, "package.json")) {
 				t.Fatalf("expected packages/%s/package.json", pkg)
+			}
+		}
+		for _, adapter := range adapters {
+			if !fileExists(filepath.Join(projectDir, "packages", "adapters", adapter, "package.json")) {
+				t.Fatalf("expected packages/adapters/%s/package.json", adapter)
 			}
 		}
 		if fileExists(filepath.Join(projectDir, "web", "public", "index.html")) {
@@ -805,13 +911,14 @@ func TestCmdConstructEmptyAdaptersAndUnifiedConfig(t *testing.T) {
 		assertFileContains(t, filepath.Join(projectDir, ".env.example"), "DATABASE_URL=file:./dex.db")
 
 		meta, err := core.GetTemplateMetadata(projectDir)
-		if err != nil || meta == nil || len(meta.PackageHashes) != len(pkgs) {
+		if err != nil || meta == nil || len(meta.PackageHashes) != len(pkgs)+len(adapters) {
 			t.Fatalf("expected PackageHashes recorded in metadata, got %+v err=%v", meta, err)
 		}
 	})
 }
 
 func TestCmdConstructCombinedAdaptersAndDeploy(t *testing.T) {
+	stubAdapterReleaseAssets(t, "db", "deploy-render")
 	tmpDir := t.TempDir()
 	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 	deployDir := filepath.Join(tmpDir, "config", "deploy")
@@ -848,6 +955,7 @@ func TestCmdConstructCombinedAdaptersAndDeploy(t *testing.T) {
 }
 
 func TestCmdConstructMatchesJSConfigExtension(t *testing.T) {
+	stubAdapterReleaseAssets(t, "db", "cache", "deploy-vercel")
 	tmpDir := t.TempDir()
 	adaptersDir := filepath.Join(tmpDir, "config", "adapters")
 	deployDir := filepath.Join(tmpDir, "config", "deploy")
@@ -1084,5 +1192,294 @@ func TestCmdConstruct_SHA256ProtectionAndEnvTagClearsPrerelease(t *testing.T) {
 	metaForced, err := core.GetTemplateMetadata(projectDir)
 	if err != nil || metaForced == nil || metaForced.PackageHashes["core"] == origCoreHash {
 		t.Fatalf("expected core hash to be updated after --force, got %+v err=%v", metaForced, err)
+	}
+}
+
+func TestCmdConstruct_DownloadsAndLinksAdapterAndDeployTarballs(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	projectDir := filepath.Join(tmpDir, "app")
+	adaptersDir := filepath.Join(projectDir, "config", "adapters")
+	deployDir := filepath.Join(projectDir, "config", "deploy")
+	for _, d := range []string{adaptersDir, deployDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(adaptersDir, "index.ts"), []byte("export default { db: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployDir, "index.ts"), []byte("export default { vercel: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{
+  "name": "adapter-app",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "dependencies": {"react": "^19.0.0"}
+}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tarballs := map[string][]byte{
+		"dex-adapter-db.tgz": createTestTgz(t, "db", map[string]string{
+			"package.json": `{"name":"@dex/adapter-db","version":"0.6.3"}`,
+			"src/index.ts": "export const createDrizzleConfig = () => ({})\n",
+		}),
+		"dex-adapter-deploy-vercel.tgz": createTestTgz(t, "deploy-vercel", map[string]string{
+			"package.json": `{"name":"@dex/deploy-vercel","version":"0.6.7"}`,
+			"src/index.ts": "export const deployVercel = () => ({})\n",
+		}),
+	}
+	sums := make(map[string]string, len(tarballs))
+	var assets []core.ReleaseAsset
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/testowner/dex/releases/tags/v0.7.0":
+			_ = json.NewEncoder(w).Encode(core.ReleaseInfo{
+				TagName: "v0.7.0",
+				Assets:  assets,
+			})
+		case strings.HasPrefix(r.URL.Path, "/assets/"):
+			name := strings.TrimPrefix(r.URL.Path, "/assets/")
+			data, ok := tarballs[name]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(data)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	for name, data := range tarballs {
+		sum := sha256.Sum256(data)
+		sums[name] = hex.EncodeToString(sum[:])
+		assets = append(assets, core.ReleaseAsset{
+			Name:               name,
+			BrowserDownloadURL: srvURL + "/assets/" + name,
+		})
+	}
+
+	origBase := core.GitHubAPIBaseURL
+	core.GitHubAPIBaseURL = srv.URL
+	t.Cleanup(func() { core.GitHubAPIBaseURL = origBase })
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	// 1. Verify SHA-256 mismatch is rejected before extracting.
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return map[string]string{
+			"dex-adapter-db.tgz":            strings.Repeat("0", 64),
+			"dex-adapter-deploy-vercel.tgz": sums["dex-adapter-deploy-vercel.tgz"],
+		}, nil
+	}
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", "testowner/dex", "--tag", "v0.7.0", "--no-install"})); err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+		t.Fatalf("expected SHA-256 mismatch error, got %v", err)
+	}
+	if fileExists(filepath.Join(projectDir, "packages", "adapters", "db")) {
+		t.Fatal("expected failed checksum not to extract packages/adapters/db")
+	}
+
+	// 2. Valid SHA-256 downloads, extracts, updates workspaces & dependencies, and invokes bun install.
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sums, nil
+	}
+	var bunInstallCalls int
+	origRunBunInstall := runBunInstallFunc
+	runBunInstallFunc = func(root string) error {
+		bunInstallCalls++
+		return nil
+	}
+	t.Cleanup(func() { runBunInstallFunc = origRunBunInstall })
+
+	origRunBunAdd := runBunAddFunc
+	runBunAddFunc = func(root string, deps []string, dev bool) error {
+		return nil
+	}
+	t.Cleanup(func() { runBunAddFunc = origRunBunAdd })
+
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", "testowner/dex", "--tag", "v0.7.0"})); err != nil {
+		t.Fatalf("CmdConstruct failed: %v", err)
+	}
+	if bunInstallCalls != 1 {
+		t.Fatalf("expected runBunInstall to be called once, got %d", bunInstallCalls)
+	}
+
+	assertFileContains(t, filepath.Join(projectDir, "packages", "adapters", "db", "package.json"), `"@dex/adapter-db"`)
+	assertFileContains(t, filepath.Join(projectDir, "packages", "adapters", "deploy-vercel", "package.json"), `"@dex/deploy-vercel"`)
+
+	pkgRaw, err := os.ReadFile(filepath.Join(projectDir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkgData map[string]any
+	if err := json.Unmarshal(pkgRaw, &pkgData); err != nil {
+		t.Fatal(err)
+	}
+	wsList, ok := pkgData["workspaces"].([]any)
+	if !ok {
+		t.Fatalf("expected workspaces array in package.json, got %T", pkgData["workspaces"])
+	}
+	var hasPackagesWS, hasAdaptersWS bool
+	for _, w := range wsList {
+		if w == "packages/*" {
+			hasPackagesWS = true
+		}
+		if w == "packages/adapters/*" {
+			hasAdaptersWS = true
+		}
+	}
+	if !hasPackagesWS || !hasAdaptersWS {
+		t.Fatalf("expected packages/* and packages/adapters/* in workspaces, got %v", wsList)
+	}
+
+	deps := pkgData["dependencies"].(map[string]any)
+	if deps["@dex/adapter-db"] != "workspace:*" || deps["@dex/deploy-vercel"] != "workspace:*" || deps["react"] != "^19.0.0" {
+		t.Fatalf("unexpected dependencies in package.json: %v", deps)
+	}
+	dexField := pkgData["dex"].(map[string]any)
+	pkgVersions := dexField["packageVersions"].(map[string]any)
+	if pkgVersions["@dex/adapter-db"] != "0.6.3" || pkgVersions["@dex/deploy-vercel"] != "0.6.7" {
+		t.Fatalf("unexpected packageVersions in package.json: %v", pkgVersions)
+	}
+}
+
+func TestCmdConstruct_SkipsLocallyModifiedAdapterUnlessForced(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	projectDir := filepath.Join(tmpDir, "app")
+	adaptersDir := filepath.Join(projectDir, "config", "adapters")
+	if err := os.MkdirAll(adaptersDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(adaptersDir, "index.ts"), []byte("export default { db: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"adapter-protect"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := "testowner/dex"
+	sumsByTag := map[string]map[string]string{}
+	for _, spec := range []struct {
+		tag string
+		ver string
+	}{
+		{"v0.3.0", "0.3.0"},
+		{"v0.4.0", "0.4.0"},
+	} {
+		asset := "dex-adapter-db.tgz"
+		dest := core.CachePathForTemplate(repo, spec.tag, asset)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tgz := createTestTgz(t, "db", map[string]string{
+			"package.json": `{"name":"@dex/adapter-db","version":"` + spec.ver + `"}`,
+			"src/index.ts": "export const ver = '" + spec.ver + "'\n",
+		})
+		if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(tgz)
+		sumsByTag[spec.tag] = map[string]string{asset: hex.EncodeToString(sum[:])}
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sumsByTag[tg], nil
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", repo, "--tag", "v0.3.0", "--no-install"})); err != nil {
+		t.Fatalf("initial CmdConstruct failed: %v", err)
+	}
+	metaBefore, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || metaBefore == nil {
+		t.Fatalf("failed to read metadata: %v", err)
+	}
+	origDBHash := metaBefore.PackageHashes["adapters/db"]
+	if origDBHash == "" {
+		t.Fatal("expected adapters/db hash to be recorded in metadata")
+	}
+
+	// Locally modify packages/adapters/db/src/index.ts.
+	customCode := "export const ver = 'custom-local-db'\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "packages", "adapters", "db", "src", "index.ts"), []byte(customCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// --dry-run must report skipping modified packages/adapters/db.
+	dryOut, err := captureStdout(t, func() error {
+		return CmdConstruct(core.ParseArgs([]string{"construct", "--dry-run", "--repo", repo, "--tag", "v0.4.0"}))
+	})
+	if err != nil {
+		t.Fatalf("CmdConstruct --dry-run failed: %v", err)
+	}
+	if !strings.Contains(dryOut, "skip  packages/adapters/db (local modifications; pass --force to overwrite)") {
+		t.Fatalf("expected dry-run skip line for modified packages/adapters/db, got:\n%s", dryOut)
+	}
+
+	// Construct without --force skips modified packages/adapters/db with warning and preserves local edits + hash.
+	origErr := os.Stderr
+	rErr, wErr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = wErr
+	runErr := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", repo, "--tag", "v0.4.0", "--no-install"}))
+	_ = wErr.Close()
+	os.Stderr = origErr
+	var errBuf bytes.Buffer
+	_, _ = errBuf.ReadFrom(rErr)
+	_ = rErr.Close()
+	if runErr != nil {
+		t.Fatalf("CmdConstruct without --force failed: %v", runErr)
+	}
+	if !strings.Contains(errBuf.String(), "Skipping packages/adapters/db: local modifications detected. Pass --force to overwrite.") {
+		t.Fatalf("expected stderr warning for packages/adapters/db, got:\n%s", errBuf.String())
+	}
+	gotDB, err := os.ReadFile(filepath.Join(projectDir, "packages", "adapters", "db", "src", "index.ts"))
+	if err != nil || string(gotDB) != customCode {
+		t.Fatalf("expected modified packages/adapters/db to be preserved, got %q err=%v", string(gotDB), err)
+	}
+	metaAfter, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || metaAfter == nil || metaAfter.PackageHashes["adapters/db"] != origDBHash {
+		t.Fatalf("expected preserved adapters/db hash %q, got %+v err=%v", origDBHash, metaAfter, err)
+	}
+
+	// --force overwrites locally modified packages/adapters/db and updates its hash.
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", repo, "--tag", "v0.4.0", "--force", "--no-install"})); err != nil {
+		t.Fatalf("CmdConstruct --force failed: %v", err)
+	}
+	assertFileContains(t, filepath.Join(projectDir, "packages", "adapters", "db", "package.json"), `"0.4.0"`)
+	metaForced, err := core.GetTemplateMetadata(projectDir)
+	if err != nil || metaForced == nil || metaForced.PackageHashes["adapters/db"] == origDBHash {
+		t.Fatalf("expected adapters/db hash to be updated after --force, got %+v err=%v", metaForced, err)
 	}
 }

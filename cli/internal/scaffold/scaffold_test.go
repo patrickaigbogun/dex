@@ -147,7 +147,7 @@ func TestCmdScaffoldLocalTemplateAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(idxRaw), "export * from './router/src/index'") {
+	if !strings.Contains(string(idxRaw), "export * as router from './router/src/index'") || strings.Contains(string(idxRaw), "export * from") {
 		t.Fatalf("unexpected packages/index.ts: %s", string(idxRaw))
 	}
 
@@ -523,7 +523,7 @@ func TestCmdConstruct_CoreReconcilesWithoutOverwritingUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(idxRaw), "export * from './core/src/index'") || strings.Contains(string(idxRaw), "./dev/") {
+	if !strings.Contains(string(idxRaw), "export * as core from './core/src/index'") || strings.Contains(string(idxRaw), "export * from") || strings.Contains(string(idxRaw), "./dev/") {
 		t.Fatalf("unexpected packages/index.ts: %s", string(idxRaw))
 	}
 
@@ -1716,5 +1716,220 @@ func TestCmdScaffold_TemplateHonorsAndNormalizesTag(t *testing.T) {
 		if err := CmdScaffold(badArgs[1], core.ParseArgs(badArgs)); err == nil || !strings.Contains(err.Error(), "invalid release tag") {
 			t.Fatalf("expected invalid release tag error for %v, got %v", badArgs, err)
 		}
+	}
+}
+
+func TestWritePackagesIndex_NamespacedExports(t *testing.T) {
+	dir := t.TempDir()
+	if err := writePackagesIndex(dir, []string{"core", "server", "foo-bar", "my-pkg-2"}); err != nil {
+		t.Fatalf("writePackagesIndex failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "packages", "index.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if strings.Contains(got, "export * from") {
+		t.Fatalf("expected zero bare `export * from` re-exports, got:\n%s", got)
+	}
+	want := strings.Join([]string{
+		"export * as core from './core/src/index'",
+		"export * as server from './server/src/index'",
+		"export * as fooBar from './foo-bar/src/index'",
+		"export * as myPkg2 from './my-pkg-2/src/index'",
+	}, "\n") + "\n"
+	if got != want {
+		t.Fatalf("packages/index.ts mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestDetectInstalledPackages_IgnoresAdapters(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "config", "core"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config", "core", "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config", "core", "router.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		filepath.Join("packages", "core"),
+		filepath.Join("packages", "adapters"),
+		filepath.Join("packages", "adapters", "db"),
+		filepath.Join("packages", "adapters", "deploy-vercel"),
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel, "package.json"), []byte(`{"name":"test"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pkgs := detectInstalledPackages(dir)
+	for _, p := range pkgs {
+		if p == "adapters" {
+			t.Fatalf("detectInstalledPackages must not treat packages/adapters as a core package: %v", pkgs)
+		}
+	}
+	adapters := detectInstalledAdapters(dir)
+	wantAdapters := []string{"db", "deploy-vercel"}
+	if !reflect.DeepEqual(adapters, wantAdapters) {
+		t.Fatalf("detectInstalledAdapters = %v, want %v", adapters, wantAdapters)
+	}
+}
+
+func TestCmdSync_UpgradesAdaptersWithSHA256Protection(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("DEX_CACHE_DIR", filepath.Join(tmpDir, "cache"))
+
+	projectDir := filepath.Join(tmpDir, "app")
+	coreDir := filepath.Join(projectDir, "config", "core")
+	adaptersCfgDir := filepath.Join(projectDir, "config", "adapters")
+	deployCfgDir := filepath.Join(projectDir, "config", "deploy")
+	for _, d := range []string{coreDir, adaptersCfgDir, deployCfgDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(coreDir, "index.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coreDir, "router.ts"), []byte("export default {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(adaptersCfgDir, "index.ts"), []byte("export default { db: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deployCfgDir, "index.ts"), []byte("export default { vercel: true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"sync-adapters","workspaces":["packages/*"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := "testowner/dex"
+	pkgs := []string{"shared", "core", "router"}
+	adapters := []string{"db", "deploy-vercel"}
+	sumsByTag := map[string]map[string]string{}
+	for _, spec := range []struct {
+		tag string
+		ver string
+	}{
+		{"v0.3.0", "0.3.0"},
+		{"v0.4.0", "0.4.0"},
+	} {
+		sums := make(map[string]string)
+		for _, pkg := range pkgs {
+			asset := "dex-package-" + pkg + ".tgz"
+			dest := core.CachePathForTemplate(repo, spec.tag, asset)
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tgz := createTestTgz(t, "pkg-"+pkg, map[string]string{
+				"package.json": `{"name":"@dex/` + pkg + `","version":"` + spec.ver + `"}`,
+				"src/index.ts": "export const ver = '" + spec.ver + "'\n",
+			})
+			if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(tgz)
+			sums[asset] = hex.EncodeToString(sum[:])
+		}
+		for _, adapter := range adapters {
+			pkgName := "@dex/adapter-" + adapter
+			if strings.HasPrefix(adapter, "deploy-") {
+				pkgName = "@dex/" + adapter
+			}
+			asset := "dex-adapter-" + adapter + ".tgz"
+			dest := core.CachePathForTemplate(repo, spec.tag, asset)
+			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tgz := createTestTgz(t, adapter, map[string]string{
+				"package.json": `{"name":"` + pkgName + `","version":"` + spec.ver + `"}`,
+				"src/index.ts": "export const adapterVer = '" + spec.ver + "'\n",
+			})
+			if err := os.WriteFile(dest, tgz, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(tgz)
+			sums[asset] = hex.EncodeToString(sum[:])
+		}
+		sumsByTag[spec.tag] = sums
+	}
+
+	origSums := fetchReleaseSHA256Sums
+	t.Cleanup(func() { fetchReleaseSHA256Sums = origSums })
+	fetchReleaseSHA256Sums = func(r, tg string) (map[string]string, error) {
+		return sumsByTag[tg], nil
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := CmdConstruct(core.ParseArgs([]string{"construct", "--repo", repo, "--tag", "v0.3.0", "--no-install"})); err != nil {
+		t.Fatalf("initial CmdConstruct failed: %v", err)
+	}
+
+	// Locally modify packages/adapters/db/src/index.ts
+	customDB := "export const adapterVer = 'custom-db'\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "packages", "adapters", "db", "src", "index.ts"), []byte(customDB), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sync to v0.4.0 without --force: db is skipped, deploy-vercel and core packages upgrade.
+	origErr := os.Stderr
+	rErr, wErr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = wErr
+	syncErr := CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--tag", "v0.4.0", "--no-install"}))
+	_ = wErr.Close()
+	os.Stderr = origErr
+	var errBuf bytes.Buffer
+	_, _ = errBuf.ReadFrom(rErr)
+	_ = rErr.Close()
+	if syncErr != nil {
+		t.Fatalf("CmdSync failed: %v", syncErr)
+	}
+	if !strings.Contains(errBuf.String(), "Skipping packages/adapters/db: local modifications detected. Pass --force to overwrite.") {
+		t.Fatalf("expected stderr customization warning for packages/adapters/db, got:\n%s", errBuf.String())
+	}
+
+	gotDB, err := os.ReadFile(filepath.Join(projectDir, "packages", "adapters", "db", "src", "index.ts"))
+	if err != nil || string(gotDB) != customDB {
+		t.Fatalf("expected modified packages/adapters/db to be preserved, got %q err=%v", string(gotDB), err)
+	}
+	gotVercel, err := os.ReadFile(filepath.Join(projectDir, "packages", "adapters", "deploy-vercel", "package.json"))
+	if err != nil || !strings.Contains(string(gotVercel), `"0.4.0"`) {
+		t.Fatalf("expected packages/adapters/deploy-vercel to upgrade to 0.4.0, got %q err=%v", string(gotVercel), err)
+	}
+
+	// Ensure packages/index.ts does not include adapters
+	idxRaw, err := os.ReadFile(filepath.Join(projectDir, "packages", "index.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(idxRaw), "adapters") || strings.Contains(string(idxRaw), "deploy") {
+		t.Fatalf("packages/index.ts should not reference adapters: %s", string(idxRaw))
+	}
+
+	// Sync with --force overwrites locally modified packages/adapters/db
+	if err := CmdSync(core.ParseArgs([]string{"sync", "--repo", repo, "--tag", "v0.4.0", "--force", "--no-install"})); err != nil {
+		t.Fatalf("CmdSync --force failed: %v", err)
+	}
+	gotDBForced, err := os.ReadFile(filepath.Join(projectDir, "packages", "adapters", "db", "package.json"))
+	if err != nil || !strings.Contains(string(gotDBForced), `"0.4.0"`) {
+		t.Fatalf("expected packages/adapters/db to be overwritten to 0.4.0 with --force, got %q err=%v", string(gotDBForced), err)
 	}
 }

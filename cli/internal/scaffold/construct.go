@@ -52,6 +52,25 @@ var knownAdapters = []string{"db", "auth", "storage", "mail", "cache", "queue"}
 
 var knownDeployTargets = []string{"vercel", "docker", "cloudflare", "netlify", "railway", "render"}
 
+func resolveEnabledAdapterDirs(enabledAdapters, enabledDeploy []string) []string {
+	dirs := make([]string, 0, len(enabledAdapters)+len(enabledDeploy))
+	seen := make(map[string]bool)
+	for _, name := range enabledAdapters {
+		if !seen[name] {
+			seen[name] = true
+			dirs = append(dirs, name)
+		}
+	}
+	for _, target := range enabledDeploy {
+		dirName := "deploy-" + target
+		if !seen[dirName] {
+			seen[dirName] = true
+			dirs = append(dirs, dirName)
+		}
+	}
+	return dirs
+}
+
 var coreConfigCandidates = []string{
 	filepath.Join("config", "core", "index.ts"),
 	filepath.Join("config", "core", "index.js"),
@@ -702,7 +721,7 @@ Options:
   --tag <tag>          Target release tag for core packages (default: .dex/metadata.json or latest)
   --prerelease         Resolve latest prerelease instead of stable release
   --force              Overwrite locally modified packages
-  --repo <owner/repo>  GitHub repo containing dex-package-*.tgz assets (default: patrickaigbogun/dex)
+  --repo <owner/repo>  GitHub repo containing dex-package-*.tgz / dex-adapter-*.tgz assets (default: patrickaigbogun/dex)
   --no-cache, --fresh  Bypass local package cache
   -h, --help           Show help
 `)
@@ -761,17 +780,38 @@ Options:
 	noCache := args.HasFlag("no-cache", "fresh")
 	force := args.HasFlag("force")
 
+	enabledAdapterDirs := resolveEnabledAdapterDirs(enabledAdapters, enabledDeploy)
+
 	var (
 		corePackages      []string
 		candidatePackages []string
 		packagesToInstall []string
 		skippedSet        map[string]bool
+		candidateAdapters []string
+		adaptersToInstall []string
+		skippedAdapters   map[string]bool
 		starterFiles      []starterFile
 		meta              *core.DexMetadata
 		pkgRepo           string
 		targetTag         string
 		prerelease        bool
 	)
+
+	meta, err = core.GetTemplateMetadata(root)
+	if err != nil {
+		return err
+	}
+
+	rawExplicitTag := args.GetFlag("tag", "packages-tag")
+	if rawExplicitTag == "" {
+		rawExplicitTag = os.Getenv("DEX_PACKAGE_TAG")
+	}
+	explicitTag, err := normalizeAndValidateTagInput(rawExplicitTag)
+	if err != nil {
+		return err
+	}
+	explicitPrerelease := args.HasFlag("prerelease")
+
 	if coreCfgPath != "" {
 		corePackages = core.ResolveEnabledPackages(root)
 		for _, p := range corePackages {
@@ -780,21 +820,7 @@ Options:
 			}
 		}
 
-		meta, err = core.GetTemplateMetadata(root)
-		if err != nil {
-			return err
-		}
-
-		rawExplicitTag := args.GetFlag("tag", "packages-tag")
-		if rawExplicitTag == "" {
-			rawExplicitTag = os.Getenv("DEX_PACKAGE_TAG")
-		}
-		explicitTag, err := normalizeAndValidateTagInput(rawExplicitTag)
-		if err != nil {
-			return err
-		}
-		explicitPrerelease := args.HasFlag("prerelease")
-		if explicitTag != "" || explicitPrerelease {
+		if explicitTag != "" || explicitPrerelease || force {
 			candidatePackages = append(candidatePackages, corePackages...)
 		} else {
 			for _, pkg := range corePackages {
@@ -805,33 +831,57 @@ Options:
 		}
 
 		if len(candidatePackages) > 0 {
-			prerelease = explicitPrerelease
-			if !prerelease && explicitTag == "" && meta != nil && meta.Channel == "prerelease" {
-				prerelease = true
-			}
-
-			targetTag = explicitTag
-			if targetTag == "" && !explicitPrerelease && meta != nil {
-				if meta.ReleaseTag != "" && meta.ReleaseTag != "unknown" {
-					targetTag = meta.ReleaseTag
-				} else if meta.Version != "" && meta.Version != "unknown" {
-					targetTag = meta.Version
-				}
-			}
-			if targetTag == "prerelease" {
-				prerelease = true
-			}
-
 			packagesToInstall, skippedSet, _ = filterModifiedPackages(root, candidatePackages, meta, force)
-			if len(packagesToInstall) > 0 {
-				pkgRepo, err = resolvePackageRepo(args)
-				if err != nil {
-					return err
+		}
+
+		starterFiles = plannedStarterFiles(root, corePackages)
+	}
+
+	if len(enabledAdapterDirs) > 0 {
+		for _, adapter := range enabledAdapterDirs {
+			if err := validatePackageName(adapter); err != nil {
+				return err
+			}
+		}
+		if explicitTag != "" || explicitPrerelease || force {
+			candidateAdapters = append(candidateAdapters, enabledAdapterDirs...)
+		} else {
+			for _, adapter := range enabledAdapterDirs {
+				if !fileExists(filepath.Join(root, "packages", "adapters", adapter, "package.json")) {
+					candidateAdapters = append(candidateAdapters, adapter)
 				}
 			}
 		}
 
-		starterFiles = plannedStarterFiles(root, corePackages)
+		if len(candidateAdapters) > 0 {
+			adaptersToInstall, skippedAdapters, _ = filterModifiedAdapters(root, candidateAdapters, meta, force)
+		}
+	}
+
+	if len(candidatePackages) > 0 || len(candidateAdapters) > 0 {
+		prerelease = explicitPrerelease
+		if !prerelease && explicitTag == "" && meta != nil && meta.Channel == "prerelease" {
+			prerelease = true
+		}
+
+		targetTag = explicitTag
+		if targetTag == "" && !explicitPrerelease && meta != nil {
+			if meta.ReleaseTag != "" && meta.ReleaseTag != "unknown" {
+				targetTag = meta.ReleaseTag
+			} else if meta.Version != "" && meta.Version != "unknown" {
+				targetTag = meta.Version
+			}
+		}
+		if targetTag == "prerelease" {
+			prerelease = true
+		}
+
+		if len(packagesToInstall) > 0 || len(adaptersToInstall) > 0 {
+			pkgRepo, err = resolvePackageRepo(args)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	type fileAction struct {
@@ -899,17 +949,18 @@ Options:
 	devDeps := collectAdapterDevDeps(enabledAdapters)
 
 	if dryRun {
-		if coreCfgPath != "" {
-			tagLabel := targetTag
-			if tagLabel == "" {
-				if prerelease {
-					tagLabel = "prerelease"
-				} else {
-					tagLabel = "latest"
-				}
-			} else if tagLabel != "latest" && tagLabel != "prerelease" {
-				tagLabel = normalizeVersionTag(tagLabel)
+		tagLabel := targetTag
+		if tagLabel == "" {
+			if prerelease {
+				tagLabel = "prerelease"
+			} else {
+				tagLabel = "latest"
 			}
+		} else if tagLabel != "latest" && tagLabel != "prerelease" {
+			tagLabel = normalizeVersionTag(tagLabel)
+		}
+
+		if coreCfgPath != "" {
 			fmt.Printf("\nDry run — core packages (%s): %s\n", tagLabel, strings.Join(corePackages, ", "))
 			if len(packagesToInstall) == 0 && len(skippedSet) == 0 {
 				fmt.Println("  skip  packages/* (all enabled packages present)")
@@ -931,12 +982,28 @@ Options:
 					fmt.Printf("  create %s\n", sf.relPath)
 				}
 			}
-			if len(packagesToInstall) > 0 {
-				if noInstall {
-					fmt.Println("  skip  bun install (--no-install)")
-				} else {
-					fmt.Println("  run   bun install")
+		}
+		if len(enabledAdapterDirs) > 0 {
+			fmt.Printf("\nDry run — adapter packages (%s): %s\n", tagLabel, strings.Join(enabledAdapterDirs, ", "))
+			if len(adaptersToInstall) == 0 && len(skippedAdapters) == 0 {
+				fmt.Println("  skip  packages/adapters/* (all enabled adapters present)")
+			} else {
+				for _, adapter := range candidateAdapters {
+					if skippedAdapters[adapter] {
+						fmt.Printf("  skip  packages/adapters/%s (local modifications; pass --force to overwrite)\n", adapter)
+					} else if fileExists(filepath.Join(root, "packages", "adapters", adapter, "package.json")) {
+						fmt.Printf("  sync  packages/adapters/%s (%s)\n", adapter, tagLabel)
+					} else {
+						fmt.Printf("  add   packages/adapters/%s (%s)\n", adapter, tagLabel)
+					}
 				}
+			}
+		}
+		if len(packagesToInstall) > 0 || len(adaptersToInstall) > 0 {
+			if noInstall {
+				fmt.Println("  skip  bun install (--no-install)")
+			} else {
+				fmt.Println("  run   bun install")
 			}
 		}
 		if len(enabledAdapters) > 0 {
@@ -984,66 +1051,90 @@ Options:
 		return nil
 	}
 
-	if coreCfgPath != "" {
-		for _, pkg := range candidatePackages {
-			if skippedSet[pkg] {
-				fmt.Fprintf(os.Stderr, "⚠ Skipping packages/%s: local modifications detected. Pass --force to overwrite.\n", pkg)
-			}
+	for _, pkg := range candidatePackages {
+		if skippedSet[pkg] {
+			fmt.Fprintf(os.Stderr, "⚠ Skipping packages/%s: local modifications detected. Pass --force to overwrite.\n", pkg)
 		}
-		if len(packagesToInstall) > 0 {
-			if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
-				targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
-					rel, err := resolveReleaseTag(pkgRepo, prerelease)
-					if err != nil || rel == "" {
-						if err != nil {
-							return "", err
-						}
-						return "", fmt.Errorf("could not determine latest release tag for %s", pkgRepo)
+	}
+	for _, adapter := range candidateAdapters {
+		if skippedAdapters[adapter] {
+			fmt.Fprintf(os.Stderr, "⚠ Skipping packages/adapters/%s: local modifications detected. Pass --force to overwrite.\n", adapter)
+		}
+	}
+
+	if len(packagesToInstall) > 0 || len(adaptersToInstall) > 0 {
+		if targetTag == "" || targetTag == "latest" || targetTag == "prerelease" {
+			targetTag, err = core.Step("Fetch latest release info", func() (string, error) {
+				rel, err := resolveReleaseTag(pkgRepo, prerelease)
+				if err != nil || rel == "" {
+					if err != nil {
+						return "", err
 					}
-					return rel, nil
-				})
-				if err != nil {
-					return err
+					return "", fmt.Errorf("could not determine latest release tag for %s", pkgRepo)
 				}
-			}
-			targetTag = normalizeVersionTag(targetTag)
-			if err := core.ValidateTag(targetTag); err != nil {
+				return rel, nil
+			})
+			if err != nil {
 				return err
 			}
+		}
+		targetTag = normalizeVersionTag(targetTag)
+		if err := core.ValidateTag(targetTag); err != nil {
+			return err
+		}
 
-			channel := "latest"
-			if prerelease {
-				channel = "prerelease"
+		channel := "latest"
+		if prerelease {
+			channel = "prerelease"
+		}
+
+		var existingHashes map[string]string
+		if meta != nil {
+			existingHashes = meta.PackageHashes
+		}
+
+		stepTitle := fmt.Sprintf("Install framework packages (%s@%s)", pkgRepo, targetTag)
+		if len(packagesToInstall) == 0 {
+			stepTitle = fmt.Sprintf("Install adapter packages (%s@%s)", pkgRepo, targetTag)
+		}
+		if err := core.StepRun(stepTitle, func() error {
+			requests := buildAssetRequests(root, packagesToInstall, adaptersToInstall)
+			extractedNames, versions, newHashes, err := downloadAndExtractAssets(root, pkgRepo, targetTag, requests, noCache)
+			if err != nil {
+				return err
 			}
-
-			var existingHashes map[string]string
-			if meta != nil {
-				existingHashes = meta.PackageHashes
-			}
-
-			if err := core.StepRun(fmt.Sprintf("Install framework packages (%s@%s)", pkgRepo, targetTag), func() error {
-				versions, newHashes, err := downloadAndExtractPackages(root, pkgRepo, targetTag, packagesToInstall, noCache)
-				if err != nil {
-					return err
-				}
-				allPackages := detectInstalledPackages(root)
+			var allPackages []string
+			if coreCfgPath != "" {
+				allPackages = detectInstalledPackages(root)
 				if err := writePackagesIndex(root, allPackages); err != nil {
 					return err
 				}
-				if err := updateProjectPackageJSON(root, allPackages, versions, true); err != nil {
-					return err
-				}
-				mergedHashes := mergePackageHashes(existingHashes, newHashes)
-				return core.WriteDexMetadataWithHashes(root, targetTag, targetTag, channel, mergedHashes)
-			}); err != nil {
+			}
+			adapterPkgNames := collectAdapterPackageNames(root, enabledAdapterDirs, extractedNames)
+			if err := updateProjectPackageJSONWithAdapters(root, allPackages, adapterPkgNames, versions, true, len(enabledAdapterDirs) > 0); err != nil {
 				return err
 			}
-		} else if len(corePackages) > 0 && !fileExists(filepath.Join(root, "packages", "index.ts")) {
+			mergedHashes := mergePackageHashes(existingHashes, newHashes)
+			return core.WriteDexMetadataWithHashes(root, targetTag, targetTag, channel, mergedHashes)
+		}); err != nil {
+			return err
+		}
+	} else {
+		if coreCfgPath != "" && len(corePackages) > 0 && !fileExists(filepath.Join(root, "packages", "index.ts")) {
 			if err := writePackagesIndex(root, detectInstalledPackages(root)); err != nil {
 				return err
 			}
 		}
+		if len(enabledAdapterDirs) > 0 {
+			if adapterPkgNames := collectAdapterPackageNames(root, enabledAdapterDirs, nil); len(adapterPkgNames) > 0 {
+				if err := updateProjectPackageJSONWithAdapters(root, nil, adapterPkgNames, nil, true, true); err != nil {
+					return err
+				}
+			}
+		}
+	}
 
+	if coreCfgPath != "" {
 		hasMissingStarter := false
 		for _, sf := range starterFiles {
 			if !sf.exists {
@@ -1085,8 +1176,8 @@ Options:
 	}
 
 	if !noInstall {
-		if len(packagesToInstall) > 0 {
-			if err := runBunInstall(root); err != nil {
+		if len(packagesToInstall) > 0 || len(adaptersToInstall) > 0 {
+			if err := runBunInstallFunc(root); err != nil {
 				return err
 			}
 		}
@@ -1106,6 +1197,9 @@ Options:
 	if len(packagesToInstall) > 0 {
 		parts = append(parts, fmt.Sprintf("%d package(s) (%s)", len(packagesToInstall), targetTag))
 	}
+	if len(adaptersToInstall) > 0 {
+		parts = append(parts, fmt.Sprintf("%d adapter tarball(s) (%s)", len(adaptersToInstall), targetTag))
+	}
 	if len(enabledAdapters) > 0 {
 		parts = append(parts, fmt.Sprintf("%d adapter(s) (%s)", len(enabledAdapters), strings.Join(enabledAdapters, ", ")))
 	}
@@ -1113,7 +1207,7 @@ Options:
 		parts = append(parts, fmt.Sprintf("%d deploy target(s) (%s)", len(enabledDeploy), strings.Join(enabledDeploy, ", ")))
 	}
 	if len(parts) == 0 {
-		if len(skippedSet) > 0 {
+		if len(skippedSet) > 0 || len(skippedAdapters) > 0 {
 			fmt.Println("\nNo packages upgraded (all modified packages skipped; pass --force to overwrite).")
 		} else {
 			fmt.Println("\nProject is already up to date ✓")
